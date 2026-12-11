@@ -962,13 +962,44 @@ private fun SettingsScreen(
         }, "livetts-card-import").start()
     }
 
+    /**
+     * 「扫描并导入」：**逐个**导入 importDir 下所有 `.lcard`（不是只导最后一张）。
+     * 真机上用户一次放两张卡（小卡 + 完整卡），必须都进列表；进度按 (第几张/总数) 显示。
+     */
     fun importFromAppDir() {
         val found = CardStore.scanImportSources(context)
         if (found.isEmpty()) {
             cardStatus = "没找到 .lcard。把卡放进：" + CardStore.importDir(context).absolutePath
             return
         }
-        startImport(found.last())
+        if (importing) return
+        importing = true
+        cardStatus = "发现 ${found.size} 张卡，开始导入…"
+        Thread({
+            var ok = 0
+            val fails = ArrayList<String>()
+            found.forEachIndexed { index, file ->
+                cardHandler.post { cardStatus = "导入 ${index + 1}/${found.size}：${file.name}…" }
+                val result = CardStore.import(context, file) { done, total ->
+                    cardHandler.post {
+                        cardStatus = "导入 ${index + 1}/${found.size}：${file.name} ${done}/${total}"
+                    }
+                }
+                when (result) {
+                    is CardStore.ImportResult.Ok -> ok++
+                    is CardStore.ImportResult.Failed -> fails += "${file.name}: ${result.message}"
+                }
+            }
+            cardHandler.post {
+                importing = false
+                refreshCards()
+                cardStatus = if (fails.isEmpty()) {
+                    "导入完成：${ok}/${found.size} 张卡。点卡片名字即可切换。"
+                } else {
+                    "导入 ${ok}/${found.size} 张成功；失败：" + fails.joinToString("；")
+                }
+            }
+        }, "livetts-card-import-all").start()
     }
 
     fun switchCard(card: CardStore.Card?) {
