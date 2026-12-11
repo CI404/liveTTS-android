@@ -194,7 +194,7 @@ object SpeechInput {
         fun step() {
             if (idx >= CANDIDATE_LOCALES.size) {
                 probed = found
-                Log.i(TAG, "probeLanguages -> ${found.map { it.toLanguageTag() }}")
+                Log.i(TAG, "probeLanguages matched=${found.joinToString()} display=${found.map { it.toLanguageTag() }}")
                 onDone(found)
                 return
             }
@@ -230,15 +230,17 @@ object SpeechInput {
                             val langs: List<*> =
                                 runCatching { result.supportedOnDeviceLanguages as List<*> }
                                     .getOrDefault(emptyList<Any?>())
-                            val tags = langs.map { it?.toString().orEmpty().lowercase() }
+                            // 保留**原文**：识别服务按语言包目录名精确匹配（cmn-Hans-CN 大小写敏感）
+                            val rawTags = langs.map { it?.toString().orEmpty() }
                             val aliases = ALIASES[locale.language] ?: listOf(locale.language)
-                            val match = tags.firstOrNull { tag -> aliases.any { tag == it } }
-                                ?: tagPrefix(tags, aliases)
+                            val idx = rawTags.indexOfFirst { t ->
+                                aliases.any { it.equals(t, ignoreCase = true) }
+                            }
+                            val match = if (idx >= 0) rawTags[idx] else null
                             val hit = match != null
                             Log.i(
                                 TAG,
-                                "probe ${locale.toLanguageTag()}: tags=${tags.size} " +
-                                    "match=$match aliases=$aliases hit=$hit",
+                                "probe ${locale.toLanguageTag()}: raw=${rawTags.size} tags, match=$match hit=$hit",
                             )
                             if (hit) probedTags[locale.language] = match!!
                             finish(hit)
@@ -350,7 +352,7 @@ object SpeechInput {
             override fun onEndOfSpeech() = Unit
 
             override fun onError(error: Int) {
-                val human = humanError(error)
+                val human = humanErrorFor(path, error)
                 // 端侧失败（语言包未就绪/不支持）→ 已同意在线识别则**自动回退云端重试一次**。
                 // 不触发回退：NO_MATCH / SPEECH_TIMEOUT（那是"没听清"，换引擎也没用）、
                 // 权限、BUSY —— 这些如实报给用户。
@@ -451,6 +453,27 @@ object SpeechInput {
     /**
      * 错误码 → 中文人话（每个都必须能直接显示，不许只打日志）。
      */
+    /**
+     * 失败人话：**按路径区分** —— 云端失败不能说"这台设备不支持离线中文/日语识别"。
+     */
+    fun humanErrorFor(path: String, code: Int): String = if (path == "cloud") {
+        when (code) {
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "在线识别不支持该语言（code=$code）"
+            SpeechRecognizer.ERROR_NETWORK,
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "在线识别需要网络（code=$code）"
+            SpeechRecognizer.ERROR_SERVER -> "在线识别服务异常（code=$code）"
+            else -> humanError(code)
+        }
+    } else {
+        when (code) {
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                "离线语音包不匹配：识别服务拒绝该语言（code=$code）"
+            else -> humanError(code)
+        }
+    }
+
     fun humanError(code: Int): String = when (code) {
         SpeechRecognizer.ERROR_NO_MATCH,
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没听清，再说一次？"
