@@ -31,11 +31,17 @@
 //   use_extra_bufts = (model < 1.7 GB), overridable by "<model>.repack.txt",
 //   sampler = penalties(last_n=96, repeat=1.3) -> top_k 40 -> top_p 0.9 ->
 //   temp 0.75 -> dist, sampler reset on every run, MAX_TOKENS=30.
+//
+// Warm KV snapshot (A9): the invariant ChatML system turn is prefilled once and
+// kept as a per-sequence context state block, overridable by "<model>.warm.txt".
+// See the long comment above EnsureWarmSnapshotLocked() for why it is a whole
+// state block instead of KV trimming, and why it is built lazily.
 
 #include <jni.h>
 
 #include <android/log.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
@@ -242,6 +248,19 @@ struct Session {
     long modelBytes = 0;
     std::string modelPath;
     std::string modelInfo;
+
+    // ---- warm KV snapshot (A9) -------------------------------------------
+    // warmState  : llama_state_seq_get_data bytes for sequence 0, captured the
+    //              moment the ChatML system turn had been prefilled.
+    // warmTokens : the exact token sequence that state belongs to. A block is
+    //              only reusable for a prompt whose leading tokens match it 1:1.
+    // warmSystem : the system prompt string it was built from, so a persona
+    //              change rebuilds once instead of failing every turn.
+    // warmOn     : "<model>.warm.txt" == "off" disables the fast path.
+    bool                     warmOn = true;
+    std::vector<uint8_t>     warmState;
+    std::vector<llama_token> warmTokens;
+    std::string              warmSystem;
 };
 
 Session g_session;
@@ -267,6 +286,12 @@ void FreeLocked() {
     g_session.modelInfo.clear();
     g_session.modelPath.clear();
     g_session.modelBytes = 0;
+    // The snapshot belongs to the context that produced it: a model reload, a
+    // new context or a different n_ctx invalidates it unconditionally (and
+    // returning the memory matters on a phone).
+    std::vector<uint8_t>().swap(g_session.warmState);
+    g_session.warmTokens.clear();
+    g_session.warmSystem.clear();
     std::lock_guard<std::mutex> lk(g_session.pub_mtx);
     g_session.partial.clear();
     g_session.partialDone = true;
@@ -317,16 +342,23 @@ bool ShouldStopBilingual(const std::string & out) {
     return HasSentenceEnd(out, sep + 3);
 }
 
-// ChatML, byte for byte:
-//   <|im_start|>system\n{sys}<|im_end|>\n
-//   <|im_start|>user\n{user}<|im_end|>\n
-//   <|im_start|>assistant\n<assistant prefix>
-std::string BuildPrompt(const std::string & system, const std::string & user) {
+// ChatML, byte for byte, split at the boundary the warm snapshot reuses:
+//   system part: <|im_start|>system\n{sys}<|im_end|>\n
+//   user   part: <|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n<prefix>
+// The concatenation is the old single-string prompt, byte for byte: the two
+// halves are assembled by the same code that used to build the whole thing.
+std::string BuildSystemPart(const std::string & system) {
     std::string p;
-    p.reserve(system.size() + user.size() + 96);
+    p.reserve(system.size() + 32);
     p += "<|im_start|>system\n";
     p += system;
     p += "<|im_end|>\n";
+    return p;
+}
+
+std::string BuildUserPart(const std::string & user) {
+    std::string p;
+    p.reserve(user.size() + 64);
     p += "<|im_start|>user\n";
     p += user;
     p += "<|im_end|>\n";
@@ -335,7 +367,218 @@ std::string BuildPrompt(const std::string & system, const std::string & user) {
     return p;
 }
 
+std::string BuildPrompt(const std::string & system, const std::string & user) {
+    return BuildSystemPart(system) + BuildUserPart(user);
+}
+
+// add_special + parse_special, exactly like nativeGenerate: the snapshot token
+// ids have to be the same ids the full prompt tokenises to, or the prefix check
+// would reject the block on every turn.
+bool TokenizeAll(const llama_vocab * vocab, const std::string & text, std::vector<llama_token> * out) {
+    const int n = -llama_tokenize(vocab, text.c_str(), static_cast<int32_t>(text.size()),
+                                  nullptr, 0, true, true);
+    if (n <= 0) {
+        return false;
+    }
+    out->resize(static_cast<size_t>(n));
+    const int got = llama_tokenize(vocab, text.c_str(), static_cast<int32_t>(text.size()),
+                                   out->data(), n, true, true);
+    return got > 0;
+}
+
+// cp.n_batch is 128; a batch wider than that would need a bigger compute buffer.
+constexpr int32_t kPrefillChunk = 128;
+
+// Feed `n` tokens starting at `pos0`, split into <=kPrefillChunk batches. Only
+// the last token of each chunk asks for logits (n_outputs_max = 1), so prefilling
+// a prefix costs no extra head matmuls. Returns false and fills `err` with the
+// llama.cpp log tail on failure.
+bool PrefillRange(llama_context * ctx, llama_batch_ext * batch,
+                  const llama_token * tokens, int32_t n, llama_pos pos0, std::string * err) {
+    for (int32_t off = 0; off < n; off += kPrefillChunk) {
+        const int32_t cnt = std::min<int32_t>(kPrefillChunk, n - off);
+        ClearLastLog();
+        SetBatchTokens(batch, tokens + off, cnt, pos0 + off);
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
+            if (err != nullptr) {
+                *err = TakeLastLog();
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Warm KV snapshot (A9).
+//
+// Problem: on the Snapdragon 8 Elite one prefill token costs ~80 ms, and every
+// turn re-computed the invariant ChatML system turn (~60-80 of the ~93 prompt
+// tokens). Real-device baseline: prefill 7358/8576/9395 ms, first token the same
+// because prefill dominates. The HarmonyOS build caches that prefix with
+// llama_state_get_data/set_data and its prefill is 2870-3330 ms for the same
+// model family; per-token it is actually *slower* (100 vs 80 ms/token), the
+// difference is entirely the cached prefix.
+//
+// Why a whole state block instead of trimming the KV cache: Qwen3.5 is a hybrid
+// model (attention KV + DeltaNet recurrent state, llama_memory_hybrid). The
+// recurrent state cannot be truncated in the middle of the sequence
+// (llama_memory_hybrid::seq_rm returns false as soon as the recurrent cache
+// refuses), so a rollback to a prefix is impossible. A state block restore
+// replaces both caches at once, which is exactly the operation we need.
+//
+// Why the per-sequence API (llama_state_seq_*) and not the whole context:
+//   * llama_memory_recurrent::state_read_meta() calls seq_rm(dest_seq_id, -1, -1)
+//     before it allocates, i.e. the restore itself clears this sequence; no
+//     separate llama_memory_seq_rm is needed (and on a hybrid it would fail).
+//   * it serialises only the cells that sequence owns, so the block scales with
+//     the prefix length (~70 tokens) instead of n_ctx (2048 cells).
+//
+// Lifetime: nativeInit cannot build this, because the system prompt is an
+// argument of nativeGenerate (it is the app's persona, not a bridge constant).
+// So the block is built lazily by the first generate for a given system prompt
+// and reused until the model, the context or the system prompt changes. The
+// build turn is not wasted work: it ends with sequence 0 exactly at the snapshot
+// position, so that turn continues from it instead of restoring it.
+//
+// Correctness rules, in order of importance:
+//   1. never reuse a block whose token sequence does not match the prompt 1:1,
+//   2. after a restore, verify the cache really holds the expected token range,
+//   3. on any doubt, llama_memory_clear + full prefill (slow but correct).
+// ---------------------------------------------------------------------------
+
+enum WarmBuild {
+    kWarmDisabled,  // "<model>.warm.txt" says off
+    kWarmFailed,    // tokenize / prefill / state save failed -> full prefill, retry next turn
+    kWarmReused,    // a block for this system prompt already exists; cache is NOT at it
+    kWarmBuilt,     // block just captured; cache IS exactly at it
+};
+
+bool ReadSwitchFile(const std::string & path, const char * suffix, bool def) {
+    FILE * f = fopen((path + suffix).c_str(), "r");
+    if (f == nullptr) {
+        return def;
+    }
+    bool out = def;
+    char ov[16] = { 0 };
+    if (fgets(ov, sizeof(ov), f) != nullptr) {
+        const std::string o(ov);
+        if (o.find("off") != std::string::npos) {
+            out = false;
+        } else if (o.find("on") != std::string::npos) {
+            out = true;
+        }
+    }
+    fclose(f);
+    return out;
+}
+
+void DropWarmBlock() {
+    std::vector<uint8_t>().swap(g_session.warmState);
+    g_session.warmTokens.clear();
+    g_session.warmSystem.clear();
+}
+
+// Capture (or reuse) the block for `system`. On kWarmBuilt sequence 0 holds
+// exactly warmTokens at positions 0..n-1.
+WarmBuild EnsureWarmSnapshotLocked(const std::string & system) {
+    Session & s = g_session;
+    if (!s.warmOn) {
+        return kWarmDisabled;
+    }
+    if (!s.warmState.empty() && s.warmSystem == system) {
+        return kWarmReused;
+    }
+    // First turn, or the system prompt changed (persona switch): rebuild. The
+    // old block is released first, it is useless from here on.
+    DropWarmBlock();
+
+    std::vector<llama_token> sysTokens;
+    if (!TokenizeAll(s.vocab, BuildSystemPart(system), &sysTokens) || sysTokens.empty()) {
+        LogI("warm: tokenize of the system part failed, staying on full prefill");
+        return kWarmFailed;
+    }
+    const int32_t nSys = static_cast<int32_t>(sysTokens.size());
+    if (nSys + 8 >= s.nCtx) {   // leave room for at least a short user turn
+        LogI("warm: system part too long (%d tokens of n_ctx=%d), staying on full prefill",
+             nSys, s.nCtx);
+        return kWarmFailed;
+    }
+
+    const long rss0 = RssMb();
+    const int64_t t0 = ggml_time_us();
+    llama_memory_clear(llama_get_memory(s.ctx), true);
+    std::string err;
+    if (!PrefillRange(s.ctx, s.batch, sysTokens.data(), nSys, 0, &err)) {
+        LogI("warm: prefill of the system part failed, staying on full prefill: %s", err.c_str());
+        llama_memory_clear(llama_get_memory(s.ctx), true);
+        return kWarmFailed;
+    }
+    const int64_t tPrefill = ggml_time_us();
+
+    const size_t size = llama_state_seq_get_size(s.ctx, 0);
+    if (size == 0) {
+        LogI("warm: llama_state_seq_get_size returned 0, staying on full prefill");
+        llama_memory_clear(llama_get_memory(s.ctx), true);
+        return kWarmFailed;
+    }
+    s.warmTokens = sysTokens;
+    s.warmState.resize(size);
+    const size_t got = llama_state_seq_get_data(s.ctx, s.warmState.data(), size, 0);
+    if (got != size) {
+        LogI("warm: llama_state_seq_get_data returned %zu of %zu bytes", got, size);
+        DropWarmBlock();
+        llama_memory_clear(llama_get_memory(s.ctx), true);
+        return kWarmFailed;
+    }
+    s.warmSystem = system;
+
+    const int64_t t1 = ggml_time_us();
+    LogI("warm: built tokens=%d state=%zu bytes (%.2fMB) prefill=%lldms save=%lldms "
+         "rss=%ldMB (+%ldMB)",
+         nSys, size, size / 1048576.0,
+         static_cast<long long>((tPrefill - t0) / 1000),
+         static_cast<long long>((t1 - tPrefill) / 1000),
+         RssMb(), RssMb() - rss0);
+    return kWarmBuilt;
+}
+
+// Restore sequence 0 to the block. Returns true only when the cache afterwards
+// really holds warmTokens.size() tokens at positions 0..n-1: a half-applied
+// restore would still decode fluently, so it must never be used silently.
+bool RestoreWarmSnapshotLocked(std::string * why) {
+    Session & s = g_session;
+    if (s.warmState.empty() || s.warmTokens.empty()) {
+        *why = "empty";
+        return false;
+    }
+    const size_t got = llama_state_seq_set_data(s.ctx, s.warmState.data(), s.warmState.size(), 0);
+    if (got != s.warmState.size()) {
+        llama_memory_clear(llama_get_memory(s.ctx), true);
+        *why = "set_data";
+        return false;
+    }
+    llama_memory_t mem = llama_get_memory(s.ctx);
+    // The restore calls seq_rm() for sequence 0 itself and then re-fills the
+    // cells, so the expected content is exactly [0, warmLen). Verifying it here
+    // is the guard the whole design hangs on.
+    const llama_pos pmin = llama_memory_seq_pos_min(mem, 0);
+    const llama_pos pmax = llama_memory_seq_pos_max(mem, 0);
+    const llama_pos want = static_cast<llama_pos>(s.warmTokens.size()) - 1;
+    if (pmin != 0 || pmax != want) {
+        LogI("warm: restore verification failed (tokens=%zu pos=%d..%d want=%d), "
+             "falling back to full prefill",
+             s.warmTokens.size(), static_cast<int>(pmin), static_cast<int>(pmax),
+             static_cast<int>(want));
+        llama_memory_clear(mem, true);
+        *why = "pos";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
+
 
 // ---------------------------------------------------------------------------
 // nativeInit(modelPath, nCtx, nThreads) -> "" on success, else human readable
@@ -394,6 +637,12 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
     }
     mp.use_extra_bufts = allowRepack;
 
+    // Warm KV snapshot switch, same file convention as the repack flag:
+    // "<model>.warm.txt" containing "off" disables the fast path (default on).
+    // Read here so a field test only needs `adb shell echo off > ...warm.txt`
+    // plus an app restart, never a rebuild.
+    g_session.warmOn = ReadSwitchFile(path, ".warm.txt", true);
+
     const int nCtx = (jctx > 0) ? static_cast<int>(jctx) : kDefaultCtx;
     int nThreads = (jthreads > 0) ? static_cast<int>(jthreads) : kDefaultThreads;
     if (nThreads > 8) {
@@ -401,8 +650,9 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
     }
 
     LogI("init: model=%s size=%.1fMB n_ctx=%d n_threads=%d n_batch=128 n_ubatch=256 "
-         "n_outputs_max=1 flash_attn=on kv=Q8_0 repack=%s",
-         path.c_str(), sz / 1048576.0, nCtx, nThreads, allowRepack ? "on" : "off");
+         "n_outputs_max=1 flash_attn=on kv=Q8_0 repack=%s warm=%s",
+         path.c_str(), sz / 1048576.0, nCtx, nThreads, allowRepack ? "on" : "off",
+         g_session.warmOn ? "on" : "off");
 
     const long rssBefore = RssMb();
     llama_model * model = llama_model_load_from_file(path.c_str(), mp);
@@ -490,8 +740,10 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
     llama_model_desc(model, desc, sizeof(desc));
     const uint64_t nParams = llama_model_n_params(model);
     char info[512];
-    snprintf(info, sizeof(info), "%s | params=%.2fB | file=%.0fMB | kv=%s | repack=%s | threads=%d",
-             desc, nParams / 1e9, sz / 1048576.0, kvLevel, allowRepack ? "on" : "off", nThreads);
+    snprintf(info, sizeof(info),
+             "%s | params=%.2fB | file=%.0fMB | kv=%s | repack=%s | threads=%d | warm=%s",
+             desc, nParams / 1e9, sz / 1048576.0, kvLevel, allowRepack ? "on" : "off",
+             nThreads, g_session.warmOn ? "on" : "off");
     g_session.modelInfo = info;
 
     {
@@ -569,15 +821,82 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeGenerate(
     }
     LogI("generate: promptTokens=%d maxTokens=%d chars=%zu", nPrompt, maxTokens, prompt.size());
 
-    // Full prefill every turn. Qwen3.5 is a hybrid M-RoPE model whose recurrent
-    // state cannot be truncated, so the warm-snapshot optimisation from the
-    // HarmonyOS build is intentionally not ported yet; a 50-token prompt costs
-    // one prefill and keeps this first Android cut obviously correct.
-    llama_memory_clear(llama_get_memory(g_session.ctx), true);
+    // ---- pick the cheapest *correct* prefill path for this turn ------------
+    // The invariant ChatML system turn is kept as a context state block; the
+    // rest of the prompt (this turn's user message + the assistant prefix) is
+    // prefilled on top of it. Any doubt about the block -> full prefill.
+    //
+    // Everything this block costs (building the block on the first turn,
+    // restoring it on every later turn, verifying it) is measured and reported
+    // as part of the turn: a prefill number that excluded the restore would
+    // understate first-token latency by exactly the thing we added.
+    const int64_t tPrep0 = ggml_time_us();
+    llama_memory_t mem = llama_get_memory(g_session.ctx);
+    int32_t nReuse = 0;
+    const char * warmTag = "off";
+    bool needFull = true;
+
+    if (g_session.warmOn) {
+        if (nPrompt >= g_session.nCtx) {
+            warmTag = "toolong";       // cannot even fit the full prompt; no reuse
+        } else {
+            const WarmBuild built = EnsureWarmSnapshotLocked(system);
+            const int32_t warmLen = static_cast<int32_t>(g_session.warmTokens.size());
+            if (built == kWarmDisabled) {
+                warmTag = "off";
+            } else if (built == kWarmFailed || warmLen <= 0 || nPrompt <= warmLen) {
+                // No block (build failed / nothing left to decode) -> full prefill.
+                warmTag = "fallback";
+            } else {
+                // A block is only valid for the token sequence it was captured
+                // from: every prompt token it covers must match one for one.
+                bool same = true;
+                for (int32_t i = 0; i < warmLen; ++i) {
+                    if (tokens[i] != g_session.warmTokens[i]) {
+                        same = false;
+                        break;
+                    }
+                }
+                if (!same) {
+                    // Same system prompt string but different ids should be
+                    // impossible; if it happens anyway, do not trust the block.
+                    warmTag = "mismatch";
+                    DropWarmBlock();
+                } else if (built == kWarmBuilt) {
+                    // The build above left sequence 0 exactly at the block.
+                    nReuse = warmLen;
+                    warmTag = "build";
+                    needFull = false;
+                } else {
+                    std::string why;
+                    if (RestoreWarmSnapshotLocked(&why)) {
+                        nReuse = warmLen;
+                        warmTag = "snapshot";
+                        needFull = false;
+                    } else {
+                        warmTag = "fallback";
+                    }
+                }
+            }
+        }
+    }
+
     llama_sampler_reset(g_session.smpl);
 
-    SetBatchTokens(g_session.batch, tokens.data(), nPrompt, 0);
+    // Build (first turn) or restore (later turns) cost of the block.
+    const int64_t prepUs = ggml_time_us() - tPrep0;
+
     int32_t nTokens = nPrompt;
+    if (needFull) {
+        llama_memory_clear(mem, true);
+        SetBatchTokens(g_session.batch, tokens.data(), nPrompt, 0);
+    } else {
+        // Continue right after the block: positions [nReuse, nPrompt) are new,
+        // and the next decode sample is the first assistant token.
+        SetBatchTokens(g_session.batch, tokens.data() + nReuse, nPrompt - nReuse, nReuse);
+        nTokens = nPrompt - nReuse;
+    }
+    LogI("generate: prefill path=%s reused=%d/%d new=%d", warmTag, nReuse, nPrompt, nTokens);
 
     std::string output;
     int  nGenerated = 0;
@@ -590,7 +909,7 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeGenerate(
     // n_ctx and the loop bound are the same variable on purpose: the HarmonyOS
     // build had "< 2048" hard-coded next to cp.n_ctx = 2048 and warned that the
     // two must never drift. Here they cannot.
-    for (int nPos = 0; nPos + nTokens < g_session.nCtx && nGenerated < maxTokens; ) {
+    for (int nPos = nReuse; nPos + nTokens < g_session.nCtx && nGenerated < maxTokens; ) {
         const int64_t tStep0 = ggml_time_us();
         ClearLastLog();
         if (llama_process(g_session.ctx, LLAMA_PROCESS_TYPE_DECODE, g_session.batch) != 0) {
@@ -600,7 +919,9 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeGenerate(
         nPos += nTokens;
         const int64_t tStep1 = ggml_time_us();
         if (nGenerated == 0) {
-            prefillUs = tStep1 - tAll0;   // includes the prefill of the prompt
+            // includes the prefill of the prompt, plus the block build when this
+            // turn was the one that captured it
+            prefillUs = prepUs + (tStep1 - tAll0);
         } else {
             const int64_t dt = tStep1 - tStep0;
             // Guard against a non-monotonic clock: a negative accumulator used
@@ -619,7 +940,7 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeGenerate(
         if (np > 0) {
             output.append(buf, static_cast<size_t>(np));
             if (firstUs == 0) {
-                firstUs = ggml_time_us() - tAll0;
+                firstUs = prepUs + (ggml_time_us() - tAll0);
             }
             // Publish "1|text": a polling reader sees every token boundary.
             // The reader never blocks the decoder for longer than a memcpy.
@@ -644,15 +965,23 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeGenerate(
     }
 
     {
-        const int64_t totalUs = ggml_time_us() - tAll0;
+        const int64_t totalUs = prepUs + (ggml_time_us() - tAll0);
         const long long decodePerTok = (nGenerated > 1)
                 ? static_cast<long long>(decodeUs / 1000 / (nGenerated - 1)) : 0;
-        char sbuf[320];
+        char sbuf[384];
+        // warm= is the prefill path this turn actually took, reuse= how many
+        // prompt tokens came from the snapshot:
+        //   build    : block captured on this turn (first turn for this system)
+        //   snapshot : block restored and verified, only the new tokens prefilled
+        //   fallback : block unusable / restore failed -> full prefill (correct)
+        //   off      : disabled by "<model>.warm.txt"
         snprintf(sbuf, sizeof(sbuf),
-                 "prefill=%lldms decode=%lldms/token first=%lldms n=%d prompt=%d total=%lldms rss=%ldMB early=%d",
+                 "prefill=%lldms decode=%lldms/token first=%lldms n=%d prompt=%d reuse=%d "
+                 "total=%lldms rss=%ldMB early=%d warm=%s",
                  static_cast<long long>(prefillUs / 1000), decodePerTok,
-                 static_cast<long long>(firstUs / 1000), nGenerated, nPrompt,
-                 static_cast<long long>(totalUs / 1000), RssMb(), earlyStop ? 1 : 0);
+                 static_cast<long long>(firstUs / 1000), nGenerated, nPrompt, nReuse,
+                 static_cast<long long>(totalUs / 1000), RssMb(), earlyStop ? 1 : 0,
+                 warmTag);
         std::lock_guard<std::mutex> lk2(g_session.pub_mtx);
         g_session.stats = sbuf;
         g_session.partial = output;

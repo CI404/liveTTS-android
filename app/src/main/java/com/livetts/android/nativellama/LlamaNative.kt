@@ -90,6 +90,13 @@ object LlamaNative {
      * `<|im_start|>user\n{user}<|im_end|>\n`
      * `<|im_start|>assistant\n`
      *
+     * The first block (the system turn) is the same on every call, so the
+     * native side prefills it once and keeps it as a context state block
+     * (`llama_state_seq_get_data`/`set_data`); later turns restore it and only
+     * prefill the user part. The block is rebuilt when `system` changes; see
+     * [stats] for the per-turn path, and the header of native/llama_jni.cpp for
+     * why a whole state block instead of trimming the KV cache.
+     *
      * Blocking. Returns `null` on success, or an error string. While it runs,
      * poll [partial] from another thread for the incremental text.
      */
@@ -121,7 +128,24 @@ object LlamaNative {
 
     /**
      * Last run's statistics, e.g.
-     * `prefill=1234ms decode=145ms/token first=1400ms n=28 prompt=42 total=5300ms rss=1780MB early=0`
+     * `prefill=1234ms decode=145ms/token first=1400ms n=28 prompt=93 reuse=71 total=5300ms rss=1780MB early=0 warm=snapshot`
+     *
+     * `warm=` is the prefill path the turn actually took (A9):
+     *  - `build`    the invariant ChatML system turn was prefilled and captured
+     *               as a context state block on this turn (first turn for the
+     *               current system prompt; it costs one full prefill plus the
+     *               state copy and nothing after that);
+     *  - `snapshot` the block was restored and verified, only the new user tokens
+     *               were prefilled — this is the fast path, `reuse=` says how
+     *               many prompt tokens came from the block;
+     *  - `fallback` the block was unusable or the restore verification failed,
+     *               so the turn fell back to a full prefill (slow but correct);
+     *  - `off`      disabled by `<modelPath>.warm.txt` containing `off`.
+     *
+     * The switch is a file on purpose: on-device A/B needs no rebuild, only
+     * `adb shell "echo off > .../models/<model>.warm.txt"` and an app restart.
+     * The block lives in native memory next to the context and is dropped on
+     * every [initModel] / [free] (model, n_ctx or system prompt change).
      */
     fun stats(): String = nativeStats()
 
