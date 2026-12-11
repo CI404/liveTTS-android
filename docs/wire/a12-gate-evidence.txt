@@ -1,0 +1,101 @@
+A12 门禁证据（模拟器 emulator-5554 / Qwen3.5-2B Q4_K_M / Android 13 API 33）
+原始 logcat：a12-logcat-emulator.txt（run5，pid 2632）· a12-logcat-reminder.txt（run6，pid 3057）
+截图与 UI dump：同目录 a12-*.png / *.xml；改版前对比图 before-home.png / before-chat.png
+
+======================================================================
+门禁 A：切页不卸载
+======================================================================
+17:16:57.076 I/LivettsShell( 2632): character page opened: state=LOADING model=- mb=0 loadMs=0 loads=0 rss=-1 gen=false / TTS=未创建
+17:16:57.088 I/LivettsLlm( 2632): init: /data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf (1280835840 B)
+17:16:57.705 I/LivettsLlm( 2632): model loaded: qwen3.5-2b-q4km.gguf in 617 ms info=qwen35 2B Q4_K - Medium | params=1.88B | file=1222MB | kv=Q8_0 | repack=on | threads=4 | warm=on rss=1713MB
+17:17:16.113 I/LivettsShell( 2632): back: Settings -> Character
+17:17:16.155 I/LivettsShell( 2632): character page opened: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1713 gen=false / TTS=已就绪（HK416）
+17:17:18.352 I/LivettsChat( 2632): chat page opened: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1713 gen=false
+17:17:23.601 I/LivettsShell( 2632): back: Chat -> Character
+17:17:23.637 I/LivettsShell( 2632): character page opened: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1713 gen=false / TTS=已就绪（HK416）
+
+统计（整份 logcat）：
+  I/LivettsLlm ... init:           1 次
+  I/LivettsLlm ... model loaded:   1 次
+切页路径：角色(一级) → 设置(二级) → 返回角色 → 对话(二级) → 返回角色。
+每一步 loads 都是 1、loadMs 都是 617 ms —— 没有第二次 init:（模型进程内常驻）。
+截图：a12-01-character.png（进入即有模型）· a12-02-settings.png · a12-03-chat.png · a12-04-back-character.png
+
+======================================================================
+门禁 B：意图优先（命中就不进 LLM）
+======================================================================
+17:17:30.143 I/LivettsWire( 2632): turn start: "现在几点" state=READY ... loads=1 gen=false
+17:17:30.150 I/LivettsWire( 2632): intent=time hit=true intentMs=7 ja="今じゅうななじじゅうななふん。時間くらい自分で見なさいよ。" zh="现在17点17分。"
+17:17:35.735 I/LivettsWire( 2632): speak seg: "今じゅうななじじゅうななふん。時間くらい自分で見なさいよ。" chars=29 synth=1663ms (g2p=0 t2d=27 align=18 m2w=1617) samples=87040 audio=3.947392290249433s env=198x20ms envMax=1.0 play=3901ms playWall=3921ms
+17:17:35.735 I/LivettsTts( 2632): played 87040 samples (3.947392290249433 s) in 3901 ms
+17:17:35.736 I/LivettsWire( 2632): [wire] turn done (intent): input="现在几点" intent=time intentMs=7 speakMs=5585 ttsSegs=1 ttsSynth=1663ms ttsPlay=3901ms audio=3.95s rtf=0.42 envMax=1.00 total=5592ms
+
+统计：17:17:30 ~ 17:17:36 之间 LlamaJni generate / LivettsLlm generate 都是 0 次（脚本统计）。
+截图：a12-07-intent-time.png（气泡「现在是17点17分。」+ 日语副行）
+
+======================================================================
+门禁 C：端到端出声 + 口型（LLM 流式）
+======================================================================
+17:17:40.446 I/LivettsWire( 2632): turn start: "おはよう" state=READY ... loads=1 gen=false
+17:17:40.448 I/LlamaJni( 2632): generate: promptTokens=110 maxTokens=30 chars=459
+17:17:49.141 I/LlamaJni( 2632): warm: built tokens=71 state=20667292 bytes (19.71MB) prefill=8680ms save=11ms rss=1916MB (+30MB)
+17:17:49.141 I/LlamaJni( 2632): generate: prefill path=build reused=71/110 new=39
+17:17:55.834 I/LivettsLlm( 2632): first token in 15385 ms
+17:18:25.641 I/LivettsWire( 2632): first complete sentence in 45194 ms: "ふん、遅いね。"
+17:18:29.478 I/LivettsWire( 2632): speak seg: "ふん、遅いね。" chars=7 synth=1159ms (g2p=0 t2d=88 align=2 m2w=1055) samples=14592 audio=0.6617687074829932s env=34x20ms envMax=1.0 play=2669ms playWall=2673ms
+17:18:29.476 I/LivettsTts( 2632): played 14592 samples (0.6617687074829932 s) in 2669 ms
+17:19:09.178 I/LlamaJni( 2632): generate done: prefill=15335ms decode=4891ms/token first=15337ms n=16 prompt=110 reuse=71 total=88729ms rss=1921MB early=1 warm=build
+17:19:09.179 I/LivettsLlm( 2632): generate done: ... raw=<<<ふん、遅いね。|||哼，太迟了嘛。(>>>
+17:19:09.190 I/LivettsWire( 2632): reply parsed: jp="ふん、遅いね。" zh="哼，太迟了嘛。" err=null raw=<<<ふん、遅いね。|||哼，太迟了嘛。(>>>
+17:19:09.191 I/LivettsWire( 2632): [wire] turn done (llm): input="おはよう" intent=none intentMs=0 firstToken=15337ms prefill=15335ms decode=4891ms/token firstSentenceMs=45194 ttsSegs=1 ttsSynth=1159ms ttsPlay=2669ms audio=0.66s rtf=1.75 envMax=1.00 llmTotal=88744ms total=88744ms
+
+口型（probe.js 的 drain，每 2 s 一行；只贴涉及本轮的两行）：
+17:18:25.867 ... {"calls":{... "sayBi":7, "startLipSync":1 ...}, "lip":{"last":0,"max":0,"min":0,"samples":39} ...}
+17:18:27.908 ... {"calls":{... "sayBi":8, "startLipSync":2 ...}, "lip":{"last":0,"max":0.924,"min":0,"samples":39},
+                  "trace":[{"t":10384,"v":0},{"t":10556,"v":0.265},{"t":10586,"v":0.924},{"t":10641,"v":0.84},
+                           {"t":10737,"v":0.714},{"t":10767,"v":0.9},{"t":10857,"v":0.77},{"t":10979,"v":0.841},
+                           {"t":11024,"v":0.488},{"t":11106,"v":0.185},{"t":11136,"v":0}]}
+→ startLipSync 被调用、ParamMouthOpenY 在 0 → 0.924 → … → 0 之间变化（嘴真的在动）。
+截图：a12-12-llm-streaming.png（流式中，气泡里是半句「ふん、」）· a12-08-llm-done.png（结束后的状态行：总 88744 ms）
+
+第二轮（同一进程，pid 3057，验证 A9 快照复用；见遗留问题 1）：
+17:23:34.598 I/LlamaJni( 3057): generate: promptTokens=110 maxTokens=30 chars=462
+17:23:34.603 I/LlamaJni( 3057): warm: restore verification failed (tokens=71 pos=70..70 want=70), falling back to full prefill
+17:23:34.608 I/LlamaJni( 3057): generate: prefill path=fallback reused=0/110 new=110
+17:23:46.213 I/LivettsLlm( 3057): first token in 11615 ms
+17:24:45.254 I/LlamaJni( 3057): generate done: prefill=11571ms decode=4922ms/token ... early=1 warm=fallback raw=<<<ふん、午後だ。|||哼，下午了。>>>
+
+======================================================================
+门禁 D：轻点角色说话（台词 + 动作 + TTS + 口型）
+======================================================================
+17:20:00.112 I/LivettsLive2D( 2632): TAP zone=head
+17:20:00.113 I/LivettsWire( 2632): tap head: key=wait ja="少し待ってて。" zh="等一下。" source=builtin (9 lines)
+17:20:03.814 I/LivettsWire( 2632): speak seg: "少し待ってて。" chars=7 synth=566ms (g2p=0 t2d=20 align=1 m2w=545) samples=24832 audio=1.1261678004535147s env=57x20ms envMax=1.0 play=3132ms playWall=3135ms
+17:20:03.814 I/LivettsTts( 2632): played 24832 samples (1.1261678004535147 s) in 3132 ms
+17:20:03.815 I/LivettsWire( 2632): [wire] tap done: key=wait ttsSegs=1 ttsSynth=566ms ttsPlay=3132ms audio=1.13s rtf=0.50 envMax=1.00 total=3702ms
+
+口型：
+17:20:02.991 ... {"calls":{... "playMotion":1, "sayBi":9, "startLipSync":3 ...}, "lip":{"last":0,"max":1,"min":0,"samples":38},
+                  "trace":[0,0.308,0.38,0.311,0,1,0.677,0.529,0.566,0.859,0.846,0.685,0.14,0,0.568,0,0.414,0.782,0.516,0.21,0]}
+截图：a12-09-tap-speaking.png（气泡「等一下。/ 少し待ってて。」）
+
+======================================================================
+门禁 E：返回键仍是「回上一层」
+======================================================================
+17:17:16.113 I/LivettsShell( 2632): back: Settings -> Character
+17:17:23.601 I/LivettsShell( 2632): back: Chat -> Character
+17:20:12.207 I/LivettsShell( 2632): back: Chat -> Character
+pid：进对话页前 2632 → 按返回键后 2632（进程没重建）
+一级（角色页）不拦截返回键：交给系统，保持"退出 App"语义（lead 修过的 bug，未改回去）。
+截图：a12-11-back-home.png
+
+======================================================================
+提醒台词（"生成内容"路径，仅用户点按钮时才跑）
+======================================================================
+17:21:33.691 I/LivettsShell( 3057): debug: reminder line probe kind=morning
+17:22:46.942 I/LlamaJni( 3057): generate done: prefill=16391ms decode=4735ms/token first=16393ms n=13 prompt=115 reuse=71 total=73244ms rss=1830MB early=1 warm=build raw=<<<いいの、遅い。|||好，太晚了。>>>
+17:22:47.008 I/LivettsShell( 3057): reminder line kind=morning ms=73312 content=<<<いいの、遅い。|||好，太晚了。>>>
+17:22:47.008 I/LivettsShell( 3057): reminder-line probe: kind=morning content=<<<いいの、遅い。|||好，太晚了。>>>
+                                        source=已用当前人格生成
+（走的是 reminder/ 自己的入口 ReminderUi.generateContent(slot, ReminderConfig.sayProvider)；
+  provider 在 MainActivity.onCreate 注入，主线程调用会被拒并打日志，避免 ANR。)

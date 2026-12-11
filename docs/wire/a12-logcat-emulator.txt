@@ -1,0 +1,101 @@
+﻿12-11 17:16:56.483 W/livetts.android( 2632): Unexpected CPU variant for x86: x86_64.
+12-11 17:16:56.483 W/livetts.android( 2632): Known variants: atom, sandybridge, silvermont, kabylake, default
+12-11 17:16:56.755 I/LivettsShell( 2632): reminder sayProvider installed (model=state=NEW model=- mb=0 loadMs=0 loads=0 rss=-1 gen=false)
+12-11 17:16:56.784 I/LivettsShell( 2632): llama.cpp version = 1.1.0-dev
+12-11 17:16:56.784 I/LivettsShell( 2632): jni library = libllama_jni.so
+12-11 17:16:56.784 I/LivettsShell( 2632): abi = x86_64
+12-11 17:16:56.784 I/LivettsShell( 2632): device = unknown Android SDK built for x86_64
+12-11 17:16:56.784 I/LivettsShell( 2632): android = 13 (API 33)
+12-11 17:16:56.784 I/LivettsShell( 2632): backend = CPU : SSE3 = 1 | SSSE3 = 1 | LLAMAFILE = 1 | REPACK = 1 | 
+12-11 17:16:56.868 W/livetts.android( 2632): Accessing hidden method Landroid/os/SystemProperties;->addChangeCallback(Ljava/lang/Runnable;)V (unsupported, reflection, allowed)
+12-11 17:16:56.949 W/livetts.android( 2632): Accessing hidden method Landroid/os/Trace;->isTagEnabled(J)Z (unsupported, reflection, allowed)
+12-11 17:16:56.949 W/livetts.android( 2632): Accessing hidden method Landroid/os/Trace;->traceBegin(JLjava/lang/String;)V (unsupported, reflection, allowed)
+12-11 17:16:56.949 W/livetts.android( 2632): Accessing hidden method Landroid/os/Trace;->traceEnd(J)V (unsupported, reflection, allowed)
+12-11 17:16:56.949 W/livetts.android( 2632): Accessing hidden method Landroid/os/Trace;->asyncTraceBegin(JLjava/lang/String;I)V (unsupported, reflection, allowed)
+12-11 17:16:56.949 W/livetts.android( 2632): Accessing hidden method Landroid/os/Trace;->asyncTraceEnd(JLjava/lang/String;I)V (unsupported, reflection, allowed)
+12-11 17:16:57.023 W/livetts.android( 2632): Accessing hidden method Landroid/media/AudioManager;->getOutputLatency(I)I (unsupported, reflection, allowed)
+12-11 17:16:57.076 I/LivettsShell( 2632): character page opened: state=LOADING model=- mb=0 loadMs=0 loads=0 rss=-1 gen=false / TTS=未创建
+12-11 17:16:57.073 W/livetts-llm( 2632): type=1400 audit(0.0:28): avc: denied { write } for name="files" dev="dm-32" ino=303202 scontext=u:r:untrusted_app:s0:c126,c256,c512,c768 tcontext=u:object_r:storage_file:s0 tclass=dir permissive=0 app=com.livetts.android
+12-11 17:16:57.084 I/LivettsTts( 2632): G2P loaded: kana=110 accent=197 maxKeyLen=6
+12-11 17:16:57.087 I/LivettsLlm( 2632): scan /storage/emulated/0/Android/data/com.livetts.android/files/models: isDir=true canRead=true gguf=0
+12-11 17:16:57.087 I/LivettsLlm( 2632): scan /data/user/0/com.livetts.android/files/models: isDir=true canRead=true gguf=1
+12-11 17:16:57.088 I/LivettsLlm( 2632): model picked: /data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf (1280835840 B) of 1
+12-11 17:16:57.088 I/LivettsLlm( 2632): init: /data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf (1280835840 B)
+12-11 17:16:57.077 W/livetts-llm( 2632): type=1400 audit(0.0:30): avc: denied { getattr } for path="/storage/emulated/0/Android/data/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf" dev="dm-32" ino=303204 scontext=u:r:untrusted_app:s0:c126,c256,c512,c768 tcontext=u:object_r:storage_file:s0 tclass=file permissive=0 app=com.livetts.android
+12-11 17:16:57.102 I/LlamaJni( 2632): init: model=/data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf size=1221.5MB n_ctx=2048 n_threads=4 n_batch=128 n_ubatch=256 n_outputs_max=1 flash_attn=on kv=Q8_0 repack=on warm=on
+12-11 17:16:57.171 I/LivettsTts( 2632): ONNX Runtime 1.32.0
+12-11 17:16:57.547 I/LivettsTts( 2632): session hk416.text2dur.onnx (26 MB) in 375 ms
+12-11 17:16:57.548 I/LivettsTts( 2632): text2dur input x INT64 shape=[1, -1] dims=[, T_text]
+12-11 17:16:57.549 I/LivettsTts( 2632): text2dur input x_lengths INT64 shape=[1] dims=[]
+12-11 17:16:57.549 I/LivettsTts( 2632): text2dur input sid INT64 shape=[1] dims=[]
+12-11 17:16:57.664 I/LlamaJni( 2632): model loaded: rss=1676MB (+1446MB) desc=qwen35 2B Q4_K - Medium
+12-11 17:16:57.704 I/LlamaJni( 2632): context ready: kv=Q8_0 rss=1713MB
+12-11 17:16:57.704 I/LlamaJni( 2632): model info: qwen35 2B Q4_K - Medium | params=1.88B | file=1222MB | kv=Q8_0 | repack=on | threads=4 | warm=on
+12-11 17:16:57.705 I/LivettsLlm( 2632): model loaded: qwen3.5-2b-q4km.gguf in 617 ms info=qwen35 2B Q4_K - Medium | params=1.88B | file=1222MB | kv=Q8_0 | repack=on | threads=4 | warm=on rss=1713MB
+12-11 17:16:57.964 I/LivettsTts( 2632): session hk416.mel2wav.onnx (88 MB) in 415 ms
+12-11 17:16:57.964 I/LivettsTts( 2632): mel2wav input z_p FLOAT shape=[1, 192, -1] dims=[, , T_mel]
+12-11 17:16:57.965 I/LivettsTts( 2632): mel2wav input y_mask FLOAT shape=[1, 1, -1] dims=[, , T_mel]
+12-11 17:16:57.965 I/LivettsTts( 2632): mel2wav input sid INT64 shape=[1] dims=[]
+12-11 17:16:57.965 I/LivettsTts( 2632): TTS sessions ready
+12-11 17:16:57.965 I/LivettsWire( 2632): TTS ready: create=10ms warmUp=879ms
+12-11 17:17:16.113 I/LivettsShell( 2632): back: Settings -> Character
+12-11 17:17:16.155 I/LivettsShell( 2632): character page opened: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1713 gen=false / TTS=已就绪（HK416）
+12-11 17:17:18.352 I/LivettsChat( 2632): chat page opened: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1713 gen=false
+12-11 17:17:23.601 I/LivettsShell( 2632): back: Chat -> Character
+12-11 17:17:23.637 I/LivettsShell( 2632): character page opened: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1713 gen=false / TTS=已就绪（HK416）
+12-11 17:17:30.095 I/LivettsShell( 2632): debug: submit text="现在几点"
+12-11 17:17:30.143 I/LivettsShell( 2632): submit from debug channel: 现在几点
+12-11 17:17:30.143 I/LivettsWire( 2632): turn start: "现在几点" state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1713 gen=false
+12-11 17:17:30.150 I/LivettsWire( 2632): intent=time hit=true intentMs=7 ja="今じゅうななじじゅうななふん。時間くらい自分で見なさいよ。" zh="现在17点17分。时间自己看啊。"
+12-11 17:17:30.178 I/LivettsTts( 2632): text2dur T=103 in 26 ms; logw mean=0.724474 min=-0.307752 max=3.898917; x_mask range=[1.000000,1.000000]
+12-11 17:17:31.813 I/LivettsTts( 2632): mel2wav Y=340 -> 87040 samples (3.947392 s) in 1609 ms; peak=0.484023 rms=0.051902
+12-11 17:17:31.813 I/LivettsTts( 2632): synth: ids=103 T=103 Y=340 samples=87040 g2p=0ms t2d=27ms align=18ms m2w=1617ms total=1662ms
+12-11 17:17:31.833 I/LivettsTts( 2632): AudioTrack ready: 22050 Hz mono 16-bit, buffer=174080 B
+12-11 17:17:35.735 I/LivettsTts( 2632): played 87040 samples (3.947392290249433 s) in 3901 ms
+12-11 17:17:35.735 I/LivettsWire( 2632): speak seg: "今じゅうななじじゅうななふん。時間くらい自分で見なさいよ。" chars=29 synth=1663ms (g2p=0 t2d=27 align=18 m2w=1617) samples=87040 audio=3.947392290249433s env=198x20ms envMax=1.0 play=3901ms playWall=3921ms
+12-11 17:17:35.736 I/LivettsWire( 2632): [wire] turn done (intent): input="现在几点" intent=time intentMs=7 speakMs=5585 ttsSegs=1 ttsSynth=1663ms ttsPlay=3901ms audio=3.95s rtf=0.42 envMax=1.00 total=5592ms
+12-11 17:17:35.736 I/LivettsWire( 2632): turn idle: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1713 gen=false
+12-11 17:17:40.397 I/LivettsShell( 2632): debug: submit text="おはよう"
+12-11 17:17:40.446 I/LivettsShell( 2632): submit from debug channel: おはよう
+12-11 17:17:40.446 I/LivettsWire( 2632): turn start: "おはよう" state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1713 gen=false
+12-11 17:17:40.447 I/LivettsWire( 2632): intent=none hit=false intentMs=0 ja="" zh=""
+12-11 17:17:40.448 I/LlamaJni( 2632): generate: promptTokens=110 maxTokens=30 chars=459
+12-11 17:17:49.141 I/LlamaJni( 2632): warm: built tokens=71 state=20667292 bytes (19.71MB) prefill=8680ms save=11ms rss=1916MB (+30MB)
+12-11 17:17:49.141 I/LlamaJni( 2632): generate: prefill path=build reused=71/110 new=39
+12-11 17:17:55.834 I/LivettsLlm( 2632): first token in 15385 ms
+12-11 17:18:25.641 I/LivettsWire( 2632): first complete sentence in 45194 ms: "ふん、遅いね。"
+12-11 17:18:25.737 I/LivettsTts( 2632): text2dur T=17 in 78 ms; logw mean=0.918904 min=0.185422 max=1.896719; x_mask range=[1.000000,1.000000]
+12-11 17:18:26.801 I/LivettsTts( 2632): mel2wav Y=57 -> 14592 samples (0.661769 s) in 1051 ms; peak=0.604656 rms=0.189045
+12-11 17:18:26.804 I/LivettsTts( 2632): synth: ids=17 T=17 Y=57 samples=14592 g2p=0ms t2d=88ms align=2ms m2w=1055ms total=1145ms
+12-11 17:18:29.473 W/LivettsTts( 2632): playback watchdog fired at 0/14592 frames (661 ms expected); stopping
+12-11 17:18:29.476 I/LivettsTts( 2632): played 14592 samples (0.6617687074829932 s) in 2669 ms
+12-11 17:18:29.478 I/LivettsWire( 2632): speak seg: "ふん、遅いね。" chars=7 synth=1159ms (g2p=0 t2d=88 align=2 m2w=1055) samples=14592 audio=0.6617687074829932s env=34x20ms envMax=1.0 play=2669ms playWall=2673ms
+12-11 17:19:09.178 I/LlamaJni( 2632): generate done: prefill=15335ms decode=4891ms/token first=15337ms n=16 prompt=110 reuse=71 total=88729ms rss=1921MB early=1 warm=build
+12-11 17:19:09.179 I/LlamaJni( 2632): generate raw output: <<<ふん、遅いね。|||哼，太迟了嘛。(>>>
+12-11 17:19:09.179 I/LivettsLlm( 2632): generate done: err=none ms=88732 first=15385ms rss=1921MB stats=prefill=15335ms decode=4891ms/token first=15337ms n=16 prompt=110 reuse=71 total=88729ms rss=1921MB early=1 warm=build raw=<<<ふん、遅いね。|||哼，太迟了嘛。(>>>
+12-11 17:19:09.190 I/LivettsWire( 2632): reply parsed: jp="ふん、遅いね。" zh="哼，太迟了嘛。" err=null raw=<<<ふん、遅いね。|||哼，太迟了嘛。(>>>
+12-11 17:19:09.191 I/LivettsWire( 2632): [wire] turn done (llm): input="おはよう" intent=none intentMs=0 firstToken=15337ms prefill=15335ms decode=4891ms/token firstSentenceMs=45194 ttsSegs=1 ttsSynth=1159ms ttsPlay=2669ms audio=0.66s rtf=1.75 envMax=1.00 llmTotal=88744ms total=88744ms stats=[prefill=15335ms decode=4891ms/token first=15337ms n=16 prompt=110 reuse=71 total=88729ms rss=1921MB early=1 warm=build]
+12-11 17:19:09.191 I/LivettsWire( 2632): turn idle: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1921 gen=false
+12-11 17:20:00.112 I/LivettsShell( 2632): tap zone=head
+12-11 17:20:00.113 I/LivettsWire( 2632): tap head: key=wait ja="少し待ってて。" zh="等一下。" source=builtin (9 lines)
+12-11 17:20:00.133 I/LivettsTts( 2632): text2dur T=35 in 19 ms; logw mean=0.680134 min=-0.309317 max=2.048317; x_mask range=[1.000000,1.000000]
+12-11 17:20:00.676 I/LivettsTts( 2632): mel2wav Y=97 -> 24832 samples (1.126168 s) in 541 ms; peak=0.858900 rms=0.162112
+12-11 17:20:00.680 I/LivettsTts( 2632): synth: ids=35 T=35 Y=97 samples=24832 g2p=0ms t2d=20ms align=1ms m2w=545ms total=566ms
+12-11 17:20:03.812 W/LivettsTts( 2632): playback watchdog fired at 0/24832 frames (1126 ms expected); stopping
+12-11 17:20:03.814 I/LivettsTts( 2632): played 24832 samples (1.1261678004535147 s) in 3132 ms
+12-11 17:20:03.814 I/LivettsWire( 2632): speak seg: "少し待ってて。" chars=7 synth=566ms (g2p=0 t2d=20 align=1 m2w=545) samples=24832 audio=1.1261678004535147s env=57x20ms envMax=1.0 play=3132ms playWall=3135ms
+12-11 17:20:03.815 I/LivettsWire( 2632): [wire] tap done: key=wait ttsSegs=1 ttsSynth=566ms ttsPlay=3132ms audio=1.13s rtf=0.50 envMax=1.00 total=3702ms
+12-11 17:20:06.975 I/LivettsChat( 2632): chat page opened: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1921 gen=false
+12-11 17:20:12.207 I/LivettsShell( 2632): back: Chat -> Character
+12-11 17:20:12.229 I/LivettsShell( 2632): character page opened: state=READY model=qwen3.5-2b-q4km.gguf mb=1221 loadMs=617 loads=1 rss=1921 gen=false / TTS=已就绪（HK416）
+12-11 17:20:32.948 I/LivettsShell( 2632): debug: reminder line probe kind=morning
+12-11 17:20:32.950 I/LlamaJni( 2632): generate: promptTokens=114 maxTokens=30 chars=474
+12-11 17:20:32.954 I/LlamaJni( 2632): warm: restore verification failed (tokens=71 pos=70..70 want=70), falling back to full prefill
+12-11 17:20:32.957 I/LlamaJni( 2632): generate: prefill path=fallback reused=0/114 new=114
+12-11 17:20:44.997 I/LivettsLlm( 2632): first token in 12047 ms
+12-11 17:20:57.951 W/LivettsShell( 2632): reminder line: timeout after 25002 ms, stopping
+12-11 17:20:57.951 I/LivettsLlm( 2632): stop requested
+12-11 17:20:57.951 I/LivettsShell( 2632): reminder-line probe: kind=morning content=<<<おはよう、今日も一緒に頑張ろうね|||早上好，今天也一起加油吧>>> source=人格引擎正忙或这轮生成失败，已填入内置默认台词
+12-11 17:20:59.843 I/LlamaJni( 2632): generate done: prefill=12030ms decode=4952ms/token first=12031ms n=4 prompt=114 reuse=0 total=26892ms rss=1931MB early=0 warm=fallback
+12-11 17:20:59.843 I/LlamaJni( 2632): generate raw output: <<<ふん、午>>>
+12-11 17:20:59.843 I/LivettsLlm( 2632): generate done: err=none ms=26894 first=12047ms rss=1931MB stats=prefill=12030ms decode=4952ms/token first=12031ms n=4 prompt=114 reuse=0 total=26892ms rss=1931MB early=0 warm=fallback raw=<<<ふん、午>>>
