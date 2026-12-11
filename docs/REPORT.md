@@ -51,7 +51,18 @@
 | system prompt 变 | `rejected (... system=0 ...)` → 重建 |
 | 孤儿缓存 | `removed orphan cache ... (model is gone)` |
 
-> **真机待确认**：模型在外部私有目录（FUSE），若 ROM 拒绝写会打 `warm: cannot write ... snapshot stays memory-only` —— 功能不受影响，只是每次冷启动仍 34 s。首次真机跑需确认 `<模型>.warm.bin` 已生成。
+> **真机已验证（2026-12-12 02:51，小米 15）**：
+> ```
+> 首次建快照  warm: built tokens=263 state=57276380 (54.62MB) prefill=32975ms save=27ms
+>             warm: saved .../qwen3.5-4b-ud-q3kxl.gguf.warm.bin
+>             generate done: prefill=35375ms decode=170ms/token warm=build
+> 冷启动恢复  warm: loaded 263 tokens (54.62MB) in [347ms]
+>             warm: restored tokens=263 pos=262..262 (verified) in 4ms
+>             warm: verify(disk) bytes=57276380/57276380 equal=1
+>             generate done: prefill=2586ms decode=170ms/token warm=snapshot
+> ```
+> **prefill 35375ms → 2586ms（13.7 倍）**。缓存文件 54.62 MB（比按 0.69MB/token 估算的 184MB 小得多），
+> 外部私有目录 FUSE **允许写入**（文件所有者 = 应用 uid），不需要降级到 memory-only。
 
 ---
 
@@ -267,7 +278,7 @@ adb shell am start ... --es livetts.debug.nopause true               # A/B 用
 | 低 | `BATTERY` / `OPEN_APP` 两条意图的执行侧 | 现在只有占位台词，日志明确打 `skill not implemented yet`（**不假装执行**）|
 | 低 | `Live2DTestActivity` 挪进 debug source set | 现在 `exported=true`，不该进发布版 |
 | 低 | 天气 | 联网允许后能做，鸿蒙也没有 |
-| 待验 | 真机首次运行确认 `.warm.bin` 生成 | FUSE 若拒绝写，冷启动仍 34 s |
+| 待验 | ~~真机首次运行确认 `.warm.bin` 生成~~ | ✅ 已验：54.62 MB 生成成功，冷启动 prefill 2586 ms |
 
 ---
 
