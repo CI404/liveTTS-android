@@ -81,7 +81,13 @@ class ReminderReceiver : BroadcastReceiver() {
     private fun handleOneShot(context: Context, intent: Intent) {
         val title = intent.getStringExtra(ReminderScheduler.EXTRA_TITLE) ?: "LiveTTS · 提醒"
         val text = intent.getStringExtra(ReminderScheduler.EXTRA_TEXT) ?: "时间到啦"
-        val seq = (System.currentTimeMillis() / 1000L % 1000L).toInt()
-        ReminderNotifier.notifyOneShot(context, seq, title, text)
+        // 触发即"已用掉"：从 pending 里删掉（提醒页列表随之消失）
+        val seq = intent.getIntExtra(ReminderScheduler.EXTRA_SEQ, -1)
+        if (seq >= 0) {
+            ReminderStore.removePending(context, seq)
+            ReminderConfig.log("一次性提醒已触发，移出 pending：seq=$seq \"$text\"")
+        }
+        val notifySeq = if (seq >= 0) seq else (System.currentTimeMillis() / 1000L % 1000L).toInt()
+        ReminderNotifier.notifyOneShot(context, notifySeq, title, text)
     }
 }

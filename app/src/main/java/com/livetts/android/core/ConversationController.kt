@@ -858,10 +858,6 @@ object ConversationController {
         LlmSession.stop()
     }
 
-    /** 一次性提醒的 requestCode 序号（2000+ 段，避免覆盖槽位通知）。 */
-    private val oneShotSeq = java.util.concurrent.atomic.AtomicInteger(
-        ((System.currentTimeMillis() / 1000L) % 900L).toInt(),
-    )
 
     /**
      * 执行侧：把「明天早上八点叫我」真正落到系统闹钟。
@@ -886,12 +882,10 @@ object ConversationController {
             Log.i(TAG, "skill ${if (alarmStyle) "alarm" else "reminder"}: no parseable time in \"$input\"")
             return "何時にするの？" to "几点？"
         }
-        val seq = oneShotSeq.getAndIncrement()
-        val requestCode = ReminderScheduler.requestCodeForOneShot(seq)
         val text = "到时间啦（${parsed.labelZh}）"
-        val result = ReminderScheduler.scheduleOneShot(
+        // 记账版：分配单调递增 seq + 写进 reminders.json 的 pending（提醒页可见可取消、开机可重排）
+        val result = ReminderScheduler.scheduleOneShotRecorded(
             context = ctx,
-            requestCode = requestCode,
             triggerAtMillis = parsed.triggerAtMillis,
             title = "角色提醒",
             text = text,
@@ -902,7 +896,7 @@ object ConversationController {
                 Log.i(
                     TAG,
                     "skill ${if (alarmStyle) "alarm" else "reminder"} OK: " +
-                        "${parsed.labelZh} at=${parsed.triggerAtMillis} requestCode=$requestCode",
+                        "${parsed.labelZh} at=${parsed.triggerAtMillis}（已记账，提醒页可见可取消）",
                 )
                 "${parsed.labelJa}セットしたわ。" to "${parsed.labelZh} 设好了。"
             }

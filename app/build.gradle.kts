@@ -291,6 +291,8 @@ dependencies {
     // so it is covered by plain JVM unit tests under app/src/test. This is the only
     // dependency A11 adds and it never reaches the APK (testImplementation).
     testImplementation("junit:junit:4.13.2")
+    // org.json 在 unit test 里只有桩实现（Method not mocked）→ 测试用真实实现
+    testImplementation("org.json:json:20240303")
 }
 
 // release 构建的 lint 任务需要先完成资产同步，否则 Gradle 报隐式依赖错误。

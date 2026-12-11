@@ -73,6 +73,8 @@ fun ReminderScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var state by remember { mutableStateOf(readScreenState(context)) }
     var message by remember { mutableStateOf<String?>(null) }
+    // 一次性提醒列表（语音设的；取消后立即刷新）
+    var pendingList by remember { mutableStateOf(ReminderStore.load(context).pending) }
 
     // Android 13+ 通知是运行时权限：没它 = 闹钟照响、用户什么都看不见 = 假成功
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -268,6 +270,44 @@ fun ReminderScreen(onBack: () -> Unit) {
                 )
             }
 
+
+            // ---------------- 一次性提醒（语音设的提醒；以前不可见/不可取消） ----------------
+            pendingList.forEach { entry ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = formatPending(entry),
+                                fontSize = 14.sp,
+                            )
+                            Text(
+                                text = entry.text + if (entry.expired()) "（已过期）" else "",
+                                fontSize = 12.sp,
+                                color = colors.onBackgroundVariant,
+                            )
+                        }
+                        TextButton(
+                            text = "取消",
+                            onClick = {
+                                val ok = ReminderScheduler.cancelOneShot(context, entry)
+                                message = if (ok) "已取消 ${formatPending(entry)}" else "取消失败：见日志"
+                                pendingList = ReminderStore.load(context).pending
+                            },
+                        )
+                    }
+                }
+            }
+            if (pendingList.isEmpty()) {
+                Text(
+                    text = "一次性提醒：还没有排定的提醒（说「明天早上八点叫我」即可）",
+                    fontSize = 12.sp,
+                    color = colors.onBackgroundVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
             TextButton(
                 text = "重新同步到系统",
                 onClick = {
@@ -459,4 +499,17 @@ private fun capabilityBanner(cap: ReminderCapability): String = when {
     !cap.exactAlarmOk -> "系统还没允许本应用设置精确闹钟，先解决这个才能开提醒。"
     !cap.notifyOk -> "通知被关掉了，开了也不会响，先去开启通知。"
     else -> "能力检查未通过"
+}
+/** 一次性提醒的时间文案：今天/明天/后天 HH:mm（跨天用日期）。 */
+private fun formatPending(entry: PendingOneShot): String {
+    val zone = java.time.ZoneId.systemDefault()
+    val t = java.time.Instant.ofEpochMilli(entry.at).atZone(zone)
+    val today = java.time.LocalDate.now(zone)
+    val day = when (java.time.temporal.ChronoUnit.DAYS.between(today, t.toLocalDate())) {
+        0L -> "今天"
+        1L -> "明天"
+        2L -> "后天"
+        else -> "${t.monthValue} 月 ${t.dayOfMonth} 日"
+    }
+    return String.format("%s %02d:%02d", day, t.hour, t.minute)
 }

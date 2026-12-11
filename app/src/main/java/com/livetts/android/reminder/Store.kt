@@ -11,8 +11,50 @@ data class LoadResult(
     val slots: List<ReminderSlot>,
     val error: String?,
     /** true = 本次读到的文件缺少 Android 扩展键，已按"来自鸿蒙版"处理（SPEC §7.3） */
-    val migrated: Boolean
+    val migrated: Boolean,
+    /** 待触发的一次性提醒（老文件没有这个字段 → 空列表） */
+    val pending: List<PendingOneShot> = emptyList(),
+    /** 下一个可用的一次性序号（单调递增，落盘） */
+    val nextSeq: Int = 1,
 )
+
+/**
+ * 一条**已排定、尚未触发**的一次性提醒（"明天早上八点叫我"）。
+ *
+ * 为什么要落盘：以前只排进 AlarmManager 不记账 —— 界面看不到、也没法取消，
+ * 用户设了就只能等它响（真机事故：一条 09:00 的一次性闹钟挂了一整天）。
+ */
+data class PendingOneShot(
+    val seq: Int,
+    /** 计划触发时刻（epoch ms） */
+    val at: Long,
+    val title: String,
+    val text: String,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("seq", seq)
+        put("at", at)
+        put("title", title)
+        put("text", text)
+    }
+
+    /** 已过期（计划时刻已过但没触发：关机/Doze 错过） */
+    fun expired(now: Long = System.currentTimeMillis()): Boolean = at <= now
+
+    companion object {
+        fun fromJson(o: JSONObject): PendingOneShot? {
+            val seq = o.optInt("seq", -1)
+            val at = o.optLong("at", 0L)
+            if (seq < 0 || at <= 0L) return null
+            return PendingOneShot(
+                seq = seq,
+                at = at,
+                title = o.optString("title", "LiveTTS · 提醒"),
+                text = o.optString("text", "时间到啦"),
+            )
+        }
+    }
+}
 
 /**
  * `reminders.json` 的读写。
@@ -56,7 +98,21 @@ object ReminderStore {
             if (raw != null && !raw.has("desired")) migrated = true
             ReminderSlot.merge(slot, raw)
         }
-        return LoadResult(slots, null, migrated)
+        val pending = parsePending(root)
+        val nextSeq = root.optInt("nextSeq", (pending.maxOfOrNull { it.seq } ?: 0) + 1)
+            .coerceAtLeast(1)
+        return LoadResult(slots, null, migrated, pending, nextSeq)
+    }
+
+    /** 解析 `pending` 数组（缺字段/坏条目直接跳过，不让一条坏记录打死整张表）。 */
+    internal fun parsePending(root: JSONObject): List<PendingOneShot> {
+        val arr = root.optJSONArray("pending") ?: return emptyList()
+        val out = ArrayList<PendingOneShot>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            PendingOneShot.fromJson(o)?.let { out += it }
+        }
+        return out.sortedBy { it.at }
     }
 
     /**
@@ -71,8 +127,31 @@ object ReminderStore {
      */
     @Synchronized
     fun save(context: Context, slots: List<ReminderSlot>): String? {
+        // 老调用点只关心槽位：把磁盘上的 pending/nextSeq 原样带上，避免被覆盖丢条目
+        val existing = runCatching { load(context) }.getOrNull()
+        return saveAll(
+            context, slots,
+            existing?.pending ?: emptyList(),
+            existing?.nextSeq ?: 1,
+        )
+    }
+
+    /** 全量写：槽位 + 待触发的一次性提醒 + 下一个序号。 */
+    @Synchronized
+    fun saveAll(
+        context: Context,
+        slots: List<ReminderSlot>,
+        pending: List<PendingOneShot>,
+        nextSeq: Int,
+    ): String? {
         val root = JSONObject()
         for (s in slots) root.put(s.key, ReminderSlot.toJson(s))
+        if (pending.isNotEmpty()) {
+            val arr = org.json.JSONArray()
+            for (p in pending) arr.put(p.toJson())
+            root.put("pending", arr)
+        }
+        root.put("nextSeq", nextSeq.coerceAtLeast(1))
 
         val target = file(context)
         val tmp = File(target.parentFile, FILE_NAME + ".tmp")
@@ -93,6 +172,32 @@ object ReminderStore {
             tmp.delete()
             "写 $FILE_NAME 失败：${t.message}（重启后会丢掉这次的设置）"
         }
+    }
+
+    /** 分配一个单调递增的 seq（并立即落盘，避免崩溃后重复使用）。 */
+    @Synchronized
+    fun allocateSeq(context: Context): Int {
+        val l = load(context)
+        val seq = l.nextSeq
+        saveAll(context, l.slots, l.pending, seq + 1)
+        return seq
+    }
+
+    /** 追加一条待触发的一次性提醒（同 seq 覆盖）。 */
+    @Synchronized
+    fun addPending(context: Context, entry: PendingOneShot): String? {
+        val l = load(context)
+        val list = l.pending.filter { it.seq != entry.seq } + entry
+        return saveAll(context, l.slots, list.sortedBy { it.at }, l.nextSeq)
+    }
+
+    /** 移除一条（触发后 / 用户取消）。 */
+    @Synchronized
+    fun removePending(context: Context, seq: Int): String? {
+        val l = load(context)
+        val list = l.pending.filter { it.seq != seq }
+        if (list.size == l.pending.size) return null
+        return saveAll(context, l.slots, list, l.nextSeq)
     }
 
     /**
