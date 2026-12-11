@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- ==========================================================================
+         TTS · 块 0：剔除 ONNX Runtime AAR 合入的联网能力（离线红线）
+         依据 docs/tts/kotlin/GRADLE_SNIPPET.md §3 与 docs/network/NETWORK_POLICY.md
+
+         com.microsoft.onnxruntime:onnxruntime-android:1.32.0 的 AAR Manifest 会
+         合入这两条权限，并注册 ai.onnxruntime.TelemetryInitializer（官方构建默认
+         开启 1DS 遥测，.so 里有 mobile.events.data.microsoft.com 端点）。
+         ContentProvider 在 Application.onCreate 之前执行，代码里再关就晚了，
+         所以这里用 tools:node="remove" 在合并阶段直接删掉。
+         验收：aapt dump permissions 输出里不能出现 android.permission.INTERNET。
+         ========================================================================== -->
+
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
     <!-- ==========================================================================
          提醒模块 · 块 A：权限（6 条）
@@ -38,6 +54,14 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Livetts">
+
+        <!-- 禁止 ORT 在进程启动时创建遥测 HttpClient。删掉它不影响 ORT 加载：
+             OrtEnvironment 的静态初始化自己完成 System.loadLibrary。 -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            android:exported="false"
+            tools:node="remove" />
 
         <!-- 现有入口 Activity。相比 A1 当前版本只多一行 android:launchMode -->
         <activity

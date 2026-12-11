@@ -13,6 +13,8 @@ plugins {
 // time. Layout inside the APK (and therefore android_asset URLs) is:
 //   assets/web/...            <- entry/src/main/resources/rawfile/web
 //   assets/vits/onnx/...      <- E:/liveTTS/vits/onnx/v2 (two .onnx files only)
+//   assets/vits/meta.json     <- entry/.../rawfile/models/hk416/meta.json
+//   assets/vits/tts/*.json    <- entry/.../rawfile/models/hk416/tts (G2P dictionaries)
 //
 // NOTE the Live2D source is the *rawfile* copy, not E:/liveTTS/web.
 // Both trees carry identical model_data.js / lib / live2d data, but only
@@ -50,9 +52,28 @@ val webSrcDir: File? =
 val onnxSrcDir: File? =
     resolvedSourceRoot.takeIf { it.isNotEmpty() }
         ?.let { File(it, "vits/onnx/v2") }
+// G2P dictionaries + card metadata. TtsEngine.create() needs all three, so the
+// build stages them next to the ONNX files (APK paths are pinned by TtsConfig:
+// vits/meta.json, vits/tts/accent_dict.json, vits/tts/kana_phoneme.json).
+//
+// Source chosen after checking every candidate on 2026-12-11:
+//   - E:/liveTTS/entry/src/main/resources/rawfile/models/hk416/  <- USED
+//     the very tree the HarmonyOS build consumes; sizes/SHA256 match the values
+//     A2 recorded in docs/tts/kotlin/GRADLE_SNIPPET.md section 4.1:
+//       meta.json            960 B  D187EA8E...A39AA
+//       accent_dict.json  13,713 B  3901C195...C7D
+//       kana_phoneme.json  9,371 B  BC536CF0...BC
+//   - E:/liveTTS/vits/ holds only onnx/v2 + registry.json (no dictionaries)
+//   - E:/liveTTS/_cards/hk416_full.lcard is a 118 MB ZIP container (PK header),
+//     not a directory, so it cannot be used as a Gradle `from` source.
+val cardModelsDir: File? =
+    resolvedSourceRoot.takeIf { it.isNotEmpty() }
+        ?.let { File(it, "entry/src/main/resources/rawfile/models/hk416") }
+        ?.takeIf { it.isDirectory }
 
 val hasWebAssets: Boolean = webSrcDir?.isDirectory == true
 val hasOnnxAssets: Boolean = onnxSrcDir?.isDirectory == true
+val hasCardAssets: Boolean = cardModelsDir?.isDirectory == true
 val externalAssetsRequested: Boolean =
     providers.gradleProperty("livettsExternalAssets").getOrElse("true").toBoolean()
 val externalAssetsEnabled: Boolean = externalAssetsRequested && (hasWebAssets || hasOnnxAssets)
@@ -83,9 +104,42 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
             into("vits/onnx")
         }
     }
+    // G2P data: small files, still taken from the source project so the repo
+    // never carries a second copy. Without these TtsEngine.create() throws
+    // TtsSetupException at runtime while the APK still builds fine.
+    if (hasCardAssets) {
+        from(File(cardModelsDir!!, "meta.json")) { into("vits") }
+        from(File(cardModelsDir, "tts")) {
+            include("accent_dict.json", "kana_phoneme.json")
+            into("vits/tts")
+        }
+    }
     into(stagedAssetsDir)
 
     doLast {
+        // Guard: a build that stages the ONNX models but not the G2P data
+        // produces an APK that installs, starts, and then fails in
+        // TtsEngine.create(). Fail the build instead of shipping that gap.
+        if (hasOnnxAssets) {
+            val g2pAssets = listOf(
+                "vits/meta.json",
+                "vits/tts/accent_dict.json",
+                "vits/tts/kana_phoneme.json",
+            )
+            for (relative in g2pAssets) {
+                val file = stagedAssetsDir.get().file(relative).asFile
+                if (!file.isFile) {
+                    throw GradleException(
+                        "staged assets are missing $relative (looked at ${file.absolutePath}). " +
+                            "It is staged from " +
+                            "entry/src/main/resources/rawfile/models/hk416 under livettsSourceRoot " +
+                            "(currently '${cardModelsDir ?: "not found"}')."
+                    )
+                }
+            }
+            logger.lifecycle("staged TTS G2P assets: meta.json + accent_dict.json + kana_phoneme.json")
+        }
+
         if (!hasWebAssets) {
             return@doLast
         }
@@ -175,6 +229,15 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
+
+    // TTS: ONNX Runtime for the two-stage VITS pipeline (text2dur -> mel2wav).
+    // Full (not mobile) Android AAR: the graphs need Trilu / LayerNormalization /
+    // Softplus / Erf / GreaterOrEqual, which the discontinued mobile package lacks.
+    // Same version as the PC probe that produced the bit-exact reference values.
+    // The AAR also merges INTERNET / ACCESS_NETWORK_STATE permissions and a
+    // telemetry ContentProvider into the manifest; AndroidManifest.xml removes
+    // both, see docs/tts/kotlin/GRADLE_SNIPPET.md section 3.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)

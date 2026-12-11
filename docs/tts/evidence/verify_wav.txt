@@ -1,0 +1,25 @@
+numpy 2.3.5
+
+file      docs\tts\evidence\tts-selftest.wav
+fmt       22050 Hz, 1 ch, 16 bit PCM
+samples   61184
+duration  2.774785 s
+peak      0.733726
+rms       0.183675
+mean      +0.000018
+zero_ratio 0.2573
+vs baseline: samples +0, duration +0.000000 s, peak +0.000011, rms -0.000000
+RESULT    PASS: 22050 Hz mono 16-bit, expected length, not silent
+
+file      docs\tts\evidence\tts-say.wav
+fmt       22050 Hz, 1 ch, 16 bit PCM
+samples   61184
+duration  2.774785 s
+peak      0.863277
+rms       0.182823
+mean      -0.000029
+zero_ratio 0.2629
+vs baseline: samples +0, duration +0.000000 s, peak +0.129562, rms -0.000851
+RESULT    PASS: 22050 Hz mono 16-bit, expected length, not silent
+
+OVERALL   PASS
