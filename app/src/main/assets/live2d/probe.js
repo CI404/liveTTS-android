@@ -40,6 +40,13 @@
   };
   window.__probe = P;
 
+  // 取景提示：Live2DView 用 ?hint=full|bust 传进来，必须在 app.js 执行前写进全局量
+  // （app.js 开机时 setViewHint(window.LIVE2D_VIEW_HINT) 会归一化它）。
+  try {
+    var hintMatch = /[?&]hint=(full|bust)/.exec(window.location.search || '');
+    if (hintMatch) { window.LIVE2D_VIEW_HINT = hintMatch[1]; }
+  } catch (e) { /* 忽略 */ }
+
   function now() { return Math.round(performance.now()); }
   function err(code) {
     try { if (P.errors.length < 20) { P.errors.push(code); } } catch (e) { /* 忽略 */ }
@@ -264,6 +271,7 @@
       attached: P.attached,
       modelLoaded: P.modelLoaded,
       errors: P.errors.slice(0),
+      hint: window.LIVE2D_VIEW_HINT || '(unset)',
       lip: { min: P.lip.min, max: P.lip.max, samples: P.lip.samples, last: P.lip.last },
       params: P.params,
       paramCheck: P.paramCheck,

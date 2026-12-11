@@ -43,8 +43,9 @@ import kotlin.math.sin
  * 启动方式：
  *   adb -s 53abbb42 shell am start -n com.livetts.android/.live2d.Live2DTestActivity
  *   adb -s 53abbb42 shell am start -n com.livetts.android/.live2d.Live2DTestActivity \
- *       --es scenario mouth
+ *       --es scenario mouth --es hint full
  *
+ * hint 取值：full（默认，整幅立绘完整可见）/ bust（半身特写，1080x2400 竖屏上会裁掉头顶）。
  * scenario 取值：
  *   mouth      口型阶梯 0/0.2/0.45/0.7/1/0，取 ParamMouthOpenY 轨迹
  *   lip        一次性推 100 格正弦包络，由网页自驱口型
@@ -73,12 +74,14 @@ class Live2DTestActivity : ComponentActivity() {
     private var controller: Live2DController? = null
     private var pendingScenario: String? = null
     private var readySeen = 0
+    private var viewHint = "full"
     private val main = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingScenario = intent?.getStringExtra(EXTRA_SCENARIO)?.takeIf { it.isNotBlank() }
-        log("=== Live2DTestActivity onCreate, scenario=${pendingScenario ?: "-"} ===")
+        viewHint = if (intent?.getStringExtra(EXTRA_HINT) == "bust") "bust" else "full"
+        log("=== Live2DTestActivity onCreate, scenario=${pendingScenario ?: "-"} hint=$viewHint ===")
         setContent {
             LivettsTheme {
                 Screen()
@@ -106,6 +109,7 @@ class Live2DTestActivity : ComponentActivity() {
             ) {
                 Live2DView(
                     modifier = Modifier.fillMaxSize(),
+                    hint = viewHint,
                     onController = { c ->
                         controller = c
                         log("controller ready (queued until onReady)")
@@ -175,6 +179,13 @@ class Live2DTestActivity : ComponentActivity() {
                         Btn("动作") { controller?.playMotion("TapHead") }
                         Btn("探针") { controller?.let { dumpInfo(it, "manual") } }
                         Btn("快照") { controller?.snapshot { json -> log("SNAPSHOT $json") } }
+                        Btn("取景") {
+                            val next = if (viewHint == "full") "bust" else "full"
+                            viewHint = next
+                            controller?.applyViewHint(next) { ok ->
+                                log("VIEW-HINT -> $next result=$ok")
+                            }
+                        }
                         Btn("重载") { controller?.reloadPage() }
                         Btn("面板") { chromeVisible.value = !chromeVisible.value }
                     }
@@ -352,6 +363,7 @@ class Live2DTestActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_SCENARIO = "scenario"
+        const val EXTRA_HINT = "hint"
         const val TAG = "LivettsLive2D"
         const val LOG_FILE = "live2d-test.log"
 

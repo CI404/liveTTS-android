@@ -111,6 +111,25 @@ class Live2DController internal constructor(private val web: WebView) {
     }
 
     /**
+     * 运行时切换取景：`full`（整幅立绘完整可见）或 `bust`（半身特写）。
+     *
+     * 首屏取景走的是 [com.livetts.android.live2d.Live2DView] 的 `hint` 参数 + 页面 URL，
+     * 不重载模型；这个方法是给「运行时切换」用的，走资产的 `reloadModel(url, hint)`，
+     * 会重载一次模型（真机约 0.7 s）。
+     */
+    fun applyViewHint(hint: String, onResult: ((Boolean) -> Unit)? = null) {
+        val h = if (hint == "bust") "bust" else "full"
+        eval(
+            "(function(){" +
+                "window.LIVE2D_VIEW_HINT = '${h}';" +
+                "if (!window.LIVE2D_MODEL_URL || !window.vits || !window.vits.reloadModel) return false;" +
+                "return window.vits.reloadModel(window.LIVE2D_MODEL_URL, '${h}');" +
+                "})()",
+            onResult = { raw -> onResult?.invoke(raw.trim() == "true") },
+        )
+    }
+
+    /**
      * 运行时换模型（角色卡）。[modelUrl] 是完整 model3.json 的 data URL，
      * [hint] 是取景提示 `bust` | `full`。这是唯一有返回值的 JS 入口（true/false）。
      */

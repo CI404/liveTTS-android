@@ -65,16 +65,25 @@ enum class Live2DPhase { INIT, LOADING, READY, ERROR }
  * 生命周期：`ON_PAUSE/ON_RESUME` 转发给 WebView；`ON_DESTROY` 与 Compose 的 onRelease 都走
  * [destroyOnce]（幂等），避免 WebView 泄漏。10 MB 的 `model_data.js` 同步解析期间浏览器不会
  * 绘制页面里的 loading 文案，所以加载指示由 Compose 这层盖在上面（用户看不到白屏）。
+ *
+ * @param hint 取景提示，`full`（默认，整幅立绘完整可见、纵向居中）或 `bust`（半身特写，
+ *   资产的 `BUST_CROP_H=0.55` 在 1080x2400 竖屏上会把头顶裁掉）。实现方式是通过页面 URL 的
+ *   `?hint=` 传给 `assets/live2d/probe.js`，由它在 app.js 之前写 `window.LIVE2D_VIEW_HINT` ——
+ *   **不需要额外 reloadModel**，首屏就按目标取景加载（省一次 ~0.7 s 的模型重载）。
+ *   运行时切换用 `Live2DController.applyViewHint()`（走 reloadModel，会重载模型）。
  */
 @Composable
 fun Live2DView(
     modifier: Modifier = Modifier,
+    hint: String = "full",
     onController: (Live2DController) -> Unit = {},
     onPhase: (Live2DPhase, String) -> Unit = { _, _ -> },
     onTapZone: (String) -> Unit = {},
     onLongPressZone: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val normalizedHint = if (hint == "bust") "bust" else "full"
+    val pageUrl = "$PAGE_URL?hint=$normalizedHint"
     val lifecycleOwner = context as? LifecycleOwner
     val main = remember { Handler(Looper.getMainLooper()) }
     val phase = remember { mutableStateOf(Live2DPhase.INIT) }
@@ -239,7 +248,7 @@ fun Live2DView(
                         request: WebResourceRequest,
                     ): Boolean {
                         val target = request.url?.toString() ?: return true
-                        return target != PAGE_URL // 只允许页面自身，其它跳转一律拦掉
+                        return !target.startsWith(PAGE_URL) // 只允许页面自身，其它跳转一律拦掉
                     }
 
                     override fun onReceivedError(
@@ -266,7 +275,7 @@ fun Live2DView(
 
                 timing.startedAt = SystemClock.elapsedRealtime()
                 setPhase(Live2DPhase.LOADING, "正在解析模型资产（model_data.js 约 10 MB）…")
-                web.loadUrl(PAGE_URL)
+                web.loadUrl(pageUrl)
                 web
             },
             onRelease = { view -> if (view is WebView) destroyOnce(view) },
