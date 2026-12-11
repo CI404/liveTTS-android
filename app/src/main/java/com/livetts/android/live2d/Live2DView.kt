@@ -1,9 +1,13 @@
 package com.livetts.android.live2d
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -71,11 +75,16 @@ enum class Live2DPhase { INIT, LOADING, READY, ERROR }
  *   `?hint=` 传给 `assets/live2d/probe.js`，由它在 app.js 之前写 `window.LIVE2D_VIEW_HINT` ——
  *   **不需要额外 reloadModel**，首屏就按目标取景加载（省一次 ~0.7 s 的模型重载）。
  *   运行时切换用 `Live2DController.applyViewHint()`（走 reloadModel，会重载模型）。
+ * @param targetFps 渲染帧率上限，默认 30。角色是待机立绘，120fps 没有意义；WebView 渲染
+ *   进程全速跑会跟 llama.cpp / TTS 抢 CPU（真机实测 decode 178ms vs 111ms、1.67s 音频播
+ *   3.67s）。通过 URL 的 `?fps=` 在 `PIXI.Application` 构造后设 `ticker.maxFPS`，
+ *   运行时可用 `Live2DController.setTargetFps()` / `setRenderPaused()` 调整。
  */
 @Composable
 fun Live2DView(
     modifier: Modifier = Modifier,
     hint: String = "full",
+    targetFps: Int = 30,
     onController: (Live2DController) -> Unit = {},
     onPhase: (Live2DPhase, String) -> Unit = { _, _ -> },
     onTapZone: (String) -> Unit = {},
@@ -83,7 +92,8 @@ fun Live2DView(
 ) {
     val context = LocalContext.current
     val normalizedHint = if (hint == "bust") "bust" else "full"
-    val pageUrl = "$PAGE_URL?hint=$normalizedHint"
+    val fps = targetFps.coerceIn(1, 120)
+    val pageUrl = "$PAGE_URL?hint=$normalizedHint&fps=$fps"
     val lifecycleOwner = context as? LifecycleOwner
     val main = remember { Handler(Looper.getMainLooper()) }
     val phase = remember { mutableStateOf(Live2DPhase.INIT) }
@@ -164,6 +174,50 @@ fun Live2DView(
             lifecycleOwner?.lifecycle?.removeObserver(observer)
             destroyOnce(webRef.value)
         }
+    }
+
+    // 调试通道（仅 debuggable）：用 adb broadcast 远程暂停/恢复渲染、改帧率。
+    // 为什么需要：端到端压测要对比「120fps / 30fps / 完全暂停」三档对 decode 与 TTS 的影响，
+    // 而暂停开关还没接进编排层（A12 之后会接「生成期间自动暂停」）。
+    //   adb shell am broadcast -a com.livetts.android.DEBUG_RENDER_PAUSE --ez paused true
+    //   adb shell am broadcast -a com.livetts.android.DEBUG_RENDER_FPS --ei fps 30
+    DisposableEffect(Unit) {
+        val debuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable) {
+            return@DisposableEffect onDispose { }
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    ACTION_DEBUG_PAUSE -> {
+                        val paused = intent.getBooleanExtra("paused", true)
+                        controllerRef.value?.setRenderPaused(paused) { r ->
+                            Log.i(Live2DController.TAG, "DEBUG setRenderPaused($paused) -> $r")
+                        }
+                    }
+                    ACTION_DEBUG_FPS -> {
+                        val n = intent.getIntExtra("fps", 30)
+                        controllerRef.value?.setTargetFps(n) { r ->
+                            Log.i(Live2DController.TAG, "DEBUG setTargetFps($n) -> $r")
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(ACTION_DEBUG_PAUSE)
+            addAction(ACTION_DEBUG_FPS)
+        }
+        val registered = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(receiver, filter)
+            }
+        }.isSuccess
+        Log.i(Live2DController.TAG, "debug control receiver registered=$registered")
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
     // 轮询兜底：onPageFinished 之后探一次 window.vits，给「onReady 没来」留下证据
@@ -366,6 +420,12 @@ internal class LoadTiming {
 }
 
 private const val PAGE_URL = "file:///android_asset/live2d/index.html"
+
+/** 调试广播：暂停/恢复渲染（仅 debuggable 构建注册，供 adb 压测用）。 */
+const val ACTION_DEBUG_PAUSE = "com.livetts.android.DEBUG_RENDER_PAUSE"
+
+/** 调试广播：改渲染帧率上限（仅 debuggable 构建注册）。 */
+const val ACTION_DEBUG_FPS = "com.livetts.android.DEBUG_RENDER_FPS"
 
 /** 与资产 style.css / Compose 背景一致的底色（WebView 不能透明，见 createWebView 注释）。 */
 private const val WEB_BACKGROUND = 0xFF0E1016.toInt()

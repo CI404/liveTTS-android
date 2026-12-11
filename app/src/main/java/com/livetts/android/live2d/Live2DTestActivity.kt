@@ -43,9 +43,10 @@ import kotlin.math.sin
  * 启动方式：
  *   adb -s 53abbb42 shell am start -n com.livetts.android/.live2d.Live2DTestActivity
  *   adb -s 53abbb42 shell am start -n com.livetts.android/.live2d.Live2DTestActivity \
- *       --es scenario mouth --es hint full
+ *       --es scenario mouth --es hint full --es fps 30
  *
  * hint 取值：full（默认，整幅立绘完整可见）/ bust（半身特写，1080x2400 竖屏上会裁掉头顶）。
+ * fps  取值：渲染帧率上限，默认 30（1..120）。120 只用于压测对比，待机立绘不需要。
  * scenario 取值：
  *   mouth      口型阶梯 0/0.2/0.45/0.7/1/0，取 ParamMouthOpenY 轨迹
  *   lip        一次性推 100 格正弦包络，由网页自驱口型
@@ -53,6 +54,7 @@ import kotlin.math.sin
  *   say        双语气泡 + 读 window.__probe 的调用计数
  *   diag       读一次探针汇总
  *   reload     测首次与二次（webView.reload()）加载耗时
+ *   pause      暂停渲染 -> 3s 后读 frames -> 恢复 -> 再读（渲染节流取证）
  *   shot       藏掉面板、显示一句双语气泡（截图用）
  *   all        mouth -> mood -> lip 串起来跑
  *   dom / snap / capture / webglprobe / canvasbg
@@ -75,13 +77,23 @@ class Live2DTestActivity : ComponentActivity() {
     private var pendingScenario: String? = null
     private var readySeen = 0
     private var viewHint = "full"
+    private var targetFps = 30
+    private var renderPaused = false
+    private var bubbleTop = "54"
+    private var useLongText = false
     private val main = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingScenario = intent?.getStringExtra(EXTRA_SCENARIO)?.takeIf { it.isNotBlank() }
         viewHint = if (intent?.getStringExtra(EXTRA_HINT) == "bust") "bust" else "full"
-        log("=== Live2DTestActivity onCreate, scenario=${pendingScenario ?: "-"} hint=$viewHint ===")
+        // 同时接受 --ei fps 30（int）和 --es fps 30（string），命令行按心情用哪种都行
+        val fpsInt = intent?.getIntExtra(EXTRA_FPS, 0) ?: 0
+        val fpsText = intent?.getStringExtra(EXTRA_FPS)?.trim()?.toIntOrNull() ?: 0
+        targetFps = (if (fpsInt > 0) fpsInt else if (fpsText > 0) fpsText else 30).coerceIn(1, 120)
+        bubbleTop = intent?.getStringExtra(EXTRA_BUBBLE)?.trim()?.takeIf { it.isNotEmpty() } ?: "54"
+        useLongText = intent?.getBooleanExtra(EXTRA_LONG, false) == true
+        log("=== Live2DTestActivity onCreate, scenario=${pendingScenario ?: "-"} hint=$viewHint fps=$targetFps bubble=$bubbleTop long=$useLongText ===")
         setContent {
             LivettsTheme {
                 Screen()
@@ -110,6 +122,7 @@ class Live2DTestActivity : ComponentActivity() {
                 Live2DView(
                     modifier = Modifier.fillMaxSize(),
                     hint = viewHint,
+                    targetFps = targetFps,
                     onController = { c ->
                         controller = c
                         log("controller ready (queued until onReady)")
@@ -186,6 +199,12 @@ class Live2DTestActivity : ComponentActivity() {
                                 log("VIEW-HINT -> $next result=$ok")
                             }
                         }
+                        Btn(if (renderPaused) "恢复" else "暂停") {
+                            renderPaused = !renderPaused
+                            controller?.setRenderPaused(renderPaused) { r ->
+                                log("RENDER-PAUSED=$renderPaused -> $r")
+                            }
+                        }
                         Btn("重载") { controller?.reloadPage() }
                         Btn("面板") { chromeVisible.value = !chromeVisible.value }
                     }
@@ -251,6 +270,19 @@ class Live2DTestActivity : ComponentActivity() {
                     }
                 }
             }
+            "pause" -> {
+                // 渲染节流取证：暂停前后各读一次 frames，外部按时间差算 fps
+                dumpInfo(c, "before-pause")
+                after(500) {
+                    c.setRenderPaused(true) { r -> log("PAUSE -> $r") }
+                }
+                after(2_500) { dumpInfo(c, "paused-early") }
+                after(6_000) { dumpInfo(c, "paused") }
+                after(6_500) {
+                    c.setRenderPaused(false) { r -> log("RESUME -> $r") }
+                }
+                after(8_500) { dumpInfo(c, "resumed") }
+            }
             "snap" -> after(800) {
                 c.snapshot { json -> log("SNAPSHOT $json") }
                 dumpInfo(c, "snap")
@@ -274,6 +306,23 @@ class Live2DTestActivity : ComponentActivity() {
                 chromeVisible.value = false
                 c.say(JP_LINE, ZH_LINE)
                 log("SHOT: chrome hidden, bubble shown")
+            }
+            "bubble" -> {
+                // 气泡位置候选值对比：--es bubble 54|58|64，--ez long true 用长文本
+                chromeVisible.value = false
+                val pct = bubbleTop.toFloatOrNull() ?: 54f
+                c.evalRaw(
+                    "(window.__probe && window.__probe.setBubbleTop)" +
+                        " ? window.__probe.setBubbleTop($pct) : 'na'",
+                ) { r -> log("BUBBLE-TOP $pct -> $r") }
+                if (useLongText) {
+                    c.say(LONG_JP, LONG_ZH)
+                    log("BUBBLE: long text (zh=${LONG_ZH.length} chars)")
+                } else {
+                    c.say(JP_LINE, ZH_LINE)
+                    log("BUBBLE: normal text top=${pct}%")
+                }
+                after(600) { dumpInfo(c, "bubble") }
             }
             "all" -> {
                 mouthSweep(c)
@@ -364,10 +413,18 @@ class Live2DTestActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SCENARIO = "scenario"
         const val EXTRA_HINT = "hint"
+        const val EXTRA_FPS = "fps"
+        const val EXTRA_BUBBLE = "bubble"
+        const val EXTRA_LONG = "long"
         const val TAG = "LivettsLive2D"
         const val LOG_FILE = "live2d-test.log"
 
         private const val JP_LINE = "おかえりなさい、お兄ちゃん。今日もおつかれさま。"
         private const val ZH_LINE = "欢迎回来，哥哥。今天也辛苦了。"
+        private const val LONG_JP =
+            "おかえりなさい、お兄ちゃん。今日もおつかれさま。外は雨だから、傘は玄関に置いてね。" +
+                "風邪ひかないように、早めに休んでね。"
+        private const val LONG_ZH =
+            "欢迎回来，哥哥。今天也辛苦了。外面下雨了，记得把伞放在门口，别着凉了，早点休息哦。"
     }
 }

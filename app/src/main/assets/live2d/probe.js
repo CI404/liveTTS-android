@@ -17,6 +17,12 @@
  * 探针不修 bug：如果 __probe.frames 一直为 0，说明拿到的是没有 beforeModelUpdate 驱动的旧 asset
  * （686 行版），native 侧会打 MOUTH-DRIVER-DEAD。
  *
+ * ★ 接口归属（2026-12-12 补）：
+ *   - 业务/编排层请用 `window.vits.setRenderPaused()` / `window.vits.setTargetFps()`
+ *     （下面 wrapVits 里挂到标准名字空间，Kotlin 侧对应 Live2DController 的同名方法）；
+ *   - `window.__probe.*` 与 `__probe.app` 是**诊断/兜底通道**：A12 的编排层在没有正式接口时
+ *     会退回 `__probe.app.ticker.stop()/start()`。**删/改名前先问一声**，别打断别人。
+ *
  * 原生侧读法：
  *   evaluateJavascript("JSON.stringify(window.__probe.info())")   // 汇总
  *   evaluateJavascript("JSON.stringify(window.__probe.drain())")  // 取走口型轨迹并清零统计
@@ -46,6 +52,20 @@
     var hintMatch = /[?&]hint=(full|bust)/.exec(window.location.search || '');
     if (hintMatch) { window.LIVE2D_VIEW_HINT = hintMatch[1]; }
   } catch (e) { /* 忽略 */ }
+
+  // 目标帧率：Live2DView 用 ?fps=30 传进来。角色是待机立绘，120fps 没有意义，
+  // 而且 WebView 渲染进程会跟 llama.cpp / TTS 抢 CPU（真机 decode 178ms vs 111ms、
+  // TTS 1.67s 音频播 3.67s 就是被抢出来的）。30fps 对表情/口型完全够。
+  var targetFps = 30;
+  try {
+    var fpsMatch = /[?&]fps=(\d{1,3})/.exec(window.location.search || '');
+    if (fpsMatch) {
+      var parsedFps = parseInt(fpsMatch[1], 10);
+      if (parsedFps > 0) { targetFps = Math.max(1, Math.min(120, parsedFps)); }
+    }
+  } catch (e) { /* 忽略 */ }
+  P.targetFps = targetFps;
+  P.paused = false;
 
   function now() { return Math.round(performance.now()); }
   function err(code) {
@@ -128,6 +148,10 @@
       var WrappedApp = function (opts) {
         var a = new OrigApp(opts);
         P.app = a;
+        // ★ 帧率上限：PIXI 6 的 Ticker.maxFPS 会在 elapsed < 1000/maxFPS 时直接 return，
+        //   跳过模型更新 + 渲染（rAF 本身还在，但那是纳秒级开销）。
+        //   注意：maxFPS 的 setter 内部会取 Math.max(minFPS, n)，minFPS 默认 100，所以 30 能生效。
+        try { if (a && a.ticker) { a.ticker.maxFPS = targetFps; } } catch (e) { err('fps-apply-fail'); }
         return a;
       };
       WrappedApp.prototype = OrigApp.prototype;
@@ -135,6 +159,38 @@
     }
   } catch (e) { err('wrap-app-fail'); }
 
+  /** 运行时改目标帧率（1..120）。 */
+  P.setTargetFps = function (n) {
+    var v = parseInt(n, 10);
+    if (!(v > 0)) { v = 30; }
+    v = Math.max(1, Math.min(120, v));
+    P.targetFps = v;
+    try {
+      if (P.app && P.app.ticker) { P.app.ticker.maxFPS = v; }
+    } catch (e) { err('set-fps-fail'); }
+    return v;
+  };
+
+  /**
+   * 暂停/恢复渲染（后台生成时用）。
+   * 暂停 = ticker.stop()：不再 requestAnimationFrame，不再更新模型、不再 draw。
+   * 画面会保留最后一片（Chromium 的 canvas 合成层保留上一帧），不会黑屏 —— 自测页截图验证过。
+   * 恢复 = ticker.start()：PIXI 会把 lastTime 归零，不会有一次巨大的 delta 跳变。
+   */
+  P.setRenderPaused = function (paused) {
+    var t = P.app && P.app.ticker;
+    if (!t) { return { ok: false, reason: 'no-ticker' }; }
+    try {
+      if (paused) { t.stop(); P.paused = true; } else { t.start(); P.paused = false; }
+    } catch (e) { err('pause-fail'); }
+    return {
+      ok: true,
+      paused: P.paused,
+      running: !!t._requestId,
+      maxFPS: t.maxFPS,
+      frames: P.frames
+    };
+  };
 
   // ---- 1) 抓模型实例：只包一层 from，不改变行为 ----
   try {
@@ -180,8 +236,34 @@
       };
     }
     ['setMouth', 'setMood', 'sayBi', 'say', 'sayAccum', 'playMotion', 'setScale', 'reset', 'reloadModel', 'startLipSync', 'stopLipSync'].forEach(wrap);
+
+    // 渲染节流的**正式接口**挂到 window.vits（业务侧/A12 编排层优先用这个）：
+    //   window.vits.setRenderPaused(true|false) -> 'paused' | 'running'
+    //   window.vits.setTargetFps(30)            -> 'fps:30'
+    // 实现在 __probe 里（诊断通道），这里只是挂到标准名字空间。
+    try {
+      v.setRenderPaused = function (paused) {
+        var r = P.setRenderPaused(paused);
+        return (r && r.ok) ? (r.paused ? 'paused' : 'running') : 'unavailable';
+      };
+      v.setTargetFps = function (n) { return 'fps:' + P.setTargetFps(n); };
+    } catch (e) { err('vits-throttle-mount-fail'); }
   }
   setTimeout(wrapVits, 0);
+
+  /**
+   * 气泡纵向位置（占视口高度百分比）。资产 style.css 的 `.bubble { top: 8% }` 是给桌面/横屏的，
+   * 手机竖屏 full 取景下会贴在屏幕最上面、离角色很远。产品默认值写在 index.html 的内联 CSS
+   * （`#bubble { top: 54%; }`）；这个函数只给自测页做候选值对比用（诊断通道）。
+   */
+  P.setBubbleTop = function (pct) {
+    var el = document.getElementById('bubble');
+    if (!el) { return 'no-bubble'; }
+    var v = parseFloat(pct);
+    if (!(v >= 0 && v <= 90)) { v = 54; }
+    el.style.top = v + '%';
+    return el.style.top;
+  };
 
   // ---- 3) 对原生暴露的只读接口 ----
   function geom() {
@@ -272,6 +354,10 @@
       modelLoaded: P.modelLoaded,
       errors: P.errors.slice(0),
       hint: window.LIVE2D_VIEW_HINT || '(unset)',
+      targetFps: P.targetFps,
+      paused: P.paused,
+      tickerRunning: !!(P.app && P.app.ticker && P.app.ticker._requestId),
+      maxFpsActual: (P.app && P.app.ticker) ? P.app.ticker.maxFPS : -1,
       lip: { min: P.lip.min, max: P.lip.max, samples: P.lip.samples, last: P.lip.last },
       params: P.params,
       paramCheck: P.paramCheck,

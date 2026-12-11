@@ -29,6 +29,11 @@
      z-index 0 + 气泡/loading 用 2，保证文字在模型之上。 */
   #stage { position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: 0; }
   #bubble, #loading { z-index: 2; }
+
+  /* 气泡位置：资产 style.css 的 `.bubble { top: 8% }` 是给桌面/横屏设计的，
+     手机竖屏 full 取景下会贴在屏幕最上面、离角色很远。这里只改 top，
+     `.bubble.hidden` 的 translateY(-6px) 淡出动画保持资产原样。 */
+  #bubble { top: 54%; }
 </style>
 <script src="../web/lib/live2dcubismcore.min.js"></script>
 <script src="../web/lib/pixi.min.js"></script>

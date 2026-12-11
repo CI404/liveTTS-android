@@ -105,6 +105,46 @@ class Live2DController internal constructor(private val web: WebView) {
         eval("window.vits && window.vits.setScale(${floatArg(scale)})")
     }
 
+    // ------------------------------------------------------------------
+    // 渲染节流（性能）：目标帧率 + 暂停渲染
+    // ------------------------------------------------------------------
+
+    /**
+     * 改渲染帧率上限（1..120，默认 30，由 `Live2DView(targetFps=)` 在首屏生效）。
+     *
+     * 背景：WebView 渲染进程全速跑（真机 ~120fps）会跟 llama.cpp / TTS 抢 CPU —— 实测
+     * decode 从 111ms 掉到 178ms、1.67s 的音频播了 3.67s。30fps 对表情/口型完全够。
+     */
+    fun setTargetFps(fps: Int, onResult: ((String) -> Unit)? = null) {
+        val v = fps.coerceIn(1, 120)
+        eval("(window.__probe ? window.__probe.setTargetFps($v) : null)", onResult = onResult)
+    }
+
+    /**
+     * 暂停 / 恢复渲染（幂等，重复调用不会报错）。
+     *
+     * 暂停 = PIXI ticker stop()：不再 requestAnimationFrame、不再更新模型、不再 draw，
+     * CPU 占用回到接近 0；**画面保留最后一帧**（实测截图见 docs/live2d/screenshots/
+     * 16_paused_keeps_frame.png）。恢复后口型/表情继续按当前状态驱动。
+     *
+     * 编排层可以在「LLM 生成期间」调用 `setRenderPaused(true)`、生成结束再 `false`。
+     * JS 侧优先走正式接口 `window.vits.setRenderPaused`；页面没有这个入口时退回
+     * `window.__probe.setRenderPaused`（诊断通道，A12 的兜底代码也依赖 __probe，别删）。
+     */
+    fun setRenderPaused(paused: Boolean, onResult: ((String) -> Unit)? = null) {
+        val arg = if (paused) "true" else "false"
+        eval(
+            "(function(){" +
+                "if (window.vits && typeof window.vits.setRenderPaused === 'function')" +
+                " { return 'vits:' + window.vits.setRenderPaused($arg); }" +
+                "if (window.__probe && typeof window.__probe.setRenderPaused === 'function')" +
+                " { return 'probe:' + window.__probe.setRenderPaused($arg).paused; }" +
+                "return 'none';" +
+                "})()",
+            onResult = onResult,
+        )
+    }
+
     /** 复位缩放与平移。 */
     fun reset() {
         eval("window.vits && window.vits.reset()")
