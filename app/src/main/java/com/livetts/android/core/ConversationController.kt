@@ -141,21 +141,108 @@ object ConversationController {
         private set
 
     /**
-     * 人格 system prompt：**整个进程只有这一个实例**。
+     * 人格 system prompt：**整个进程只有这一份**（按 [noThinkMode] 缓存）。
      *
      * 角色页（[ConversationController]）和对话页（[ChatScreen]）都从这里取，
      * 保证送进 `LlmSession.generate(system, …)` 的 system 字符串**逐字节一致** ——
      * A9 的 warm 快照是按 system 建块的，任何一次拼进动态内容（时间/日期/电量）
-     * 都会让快照失效、退化成每轮全量 prefill。时间情境走 [PersonaPrompts.buildUser]
-     * 的 user 段，不进 system。
+     * 都会让快照失效、退化成每轮全量 prefill。时间情境走 user 段，不进 system。
      *
      * 2026-12-12 加了一行**固定**的天气说明：它每轮都一样，所以落在快照里（第 2 轮起免费）。
-     * 这样 user 段就不用每轮再带「外の天気は見えない。」（≈8 token × 92 ms ≈ 0.7 s/轮）。
-     * 注意必须拼在 `buildSystem` **之前**：`buildFewshot(system)` 用 `system == DEFAULT_PROMPT`
-     * 判断"是不是内置人格"，改动这个参数会让傲娇 fewshot 退化成中性示例。
+     * 注意 fewshot 必须用**原始** [PersonaPrompts.DEFAULT_PROMPT] 去选：
+     * `buildFewshot` 用 `system == DEFAULT_PROMPT` 判断内置人格，传去掉 `/no_think`
+     * 的变体会让傲娇示例退化成中性示例。
      */
-    val systemPrompt: String by lazy {
-        WEATHER_LEAD + PersonaPrompts.buildSystem(PersonaPrompts.DEFAULT_PROMPT)
+    private val systemCache =
+        java.util.concurrent.ConcurrentHashMap<NoThinkMode, String>()
+
+    val systemPrompt: String get() = systemPromptFor(noThinkMode)
+
+    private fun systemPromptFor(mode: NoThinkMode): String = systemCache.getOrPut(mode) {
+        val base = PersonaPrompts.DEFAULT_PROMPT
+        val noThink = when (mode) {
+            NoThinkMode.SYSTEM_ONLY, NoThinkMode.NONE -> ""
+            else -> "\n" + PersonaPrompts.NO_THINK
+        }
+        FORMAT_RULES + WEATHER_LEAD + PERSONA_BODY + noThink +
+            PersonaPrompts.fewshotTurns(base) + EXTRA_FEWSHOT_ACTION + EXTRA_FEWSHOT_ZH_INPUT
+    }
+
+    /**
+     * 只留人设本体。
+     *
+     * **不再使用 `PersonaPrompts.DEFAULT_PROMPT` 的整句**：它第二行是
+     * 「右は漢字、動作描写禁止」——"右边是汉字"这句真机 4B 会理解成"两边都用汉字"，
+     * 左槽因此写中文（2026-12-12 实测 2/3 轮格式崩）。格式约束改由 [FORMAT_RULES] 承担。
+     * fewshot 仍然用原 `DEFAULT_PROMPT` 去选（`buildFewshot` 要做全等判断）。
+     */
+    private val PERSONA_BODY: String = "あなたはHK416。ツンデレ。"
+
+    /**
+     * system **最前面**的硬格式规则（可判定的规则，不是风格建议）。
+     *
+     * 关键一条是「左は日本語：ひらがな・カタカナを必ず含む」—— 这是 [ReplyParser.hasKana]
+     * 能直接验证的判据，重试与兜底都按它判。真机教训：
+     *  - 「右は漢字」这类描述被 4B 当成"两边都写汉字"；
+     *  - 只说「動作描写禁止」压不住括号旁白，必须给正例/反例。
+     */
+    private val FORMAT_RULES: String = buildString {
+        append("【形式】必ず1行だけ: 左=日本語 / 右=簡体字中国語。区切りは |||\n")
+        append("【左は日本語】ひらがな・カタカナを必ず含む。漢字だけの中国語文を左に書くのは禁止。\n")
+        append("【右は簡体字中国語】\n")
+        append("【禁止】()による動作描写・ナレーション・英語・「日本語:」などのラベル・入力の復唱・改行\n")
+        append("【例1】ふん、こんな時間に何？|||哼，这个时间干什么？\n")
+        append("【例2】まだ起きてたの。|||你还没睡啊。\n")
+        append("【例3】おやすみ。|||晚安。\n")
+    }
+
+    /**
+     * 第 2 组 few-shot：**用户做了动作 → 角色只用台词回应**（不描写动作）。
+     * 用 [PersonaPrompts.TAP_HEAD_USER]（A11 原文 `（頭を撫でられた）`）当 user 段。
+     */
+    private val EXTRA_FEWSHOT_ACTION: String = buildString {
+        append("<|im_end|>\n<|im_start|>user\n").append(PersonaPrompts.TAP_HEAD_USER)
+        append("<|im_end|>\n<|im_start|>assistant\n")
+        append("ふん、何よ急に…|||哼、干嘛突然……")
+    }
+
+    /**
+     * 第 3 组 few-shot：**用户说中文 → 左槽仍然是日语**。
+     * 这正对着真机最常见的失败（`哼，现在是深夜啊。|||…` 左槽中文）。
+     */
+    private val EXTRA_FEWSHOT_ZH_INPUT: String = buildString {
+        append("<|im_end|>\n<|im_start|>user\n").append("今天好累")
+        append("<|im_end|>\n<|im_start|>assistant\n")
+        append("ふん、そんな日もあるわね。|||哼，也有这种日子呢。")
+    }
+
+    /** 重试时追加到 user 段末尾的指令（真机失败后重来一次用的）。 */
+    private val RETRY_HINT: String = "\nもう一度。左は必ず日本語で。"
+
+    /**
+     * `/no_think` 放在哪（A/B 用）。Qwen3.5 的 `/no_think` 在 HarmonyOS 版的 prompt 里
+     * 同时出现在 system 末尾和 user 末尾（PORT §2.4），但真机 4B 的复读样本里出现过
+     * `/no_think` 字面量——需要实测到底哪一处是必要的。
+     *
+     * | 模式 | system 末尾 | user 末尾 |
+     * |---|---|---|
+     * | BOTH（默认） | ✓ | ✓ |
+     * | USER_ONLY | ✗ | ✓ |
+     * | SYSTEM_ONLY | ✓ | ✗ |
+     * | NONE | ✗ | ✗（只靠 native 的 `<think>\n\n</think>\n\n>`）|
+     *
+     * 切换会让 system 变化 → 该模式第一轮重建一次快照（~10 s），之后恢复 snapshot。
+     * 调试通道：`--es livetts.debug.nothink both|user|system|none`。
+     */
+    enum class NoThinkMode { BOTH, USER_ONLY, SYSTEM_ONLY, NONE }
+
+    @Volatile
+    var noThinkMode: NoThinkMode = NoThinkMode.BOTH
+        private set
+
+    fun setNoThinkMode(mode: NoThinkMode) {
+        noThinkMode = mode
+        Log.i(TAG, "noThinkMode=$mode")
     }
 
     /**
@@ -198,20 +285,15 @@ object ConversationController {
     /**
      * user 段全文：`(情境)\n输入` + `/no_think`（默认）。
      *
-     * 与 [PersonaPrompts.buildUser] 逐字节相同，唯一区别是 [noThinkSuffix] 可关掉 ——
-     * 那是 A/B 用的：native 拼的 `<think>\n\n</think>\n\n` 与 `/no_think` 可能重复，
-     * 需要实测哪个才是"让模型不胡思乱想"的必要条件（A11 记录过：删掉 `/no_think`
-     * 输出会崩成 `||| !`，所以默认必须保留）。
+     * 与 [PersonaPrompts.buildUser] 逐字节相同，唯一区别是 [noThinkMode] 决定
+     * 末尾的 `/no_think` 要不要 —— 那是 A/B 用的：native 拼的 `<think>\n\n</think>\n\n>`
+     * 与 `/no_think` 可能重复，需要实测哪个才是"让模型不胡思乱想"的必要条件
+     * （A11 记录过：删掉 `/no_think` 输出会崩成 `||| !`，所以默认必须保留）。
      */
     internal fun buildUserText(input: String, context: String): String {
         val head = if (context.isEmpty()) "" else "($context)\n"
-        return if (noThinkSuffix) head + input + PersonaPrompts.NO_THINK else head + input
-    }
-
-    /** A/B：去掉 user 段末尾的 `/no_think`。 */
-    fun setNoThinkSuffix(enabled: Boolean) {
-        noThinkSuffix = enabled
-        Log.i(TAG, "noThinkSuffix=$enabled")
+        val withSuffix = noThinkMode == NoThinkMode.BOTH || noThinkMode == NoThinkMode.USER_ONLY
+        return if (withSuffix) head + input + PersonaPrompts.NO_THINK else head + input
     }
 
     /**
@@ -267,10 +349,6 @@ object ConversationController {
         renderPauseEnabled = enabled
         Log.i(TAG, "renderPauseEnabled=$enabled")
     }
-
-    /** A/B：user 段末尾是否带 `/no_think`（默认带；见 [buildUserText]）。 */
-    @Volatile
-    private var noThinkSuffix: Boolean = true
 
     /** 每进程只打一次完整 prompt 字节串（取证用，见 runTurn）。 */
     private var promptDumpLogged = false
@@ -434,7 +512,7 @@ object ConversationController {
         Log.i(
             TAG,
             "llm user part: contextChars=${hm.length} userChars=${user.length} " +
-                "mode=$contextMode noThink=$noThinkSuffix",
+                "mode=$contextMode noThink=$noThinkMode",
         )
         // 一次性打出**完整 prompt 的字节序列**（按 A9 的 native 模板重建）。
         // native 侧也有一套（`prompt cost:` / `prompt bytes:`，见 llama_jni.cpp 的
@@ -456,83 +534,150 @@ object ConversationController {
         var lastBubbleAt = 0L
         var lastBubbleText = ""
         val spoken = java.util.concurrent.atomic.AtomicReference("")
-        // onDone 在 livetts-llm-poll 线程触发；本线程用它等"这一轮真的结束"，
-        // 不再靠"轮询 generating 标志 + 超时"（那会在慢设备上把还在跑的生成当结束）。
-        val doneLatch = java.util.concurrent.CountDownLatch(1)
+        val resultRef =
+            java.util.concurrent.atomic.AtomicReference<LlmSession.GenerateResult?>(null)
 
-        val listener = object : LlmSession.GenerateListener {
-            override fun onPartial(text: String) {
-                val parsed = ReplyParser.parse(text, done = false)
-                if (parsed.isEmpty) return
-                val (jp, zh) = normalizeBilingual(parsed.jp, parsed.zh)
-                // 气泡节流：120 ms 或文本变化才推（WebView 的桥调用在主线程）
-                val now = SystemClock.elapsedRealtime()
-                val line = zh.ifEmpty { jp }
-                if (line != lastBubbleText && (now - lastBubbleAt >= 120 || lastBubbleAt == 0L)) {
-                    lastBubbleAt = now
-                    lastBubbleText = line
-                    bubble(jp, zh)
-                }
-                // 首句完整且与上次不同 → 念（只念第一句，与 ReplyParser 的切句一致）。
-                // 括号没闭合时先不念：小模型常先吐「(ハッ！」这类动作描写，等右括号到了
-                // ReplyParser 才会把它剥掉（实测念出「(ハッ！」这种半截台词）。
-                if (unclosedBrackets(text) > 0) return
-                if (ReplyParser.isSentenceComplete(jp) && jp != spoken.get()) {
-                    spoken.set(jp)
-                    if (firstSentenceMs < 0) {
-                        firstSentenceMs = SystemClock.elapsedRealtime() - llmStart
-                        Log.i(TAG, "first complete sentence in ${firstSentenceMs} ms: \"$jp\"")
+        /**
+         * 跑一次生成并等它结束；返回结果（null = 未受理）。
+         *
+         * [guard] 打开时做"格式兜底早停"：模型在写中文动作旁白/复读输入时，
+         * 不等到 30 token 跑完才后悔 —— 判据是"还没有 `|||` + 没有假名 + 出现括号"，
+         * 一命中就 `LlmSession.stop()`，外层立刻重来一次（采样是随机的，重来常能过）。
+         */
+        fun attemptLlm(attemptNo: Int, guard: Boolean, userText: String): LlmSession.GenerateResult? {
+            val doneLatch = java.util.concurrent.CountDownLatch(1)
+            resultRef.set(null)
+            val listener = object : LlmSession.GenerateListener {
+                override fun onPartial(text: String) {
+                    // ---- 格式兜底：两个检查点，早停 ----
+                    if (guard && !text.contains(ReplyParser.SEPARATOR)) {
+                        val kana = ReplyParser.hasKana(text)
+                        val hit1 = text.length >= CHAR_CHECKPOINT_1 && !kana
+                        val hit2 = text.length >= CHAR_CHECKPOINT_2
+                        if (hit1 || hit2) {
+                            Log.i(
+                                TAG,
+                                "format guard: abort attempt #$attemptNo " +
+                                    "cp=${if (hit1) 1 else 2} len=${text.length} kana=$kana " +
+                                    "raw=<<<$text>>>",
+                            )
+                            LlmSession.stop()
+                        }
                     }
-                    setStage("正在说话…")
-                    Voice.speak(ctx, jp)
-                }
-            }
-
-            override fun onDone(result: LlmSession.GenerateResult) {
-                try {
-                    val parsed = ReplyParser.parse(result.raw, done = true)
-                    if (parsed.isEmpty) {
-                        Log.w(TAG, "empty reply: raw=<<<${result.raw}>>> err=${result.error}")
-                        if (result.error != null) setStage("生成失败：${result.error}")
-                        return
-                    }
+                    val parsed = ReplyParser.parse(text, done = false)
+                    if (parsed.isEmpty) return
                     val (jp, zh) = normalizeBilingual(parsed.jp, parsed.zh)
-                    // 收尾：还没念过的最后一句也要念（模型可能一直没吐句号）
-                    if (jp.isNotEmpty() && jp != spoken.get()) {
+                    // 气泡节流：120 ms 或文本变化才推（WebView 的桥调用在主线程）
+                    val now = SystemClock.elapsedRealtime()
+                    val line = zh.ifEmpty { jp }
+                    if (line != lastBubbleText && (now - lastBubbleAt >= 120 || lastBubbleAt == 0L)) {
+                        lastBubbleAt = now
+                        lastBubbleText = line
+                        bubble(jp, zh)
+                    }
+                    // 首句完整且与上次不同 → 念（只念第一句，与 ReplyParser 的切句一致）。
+                    // 括号没闭合时先不念：小模型常先吐「(ハッ！」这类动作描写，等右括号到了
+                    // ReplyParser 才会把它剥掉（实测念出「(ハッ！」这种半截台词）。
+                    // **没有 `|||` 时一律不念**：那说明模型还在写旁白/独白，念出来就是
+                    // "她在念旁白"（真机失败样本 `(深夜の部屋で…) 何？` 就是这样）。
+                    if (!text.contains(ReplyParser.SEPARATOR)) return
+                    if (unclosedBrackets(text) > 0) return
+                    if (ReplyParser.isSentenceComplete(jp) && jp != spoken.get()) {
                         spoken.set(jp)
                         if (firstSentenceMs < 0) {
                             firstSentenceMs = SystemClock.elapsedRealtime() - llmStart
+                            Log.i(TAG, "first complete sentence in ${firstSentenceMs} ms: \"$jp\"")
                         }
+                        setStage("正在说话…")
                         Voice.speak(ctx, jp)
                     }
-                    // 收尾气泡：中文主行；zh 缺失时退回 jp（气泡主行不能是空的）
-                    bubble(jp, zh)
-                    Log.i(
-                        TAG,
-                        "reply parsed: jp=\"$jp\" zh=\"$zh\" err=${result.error} " +
-                            "raw=<<<${result.raw}>>>",
-                    )
-                } finally {
-                    doneLatch.countDown()
+                }
+
+                override fun onDone(result: LlmSession.GenerateResult) {
+                    try {
+                        resultRef.set(result)
+                        val parsed = ReplyParser.parse(result.raw, done = true)
+                        if (parsed.isEmpty) {
+                            Log.w(TAG, "empty reply: raw=<<<${result.raw}>>> err=${result.error}")
+                            if (result.error != null) setStage("生成失败：${result.error}")
+                            return
+                        }
+                        val (jp, zh) = normalizeBilingual(parsed.jp, parsed.zh)
+                        // 收尾：还没念过的最后一句也要念（模型可能一直没吐句号）
+                        if (jp.isNotEmpty() && jp != spoken.get()) {
+                            spoken.set(jp)
+                            if (firstSentenceMs < 0) {
+                                firstSentenceMs = SystemClock.elapsedRealtime() - llmStart
+                            }
+                            Voice.speak(ctx, jp)
+                        }
+                        // 收尾气泡：中文主行；zh 缺失时退回 jp（气泡主行不能是空的）
+                        bubble(jp, zh)
+                        Log.i(
+                            TAG,
+                            "reply parsed: jp=\"$jp\" zh=\"$zh\" err=${result.error} " +
+                                "raw=<<<${result.raw}>>>",
+                        )
+                    } finally {
+                        doneLatch.countDown()
+                    }
                 }
             }
+            if (!LlmSession.generate(system, userText, LlamaNativeMaxTokens, listener)) return null
+            val doneInTime =
+                doneLatch.await(TURN_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!doneInTime) {
+                Log.w(TAG, "attempt #$attemptNo timeout after ${TURN_TIMEOUT_MS} ms; stopping")
+                LlmSession.stop()
+            }
+            Voice.awaitIdle(60_000)
+            return resultRef.get()
         }
 
         // 生成期间暂停 Live2D 渲染：把 CPU 让给 llama / 音频线程。
         // 出声那一刻由 Voice.speakSegment 恢复（口型要动）；这里 finally 再兜一次。
         setRenderPaused(true)
         try {
-            if (!LlmSession.generate(system, user, LlamaNativeMaxTokens, listener)) {
-                setStage("模型还没加载好，去设置页看一下。")
-                Log.w(TAG, "LLM refused: ${LlmSession.describe()}")
-                bubble("", "模型还没加载好，去设置页看一下。")
-                return
+            var finalRaw = ""
+            for (attempt in 1..MAX_LLM_ATTEMPTS) {
+                val attemptUser = if (attempt == 1) user else user + RETRY_HINT
+                val result = attemptLlm(attempt, guard = attempt < MAX_LLM_ATTEMPTS, userText = attemptUser)
+                if (result == null) {
+                    setStage("模型还没加载好，去设置页看一下。")
+                    Log.w(TAG, "LLM refused: ${LlmSession.describe()}")
+                    bubble("", "模型还没加载好，去设置页看一下。")
+                    return
+                }
+                finalRaw = result.raw
+                val bad = isBadBilingualFormat(result.raw)
+                Log.i(
+                    TAG,
+                    "llm attempt #$attempt len=${result.raw.length} badFormat=$bad " +
+                        "err=${result.error}",
+                )
+                if (!bad || attempt == MAX_LLM_ATTEMPTS) break
+                Log.i(TAG, "format retry: attempt #${attempt + 1} (previous raw=<<<${result.raw}>>>)")
+                spoken.set("")
             }
-
-            // 等生成结束（onDone），再等把最后一句念完 —— 两段都要计入这一轮的墙钟时间
-            val doneInTime = doneLatch.await(TURN_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
-            if (!doneInTime) Log.w(TAG, "turn timeout after ${TURN_TIMEOUT_MS} ms; stopping")
-            Voice.awaitIdle(60_000)
+            if (finalRaw.isNotEmpty()) Log.i(TAG, "llm final raw=<<<$finalRaw>>>")
+            // 两次都不合格 → 用台词库兜底：日语台词保证"她一定会说话"，
+            // 气泡副行用模型给出的中文（有就留着，没有才用台词库自带的）。
+            // 绝不把旁白/独白留在气泡里，也绝不念它。
+            if (finalRaw.isNotEmpty() && isBadBilingualFormat(finalRaw)) {
+                val parsedBad = ReplyParser.parse(finalRaw, done = true)
+                val modelZh = parsedBad.zh.ifBlank {
+                    if (!ReplyParser.hasKana(parsedBad.jp)) parsedBad.jp else ""
+                }
+                val line = LineBank.random()
+                Log.w(
+                    TAG,
+                    "format fallback: both attempts malformed, LineBank key=${line.key} " +
+                        "ja=\"${line.text}\" modelZh=\"$modelZh\" raw=<<<$finalRaw>>>",
+                )
+                bubble(line.text, modelZh.ifBlank { line.zh })
+                Voice.speak(ctx, line.text)
+                Voice.awaitIdle(30_000)
+            }
             val llmMs = SystemClock.elapsedRealtime() - llmStart
             val total = SystemClock.elapsedRealtime() - t0
             val stats = LlmSession.lastStats()
@@ -651,6 +796,43 @@ object ConversationController {
 
     private const val TURN_TIMEOUT_MS = 300_000L
 
+    /** 一轮最多生成几次（1 次正常 + 1 次格式兜底重试）。 */
+    private const val MAX_LLM_ATTEMPTS = 2
+
+    /**
+     * 格式兜底的**两个检查点**（字符数 ≈ CJK 的 token 数）。
+     *
+     * 真机 4B 的坏样本有两类：
+     *  - 中文旁白：`（翻了个白眼）啊？明明是深夜吗……`（没有假名）
+     *  - **日文**旁白：`(深夜の部屋で、冷ややかな視線を向ける) 何？…(日本語:…)`（有假名，但同样没有 `|||`）
+     *
+     * 第一版只判"没有假名"，所以第二类（有假名）漏掉了、跑满 30 token 也没重试。
+     * 现在按检查点判：
+     *  - **检查点 1**（≥12 字）：没有 `|||` **且**没有假名 → 中文旁白/复读，立刻中止；
+     *  - **检查点 2**（≥32 字）：仍然没有 `|||` → 不管有没有假名都算失败，中止。
+     *
+     * 32 的依据：`ReplyParser.firstSentence` 的日语首句上限是 30 字（PORT §5.2），
+     * 所以"32 字还没出现分隔符"一定不是正常台词；而 12/24 字卡点会把合法的长首句
+     * （比如 `おはよう、まだ寝てないのか。` 之后才出 `|||`）误杀。
+     */
+    private const val CHAR_CHECKPOINT_1 = 12
+    private const val CHAR_CHECKPOINT_2 = 32
+
+    /**
+     * 这一轮的原始输出是否"格式坏了"（重试用）。
+     *
+     * 两条都算坏：
+     *  1. 完全没有 `|||`（模型在写独白/旁白 —— 不管中英日）；
+     *  2. 有 `|||` 但左边（日语槽）没有假名（中文塞进了日语槽）。
+     */
+    internal fun isBadBilingualFormat(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        if (!raw.contains(ReplyParser.SEPARATOR)) return raw.length >= CHAR_CHECKPOINT_1
+        val jpSlot = raw.substringBefore(ReplyParser.SEPARATOR)
+        if (jpSlot.isEmpty()) return false
+        return !ReplyParser.hasKana(jpSlot)
+    }
+
     /**
      * native 拼的 assistant 前缀（`llama_jni.cpp` 的 `kAssistantPrefix`，默认 think=full）。
      * 只用于在 Kotlin 侧还原"完整 prompt 长什么样"的取证日志；真正的拼装永远在 native。
@@ -683,7 +865,7 @@ object ConversationController {
     }
 
     /** 与 LlamaNative.MAX_TOKENS 一致；单独写一个常量避免把 nativellama 包拉进本文件的 import。 */
-    private const val LlamaNativeMaxTokens = 30
+    private const val LlamaNativeMaxTokens = 48
 
     /**
      * ONNX Runtime 的 intra-op 线程数（A2 默认 4）。
