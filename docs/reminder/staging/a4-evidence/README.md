@@ -19,7 +19,7 @@ Compose 重组 bug 现场：系统里闹钟已按 15:48 排上、消息行已显
 
 ## 交付要回答的三个判据（run2，最终构建）
 
-1. **`dumpsys alarm` 里有条目**：见 `dumpsys-alarm-run2-before-fire-FINAL.txt`。
+1. **`dumpsys alarm` 里有条目**：见 原始 dump（原始 dump 含其它应用与设备信息，未随仓库发布；关键行摘录见正文）。
    到点前（14:53:42）三条 `RTC_WAKEUP`，其中自定义槽位：
 
    ```
@@ -28,11 +28,11 @@ Compose 重组 bug 现场：系统里闹钟已按 15:48 排上、消息行已显
    ```
 
    同文件里另两条：`2026-12-11 22:30:00.000`（晚间）与 `2026-12-12 07:30:00.000`（早安）。
-   到点后（`dumpsys-alarm-run2-after-fire-FINAL.txt`）自定义槽位已滚到
+   到点后（原始 dump（原始 dump 含其它应用与设备信息，未随仓库发布；关键行摘录见正文））自定义槽位已滚到
    `2026-12-12 14:55:00.000`，并在 `Alarm manager stats` 里留下
    `+631ms running, 2 wakeups, 2 alarms: u0a126:com.livetts.android`。
 
-2. **渠道 importance = 4（HIGH）**：见 `dumpsys-notification-run2-FINAL.txt`。
+2. **渠道 importance = 4（HIGH）**：见 原始 dump（原始 dump 含其它应用与设备信息，未随仓库发布；关键行摘录见正文）。
 
    ```
    NotificationRecord(... pkg=com.livetts.android ... id=1003 ... importance=4 ...

@@ -4,7 +4,7 @@
   只做两件事 —— 把 5 个脚本的相对路径指到 APK 里的 assets/web/（A1 的 stageExternalAssets 打进去的
   只读资产），并在 app.js 之前插入一个只读诊断探针 probe.js。
 
-  为什么需要这层：E:\liveTTS 是只读资产，不能改它的 index.html；而探针必须抢在 app.js 运行前
+  为什么需要这层：<assets-dir> 是只读资产，不能改它的 index.html；而探针必须抢在 app.js 运行前
   包住 PIXI.live2d.Live2DModel.from 才能拿到模型实例（app.js 把 model 关在 IIFE 闭包里）。
   页面本身不含任何渲染逻辑，升级资产时一般不用动它；若资产改了文件名/目录，改这里的 6 条路径即可。
 

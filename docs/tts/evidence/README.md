@@ -172,7 +172,7 @@ uses-permission: name='com.livetts.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISS
 | 差 | -205,688 B（TTS 类 + 3 个 JSON + Manifest 变化，量级符合预期） |
 | ORT 打包体积 | arm64: 36,307,776 + 91,808；x86_64: 44,970,176 + 88,248 |
 
-明细见 `apk-info.txt`。
+明细见 原始 dump（原始 dump 含其它应用与设备信息，未随仓库发布；关键行摘录见正文）。
 
 ## 6. 文件清单
 
@@ -183,8 +183,8 @@ uses-permission: name='com.livetts.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISS
 | `verify_wav.py` / `verify_wav.txt` | WAV 度量脚本与实测输出 |
 | `aapt-permissions.txt` | `aapt2 dump permissions`（无 INTERNET） |
 | `manifest-merged-xmltree.txt` | `aapt2 dump xmltree`（provider 已删） |
-| `dumpsys-package.txt` | 安装后包的权限/组件快照 |
-| `apk-info.txt` | APK 大小、SHA256、asset/lib 明细、源文件行数 |
+| 原始 dump（原始 dump 含其它应用与设备信息，未随仓库发布；关键行摘录见正文） | 安装后包的权限/组件快照 |
+| 原始 dump（原始 dump 含其它应用与设备信息，未随仓库发布；关键行摘录见正文） | APK 大小、SHA256、asset/lib 明细、源文件行数 |
 | `selftest-screen.png` / `ui-selftest.xml` | 自检开始时界面顶部（按钮 + 前几项结果） |
 | `selftest-screen-bottom.png` / `ui-selftest-bottom.xml` | 同一界面向下滚动后的尾部，含 `e2e => PASS`、两个 WAV 路径与 `result PASS in 6504 ms` |
 
