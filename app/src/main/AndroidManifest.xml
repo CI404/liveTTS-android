@@ -76,6 +76,16 @@
             </intent-filter>
         </activity>
 
+        <!-- Live2D 专用自测页（A10）：只在 debug 手测用，不参与正式流程。
+             exported=true 是为了能直接用 am start 显式启动它做自测
+             （scenario extra 可选：mouth / lip / mood / say / diag / reload / shot / all）。
+             它没有 launcher intent-filter，外部只能显式启动；正式版本可在发布前删掉这一项。 -->
+        <activity
+            android:name=".live2d.Live2DTestActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="true"
+            android:label="Live2D 自测" />
+
         <!-- 闹钟触发接收器：只接受显式 Intent，只由系统投递，必须不导出。
              不加 <intent-filter>：加了就会强制 exported="true"，
              等于让任何第三方 App 都能伪造"角色提醒"广播。 -->
