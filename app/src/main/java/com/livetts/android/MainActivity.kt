@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +53,7 @@ import com.livetts.android.core.Live2DSink
 import com.livetts.android.core.LlmSession
 import com.livetts.android.live2d.Live2DController
 import com.livetts.android.live2d.Live2DPhase
+import com.livetts.android.live2d.Live2DSmoothnessRow
 import com.livetts.android.live2d.Live2DView
 import com.livetts.android.nativellama.LlamaNative
 import com.livetts.android.persona.PersonaPrompts
@@ -146,6 +148,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // edge-to-edge：窗口尺寸不随键盘变化（否则 Live2D WebView 会被重排、画面跳动）。
+        // 键盘让位靠底部输入条的 imePadding()，见 CharacterOverlay / ChatScreen。
+        enableEdgeToEdge()
         handleReminderIntent(intent)
         handleDebugIntent(intent)
         installReminderSayProvider()
@@ -350,11 +355,28 @@ class MainActivity : ComponentActivity() {
             ConversationController.setRenderPauseEnabled(enabled)
         }
         // A/B 用：去掉 user 段末尾的 `/no_think`。`--es livetts.debug.nothink true`
+        // 调试通道：切换模型。`--es livetts.debug.model 2b`（子串匹配文件名）
+        val modelWant = intent?.getStringExtra(EXTRA_DEBUG_MODEL)
+        if (!modelWant.isNullOrBlank()) {
+            val want = modelWant.trim().lowercase()
+            val hit = LlmSession.listModels(this).firstOrNull {
+                it.name.lowercase().contains(want)
+            }
+            Log.i(TAG, "debug: switch model want=$want hit=${hit?.name}")
+            if (hit != null) LlmSession.switchModel(this, hit.path)
+        }
+        // A/B 用：`/no_think` 放哪。`--es livetts.debug.nothink both|user|system|none`
         val noThink = intent?.getStringExtra(EXTRA_DEBUG_NOTHINK)
         if (!noThink.isNullOrBlank()) {
-            val remove = noThink.trim().equals("true", ignoreCase = true)
-            Log.i(TAG, "debug: noThinkSuffix=${!remove}")
-            ConversationController.setNoThinkSuffix(!remove)
+            val v = noThink.trim().lowercase()
+            val mode = when (v) {
+                "user", "user_only" -> ConversationController.NoThinkMode.USER_ONLY
+                "system", "system_only", "true" -> ConversationController.NoThinkMode.SYSTEM_ONLY
+                "none", "off" -> ConversationController.NoThinkMode.NONE
+                else -> ConversationController.NoThinkMode.BOTH
+            }
+            Log.i(TAG, "debug: noThinkMode=$mode")
+            ConversationController.setNoThinkMode(mode)
         }
         // A/B 用：user 段带多少情境。`--es livetts.debug.context full|time|none`
         val ctxMode = intent?.getStringExtra(EXTRA_DEBUG_CONTEXT)
@@ -549,6 +571,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_NOPAUSE = "livetts.debug.nopause"
         const val EXTRA_DEBUG_CONTEXT = "livetts.debug.context"
         const val EXTRA_DEBUG_NOTHINK = "livetts.debug.nothink"
+        const val EXTRA_DEBUG_MODEL = "livetts.debug.model"
 
         /**
          * 提醒台词最多等 120 s。
@@ -625,11 +648,14 @@ private fun CharacterOverlay(
         }
 
         // 底部：只有 Live2D 还没就绪时才提示加载；阶段小字只在有话说时出现
+        // 键盘让位：imePadding() 加在这一列上，键盘弹起时整块（含输入条）上移，
+        // 键盘收起时 insets=0，**不残留空白**（没有和 navigationBarsPadding 叠加）。
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 14.dp),
+                .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
+                .imePadding(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (phase != Live2DPhase.READY) {
@@ -770,10 +796,24 @@ private fun SettingsScreen(
                 )
             }
 
+            SmallTitle("角色形象")
+            Card {
+                // A10 的"动画流畅度"（60/45/30fps，写 SharedPreferences，立刻生效不重建页面）
+                Live2DSmoothnessRow()
+            }
+
             SmallTitle("本地模型")
             Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(modelLine(status), fontSize = 13.sp)
+                    if (status.state == LlmSession.State.LOADING && status.modelName != null) {
+                        // 切换/重载期间必须给用户一个明确的进度提示，否则像是卡死
+                        Text(
+                            text = "正在加载 ${status.modelName}…（会先释放旧模型）",
+                            fontSize = 12.sp,
+                            color = colors.primary,
+                        )
+                    }
                     val path = status.modelPath
                     if (path != null) {
                         Text(
@@ -810,6 +850,40 @@ private fun SettingsScreen(
                         fontSize = 11.sp,
                         color = colors.onSurfaceVariantSummary,
                     )
+
+                    // ---- 模型选择（对标鸿蒙的 ModelPicker）----
+                    // 为什么要有：以前是"自动挑最大的 gguf"，用户手机里同时有 2B/4B 时
+                    // 没法选小的（省内存/更快）。列表来自 LlmSession.listModels()（四路径扫描），
+                    // 点击切换走 LlmSession.switchModel()（先生成检查 → free → load → 失败回滚），
+                    // 选择写进 SharedPreferences，下次启动沿用。
+                    val models = remember(status.state, status.modelPath) {
+                        LlmSession.listModels(context)
+                    }
+                    if (models.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            text = "可选模型（点击切换）",
+                            fontSize = 12.sp,
+                            color = colors.onSurfaceVariantSummary,
+                        )
+                        models.forEach { model ->
+                            val selected = model.path == status.modelPath
+                            BasicComponent(
+                                title = model.name,
+                                summary = "${model.sizeMb} MB" + if (selected) " · 使用中" else "",
+                                onClick = {
+                                    if (!selected) {
+                                        val accepted = LlmSession.switchModel(context, model.path)
+                                        Log.i(
+                                            TAG,
+                                            "model switch requested: ${model.name} accepted=$accepted",
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { LlmSession.ensureLoaded(context, force = true) },

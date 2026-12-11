@@ -57,6 +57,10 @@ object LlmSession {
 
     const val TAG = "LivettsLlm"
 
+    /** 模型选择的持久化（设置页"模型选择"用；下次启动沿用用户选的，而不是"最大的"）。 */
+    private const val PREFS = "livetts_llm"
+    private const val KEY_MODEL_PATH = "model_path"
+
     // ------------------------------------------------------------------
     // 对外状态
     // ------------------------------------------------------------------
@@ -208,6 +212,178 @@ object LlmSession {
         return listOfNotNull(appExt, internal, downloads, scoped).distinctBy { it.absolutePath }
     }
 
+    /** 一个可选的模型文件（设置页的"模型选择"列表项）。 */
+    data class ModelChoice(val name: String, val path: String, val sizeMb: Long) {
+        val label: String get() = "$name  ${sizeMb} MB"
+    }
+
+    /**
+     * 列出所有候选目录里的 `.gguf`（**只读扫描，不加载**）。
+     *
+     * 与 [discover] 共用 [candidates] 的四条路径：设置页要让用户看到"设备上到底有哪些模型"，
+     * 否则"自动挑最大"的机器上，用户根本不知道还有别的可选。
+     */
+    fun listModels(context: Context): List<ModelChoice> {
+        val out = LinkedHashMap<String, ModelChoice>()
+        for (dir in candidates(context)) {
+            if (!dir.exists()) runCatching { dir.mkdirs() }
+            val files = try {
+                dir.listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) }
+                    .orEmpty()
+            } catch (t: Throwable) {
+                Log.e(TAG, "listModels scan $dir failed", t)
+                emptyList()
+            }
+            Log.i(TAG, "listModels ${dir.absolutePath}: ${files.size} gguf -> " +
+                files.joinToString { it.name })
+            for (f in files) {
+                out[f.absolutePath] = ModelChoice(f.name, f.absolutePath, f.length() / (1024L * 1024L))
+            }
+        }
+        return out.values.sortedByDescending { it.sizeMb }
+    }
+
+    /** 用户上次选中的模型路径（SharedPreferences）；文件不在就返回 null。 */
+    fun persistedModelPath(context: Context): String? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val path = prefs.getString(KEY_MODEL_PATH, null) ?: return null
+        val f = File(path)
+        return if (f.isFile) path else null
+    }
+
+    private fun persistModelPath(context: Context, path: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_MODEL_PATH, path).apply()
+        Log.i(TAG, "model preference saved: $path")
+    }
+
+    /**
+     * 设置页点选模型 → 切换模型。
+     *
+     * 三条安全规则（真机上 2B/4B 同时存在时，切换是最容易 OOM 的路径）：
+     *  1. **生成中拒绝切换**（`nativeGenerate` 跑着的时候 `nativeFree` 是未定义行为）；
+     *  2. 切换必须在同一个 worker 线程上 **先 `free()` 再 `initModel()`** —— 旧的 2.4 GB
+     *     必须先还掉，否则新旧叠加直接 OOM；
+     *  3. **失败回滚**：新模型加载失败时重新加载旧模型，绝不让用户"点了切换之后没有模型"。
+     *
+     * @return false = 没受理（生成中/正在加载/文件不存在）；受理后结果看 [status]
+     */
+    fun switchModel(context: Context, path: String): Boolean {
+        val ctx = context.applicationContext
+        val target = File(path)
+        if (!target.isFile) {
+            Log.w(TAG, "switch refused: not a file: $path")
+            return false
+        }
+        if (snapshot.generating) {
+            Log.w(TAG, "switch refused: generation running")
+            return false
+        }
+        if (!busy.compareAndSet(false, true)) {
+            Log.w(TAG, "switch refused: another load in flight")
+            return false
+        }
+        val previousPath = snapshot.modelPath
+        val myGen = generation.incrementAndGet()
+        // UI 立刻进入"正在加载 <名字>…"状态（设置页据此显示，别让用户以为卡死）
+        publish(
+            snapshot.copy(
+                state = State.LOADING,
+                modelName = target.name,
+                error = null,
+                hint = "",
+                generating = false,
+            ),
+        )
+        Log.i(
+            TAG,
+            "switch start: ${target.name} (${target.length()} B) previous=${previousPath ?: "-"} " +
+                "${describe()}",
+        )
+        llmWorker.execute {
+            val rssBefore = runCatching { LlamaNative.rssMb() }.getOrDefault(-1)
+            val freeT0 = System.currentTimeMillis()
+            runCatching { LlamaNative.free() }
+            val freeMs = System.currentTimeMillis() - freeT0
+            val rssFreed = runCatching { LlamaNative.rssMb() }.getOrDefault(-1)
+            Log.i(
+                TAG,
+                "switch: freed old model in ${freeMs} ms, rss $rssBefore -> $rssFreed MB",
+            )
+            val t0 = System.currentTimeMillis()
+            val err = try {
+                LlamaNative.initModel(target.absolutePath)
+            } catch (t: Throwable) {
+                "JNI 调用异常：${t.javaClass.simpleName}: ${t.message}"
+            }
+            val loadMs = System.currentTimeMillis() - t0
+            if (generation.get() != myGen) {
+                Log.i(TAG, "switch finished but was superseded; ignoring")
+                busy.set(false)
+                return@execute
+            }
+            if (err == null) {
+                val info = runCatching { LlamaNative.modelInfo() }.getOrDefault("")
+                val rss = runCatching { LlamaNative.rssMb() }.getOrDefault(-1)
+                modelFile = target
+                persistModelPath(ctx, target.absolutePath)
+                busy.set(false)
+                Log.i(
+                    TAG,
+                    "model loaded (switch): ${target.name} in $loadMs ms info=$info " +
+                        "rss=$rssBefore -> $rssFreed(freed) -> $rss MB",
+                )
+                publish(
+                    snapshot.copy(
+                        state = State.READY,
+                        modelName = target.name,
+                        modelPath = target.absolutePath,
+                        modelMb = target.length() / (1024L * 1024L),
+                        info = info,
+                        error = null,
+                        rssMb = rss,
+                        loadMs = loadMs,
+                        loadCount = snapshot.loadCount + 1,
+                        generating = false,
+                    ),
+                )
+            } else {
+                // ---- 回滚：把旧模型重新装回来 ----
+                Log.e(TAG, "switch FAILED: ${target.name} -> $err; rolling back to $previousPath")
+                val rollbackErr = if (previousPath != null) {
+                    try {
+                        LlamaNative.initModel(previousPath)
+                    } catch (t: Throwable) {
+                        "JNI 异常：${t.message}"
+                    }
+                } else {
+                    "no previous model"
+                }
+                val rollbackOk = previousPath != null && rollbackErr == null
+                val info = runCatching { LlamaNative.modelInfo() }.getOrDefault("")
+                val rss = runCatching { LlamaNative.rssMb() }.getOrDefault(-1)
+                if (rollbackOk) modelFile = File(previousPath!!) else modelFile = null
+                busy.set(false)
+                Log.i(TAG, "switch rollback: ok=$rollbackOk err=$rollbackErr rss=$rss MB")
+                publish(
+                    snapshot.copy(
+                        state = if (rollbackOk) State.READY else State.FAILED,
+                        modelName = if (rollbackOk) File(previousPath!!).name else target.name,
+                        modelPath = if (rollbackOk) previousPath else null,
+                        info = if (rollbackOk) info else "",
+                        error = "切换失败（已回滚到原模型）: $err" +
+                            if (rollbackOk) "" else "；回滚也失败: $rollbackErr",
+                        rssMb = rss,
+                        loadMs = if (rollbackOk) snapshot.loadMs else 0L,
+                        generating = false,
+                    ),
+                )
+            }
+        }
+        return true
+    }
+
     private fun discover(context: Context): File? {
         val tried = ArrayList<String>()
         for (dir in candidates(context)) {
@@ -276,7 +452,12 @@ object LlmSession {
                     runCatching { LlamaNative.free() }
                     modelFile = null
                 }
-                val file = modelFile ?: discover(ctx)
+                // 优先用户上次选中的模型（设置页的"模型选择"持久化），其次才自动挑最大的
+                val persisted = persistedModelPath(ctx)
+                if (persisted != null) Log.i(TAG, "using persisted model: $persisted")
+                val file = modelFile
+                    ?: persisted?.let { File(it) }
+                    ?: discover(ctx)
                 if (file == null) {
                     busy.set(false)
                     if (generation.get() == myGen) {
