@@ -60,6 +60,38 @@ cmd /c "gradlew.bat test"
 
 ---
 
+### 3.1 小米 / HyperOS 会拦 `adb install`
+
+`adb install` 会直接报 `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`
+（即使开发者选项已开、`install_non_market_apps=1` 也照样拦）。这是 MIUI 的"USB 安装"保护，
+不弹框、命令直接失败。**已验证的绕法：会话式安装**
+
+```bash
+adb push app-release.apk /data/local/tmp/app.apk
+SIZE=$(stat -c %s /data/local/tmp/app.apk)
+SID=$(adb shell pm install-create -r -S $SIZE | grep -o '\[[0-9]*\]' | tr -d '[]')
+adb shell pm install-write -S $SIZE $SID base /data/local/tmp/app.apk
+adb shell pm install-commit $SID
+adb shell rm -f /data/local/tmp/app.apk
+```
+
+### 3.2 换签名版本必须卸载，卸载会清掉模型
+
+发布版与调试版签名不同，覆盖安装会失败；而卸载会删掉 `Android/data/<pkg>/` 下的模型与卡片。
+正确的顺序：
+
+```bash
+adb shell cp -r /sdcard/Android/data/com.livetts.android/files/models /sdcard/Download/backup/
+adb uninstall com.livetts.android
+# ... 装新版 ...
+adb shell cp -r /sdcard/Download/backup/models /sdcard/Android/data/com.livetts.android/files/
+# 关键：cp 出来的目录是 770、文件 660，新装的 App uid 变了 → 读不到，必须放开权限
+adb shell chmod 777 /sdcard/Android/data/com.livetts.android/files/models
+adb shell chmod 666 /sdcard/Android/data/com.livetts.android/files/models/*
+```
+
+不放开权限的现象：日志 `scan ...: canRead=false gguf=0`，界面显示"本地模型未就绪"。
+
 ## 4. 已知限制（诚实记录）
 
 | 限制 | 说明 |
