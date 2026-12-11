@@ -56,6 +56,14 @@ object CardStore {
         val linesFile: File?,
         /** 卡内人格（`contents.persona` 指向的文件），null = 卡没声明 */
         val personaFile: File?,
+        /**
+         * 卡内 Live2D 模型入口（`contents.live2d.entry`（v1）/`contents.avatar.entry`（v2），
+         * 相对卡根目录，例如 `live2d/xya.model3.json`）。null = 卡里没有形象资源。
+         *
+         * Phase 2：切卡时 [ConversationController] 不碰它，由 MainActivity 调
+         * `Live2DController.reloadModelFromCard()`，经 WebView 的虚拟域拦截器加载。
+         */
+        val live2dEntry: String? = null,
     ) {
         val isImportedOnDisk: Boolean get() = dir.isDirectory
     }
@@ -122,6 +130,7 @@ object CardStore {
                 subtitle = info.subtitle,
                 dir = dir,
                 linesFile = info.linesPath?.let { File(dir, it) }?.takeIf { it.isFile },
+            live2dEntry = info.live2dPath?.let { File(dir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
                 personaFile = info.personaPath?.let { File(dir, it) }?.takeIf { it.isFile },
             )
         }
@@ -301,6 +310,7 @@ object CardStore {
                         subtitle = info.subtitle,
                         dir = finalDir,
                         linesFile = info.linesPath?.let { File(finalDir, it) }?.takeIf { it.isFile },
+                        live2dEntry = info.live2dPath?.let { File(finalDir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
                         personaFile = info.personaPath?.let { File(finalDir, it) }?.takeIf { it.isFile },
                     )
                     Log.i(
@@ -351,6 +361,7 @@ object CardStore {
         val subtitle: String,
         val linesPath: String?,
         val personaPath: String?,
+        val live2dPath: String?,
     )
 
     /** 按规格 §3 校验 manifest；任何一条不满足都抛 [IllegalArgumentException]（消息给用户看）。 */
@@ -374,6 +385,9 @@ object CardStore {
             name = name,
             subtitle = root.optString("subtitle", ""),
             linesPath = contents.optString("lines", "").ifEmpty { null },
+            // v1 用 contents.live2d.entry，v2 用 contents.avatar.entry（LCARD_SPEC §3.1）
+            live2dPath = contents.optJSONObject("live2d")?.optString("entry", "")?.ifEmpty { null }
+                ?: contents.optJSONObject("avatar")?.optString("entry", "")?.ifEmpty { null },
             personaPath = contents.optString("persona", "").ifEmpty { null },
         )
     }

@@ -180,6 +180,33 @@ class Live2DController internal constructor(private val web: WebView) {
         )
     }
 
+    /**
+     * 切到角色卡里的模型（A12 Phase 2）。
+     *
+     * [cardId] 是 manifest.id（也是 `filesDir/cards/<id>/` 的目录名），[entry] 是
+     * model3.json **相对卡根目录**的路径（如 `live2d/xya.model3.json`）。
+     *
+     * URL 走虚拟域 `https://livetts.card/<id>/<entry>`，由 [Live2DView] 的
+     * `shouldInterceptRequest` 直接从卡目录读盘（不需要 INTERNET 权限）。
+     * model3.json 里的 moc3/贴图/动作都是**相对它自己所在目录**的，所以入口 URL 对了，
+     * 其余资源会自动落到同一个虚拟域 —— **不要自己拼路径**。
+     */
+    fun reloadModelFromCard(
+        cardId: String,
+        entry: String,
+        hint: String = "full",
+        onResult: ((Boolean) -> Unit)? = null,
+    ) {
+        val rel = entry.trim().trimStart('/')
+        if (cardId.isEmpty() || rel.isEmpty()) {
+            Log.w(TAG, "reloadModelFromCard: empty cardId/entry")
+            onResult?.invoke(false)
+            return
+        }
+        val url = "https://livetts.card/$cardId/$rel"
+        Log.i(TAG, "reloadModelFromCard: $url")
+        reloadModel(url, hint, onResult)
+    }
     /** 切回资产里内置的那个模型（清 OVERRIDE 再 reload），对应 Index.ets:1854-1858 的写法。 */
     fun reloadBuiltinModel(onResult: ((Boolean) -> Unit)? = null) {
         eval(

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -133,6 +134,10 @@ class MainActivity : ComponentActivity() {
     /** 当前界面（一级默认角色页） */
     private val screen = mutableStateOf(Screen.Character)
 
+    /** 常驻 Live2D 的控制器（composition 的 onController 里写入；调试通道用） */
+    @Volatile
+    private var live2dController: Live2DController? = null
+
     /** 提醒页的返回目标：设置页进入 → 回设置；点通知进入 → 回角色页 */
     private var reminderParent: Screen = Screen.Settings
 
@@ -241,7 +246,21 @@ class MainActivity : ComponentActivity() {
                     Live2DView(
                         modifier = Modifier.fillMaxSize(),
                         hint = "full",
-                        onController = { live2d = it },
+                        onController = { c ->
+                            live2d = c
+                            live2dController = c
+                            // Phase 2：如果上次选的是角色卡，页面就绪后把卡内模型换上去
+                            // （controller 内部有"就绪前排队"，这里调用不会丢）
+                            val active = CardStore.active(context)
+                            if (active != null && active.live2dEntry != null) {
+                                Log.i(TAG, "boot: reload card model ${active.id}/${active.live2dEntry}")
+                                c.reloadModelFromCard(
+                                    active.id,
+                                    active.live2dEntry,
+                                    hint = "full",
+                                ) { ok -> Log.i(TAG, "boot card model reload: $ok") }
+                            }
+                        },
                         onPhase = { p, text ->
                             phase = p
                             phaseText = text
@@ -276,6 +295,7 @@ class MainActivity : ComponentActivity() {
                         Screen.Settings -> SettingsScreen(
                             report = report,
                             onBack = { screen.value = Screen.Character },
+                            live2d = live2d,
                             onOpenReminder = {
                                 reminderParent = Screen.Settings
                                 screen.value = Screen.Reminder
@@ -372,7 +392,38 @@ class MainActivity : ComponentActivity() {
             Log.i(TAG, "debug: switch model want=$want hit=${hit?.name}")
             if (hit != null) LlmSession.switchModel(this, hit.path)
         }
-        // 调试通道：导入/切换角色卡（自动化验收用）。
+        // 调试通道：直接设嘴部开合（0/1），验收"换卡后口型仍然工作"（避免 JS 引号问题）
+        val mouthWant = intent?.getStringExtra(EXTRA_DEBUG_MOUTH)
+        if (!mouthWant.isNullOrBlank()) {
+            val level = mouthWant.trim().toFloatOrNull() ?: 0f
+            Log.i(TAG, "debug: mouth $level")
+            live2dController?.setMouth(level)
+        }        // 调试通道：在页面里 eval 一段 JS（验收口型等；仅 debuggable）
+        val evalJs = intent?.getStringExtra(EXTRA_DEBUG_EVAL)
+        if (!evalJs.isNullOrBlank()) {
+            Log.i(TAG, "debug: eval ${evalJs.take(120)}")
+            val c = live2dController
+            if (c == null) {
+                Log.w(TAG, "debug: eval skipped (Live2D not ready)")
+            } else {
+                c.evalRaw(evalJs) { raw -> Log.i(TAG, "debug: eval result -> $raw") }
+            }
+        }        // 调试通道：在页面里 fetch 一个 URL（验证虚拟域拦截器：路径穿越应 404）。
+        //   --es livetts.debug.cardfetch https://livetts.card/xya/../../../../etc/hostname
+        val cardFetch = intent?.getStringExtra(EXTRA_DEBUG_CARD_FETCH)
+        if (!cardFetch.isNullOrBlank()) {
+            Log.i(TAG, "debug: card fetch $cardFetch")
+            val js = "(function(){return fetch(${org.json.JSONObject.quote(cardFetch)})" +
+                ".then(function(r){return 'status='+r.status;})" +
+                ".catch(function(e){return 'error='+e;});})()"
+            // 拦截器在 WebView 内部执行；结果通过 console 日志回看
+            val c = live2dController
+            if (c == null) {
+                Log.w(TAG, "debug: card fetch skipped (Live2D not ready)")
+            } else {
+                c.evalRaw(js) { raw -> Log.i(TAG, "debug: card fetch result -> $raw") }
+            }
+        }        // 调试通道：导入/切换角色卡（自动化验收用）。
         //   --es livetts.debug.cardimport hk416_full.lcard   （从 lcard-import/ 导入）
         //   --es livetts.debug.card hk416                    （切换到已导入的卡）
         //   --es livetts.debug.card builtin                  （切回内置）
@@ -392,6 +443,9 @@ class MainActivity : ComponentActivity() {
             if (cardWant.trim().equals("builtin", ignoreCase = true)) {
                 CardStore.switchToBuiltin(this)
                 Log.i(TAG, "debug: card -> builtin, lines=${com.livetts.android.persona.LineBank.source()}")
+                live2dController?.reloadBuiltinModel { ok ->
+                    Log.i(TAG, "debug: builtin model restored ok=$ok")
+                }
             } else {
                 val hit = CardStore.list(this).firstOrNull { it.id == cardWant.trim() }
                 if (hit == null) {
@@ -401,8 +455,23 @@ class MainActivity : ComponentActivity() {
                     Log.i(
                         TAG,
                         "debug: card -> ${hit.id}, lines=${com.livetts.android.persona.LineBank.source()}, " +
-                            "persona=${ConversationController.personaSource()}",
+                            "persona=${ConversationController.personaSource()}, " +
+                            "live2d=${hit.live2dEntry ?: "none"}",
                     )
+                    val c = live2dController
+                    if (c != null) {
+                        if (hit.live2dEntry != null) {
+                            c.reloadModelFromCard(hit.id, hit.live2dEntry, hint = "full") { ok ->
+                                Log.i(TAG, "debug: card model reload ok=$ok")
+                            }
+                        } else {
+                            c.reloadBuiltinModel { ok ->
+                                Log.i(TAG, "debug: card has no live2d, builtin restored ok=$ok")
+                            }
+                        }
+                    } else {
+                        Log.w(TAG, "debug: live2d not ready, model not switched")
+                    }
                 }
             }
         }
@@ -621,6 +690,9 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_MODEL = "livetts.debug.model"
         const val EXTRA_DEBUG_CARD = "livetts.debug.card"
         const val EXTRA_DEBUG_CARD_IMPORT = "livetts.debug.cardimport"
+        const val EXTRA_DEBUG_CARD_FETCH = "livetts.debug.cardfetch"
+        const val EXTRA_DEBUG_EVAL = "livetts.debug.eval"
+        const val EXTRA_DEBUG_MOUTH = "livetts.debug.mouth"
 
         /**
          * 提醒台词最多等 120 s。
@@ -698,13 +770,16 @@ private fun CharacterOverlay(
 
         // 底部：只有 Live2D 还没就绪时才提示加载；阶段小字只在有话说时出现
         // 键盘让位：imePadding() 加在这一列上，键盘弹起时整块（含输入条）上移，
-        // 键盘收起时 insets=0，**不残留空白**（没有和 navigationBarsPadding 叠加）。
+        // 键盘收起时 insets=0，不残留空白。
+        // 顺序：imePadding() 在 navigationBarsPadding() **之前**（反了会在键盘收起后多一条空白）；
+        // navigationBarsPadding 是给 3 按钮导航栏（模拟器）留位置，否则输入条被导航栏压住。
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
-                .imePadding(),
+                .imePadding()
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (phase != Live2DPhase.READY) {
@@ -794,6 +869,8 @@ private fun SettingsScreen(
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
+    /** 角色页那份常驻 Live2D 的控制器（切卡后换模型用；null = WebView 还没就绪） */
+    live2d: Live2DController? = null,
 ) {
     val colors = MiuixTheme.colorScheme
     val context = LocalContext.current
@@ -856,8 +933,37 @@ private fun SettingsScreen(
             CardStore.switchTo(context, card)
         }
         refreshCards()
-        cardStatus = "已切到 ${applied?.name ?: "内置 HK416"}：台词库已换、人格已换。" +
-            "下一轮回答会先重建 warm 快照（真机约 30 s，模拟器约 10 s）。"
+        // ---- 形象（Phase 2）：卡内 model3.json 走虚拟域加载；没有形象资源就保持内置 ----
+        val c = live2d
+        val personaNote = "下一轮回答会先重建 warm 快照（真机约 30 s，模拟器约 10 s）。"
+        when {
+            c == null -> {
+                cardStatus = "已切到 ${applied?.name ?: "内置 HK416"}：台词/人格已换；" +
+                    "Live2D 还没就绪，形象会在回到角色页时生效。"
+            }
+            applied == null -> {
+                c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: builtin model restored ok=$ok") }
+                cardStatus = "已切回内置：台词/人格/形象都恢复成 HK416。"
+            }
+            applied.live2dEntry == null -> {
+                c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: card has no live2d, builtin ok=$ok") }
+                cardStatus = "已切到 ${applied.name}：台词/人格已换；" +
+                    "这张卡没有形象资源，形象保持内置 HK416。"
+            }
+            else -> {
+                Log.i(
+                    TAG,
+                    "switch: loading card model ${applied.id}/${applied.live2dEntry}",
+                )
+                c.reloadModelFromCard(
+                    cardId = applied.id,
+                    entry = applied.live2dEntry,
+                    hint = "full",
+                ) { ok -> Log.i(TAG, "switch: card model reload ok=$ok") }
+                cardStatus = "已切到 ${applied.name}：台词/人格已换，形象" +
+                    "加载中（约 1~2 s）。$personaNote"
+            }
+        }
     }
 
     val importLauncher = rememberLauncherForActivityResult(

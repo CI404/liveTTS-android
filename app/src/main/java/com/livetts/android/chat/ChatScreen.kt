@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -180,7 +181,8 @@ fun ChatScreen(onBack: () -> Unit) {
                 .padding(innerPadding)
                 .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
                 // 键盘让位：整列上移，输入条始终在键盘正上方（窗口本身不缩，见 enableEdgeToEdge）
-                .imePadding(),
+                .imePadding()
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // ---- 模型状态（一行，不再占一整张卡）----

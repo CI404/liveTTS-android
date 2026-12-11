@@ -19,6 +19,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -95,6 +96,10 @@ fun Live2DView(
 ) {
     val context = LocalContext.current
     val normalizedHint = if (hint == "bust") "bust" else "full"
+    // 角色卡（A12 Phase 2）：卡目录在 filesDir/cards/<id>/，卡内 model3.json 通过
+    // 虚拟域 https://livetts.card/<id>/<相对路径> 交给下面的 shouldInterceptRequest 读盘。
+    // 不需要 INTERNET 权限：这是 WebView 内部请求拦截，不发网络。
+    val cardRoot = remember { java.io.File(context.filesDir, "cards") }
     // targetFps <= 0 表示跟随「设置 / 动画流畅度」（默认 60fps）
     val settingsFps by Live2DRenderSettings.fpsState
     val fps = (if (targetFps > 0) targetFps else settingsFps).coerceIn(1, 120)
@@ -353,6 +358,77 @@ fun Live2DView(
                         return !target.startsWith(PAGE_URL) // 只允许页面自身，其它跳转一律拦掉
                     }
 
+                    /**
+                     * 角色卡模型虚拟域（A12 Phase 2）。
+                     *
+                     * URL：`https://livetts.card/<cardId>/<相对卡根目录的路径>`
+                     *   - 例：`https://livetts.card/xya/live2d/xya.model3.json`
+                     *   - 页面是 `file://`，跨源 XHR 需要 `Access-Control-Allow-Origin: *`。
+                     *
+                     * 映射到 `filesDir/cards/<cardId>/<相对路径>`。安全：
+                     *   - cardId 必须匹配 [CARD_ID_RE]（与 CardStore 的 manifest.id 规则一致）；
+                     *   - 路径段不允许 `..`；
+                     *   - 解析后的 canonicalPath 必须仍在 `cards/<cardId>/` 之内；
+                     *   - 不满足 → 404（打日志，页面侧会报错但不会崩）。
+                     *
+                     * `.moc3` 必须是 `application/octet-stream`：Cubism Core 要 ArrayBuffer，
+                     * 给成 text/plain 或空会解析失败且报错信息极其隐晦。
+                     */
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): WebResourceResponse? {
+                        val url = request.url ?: return null
+                        if (url.scheme != "https" || url.host != CARD_HOST) return null
+                        val segments = url.pathSegments.orEmpty()
+                        if (segments.isEmpty()) {
+                            return missing("$url", "empty path")
+                        }
+                        val cardId = segments[0]
+                        if (!CARD_ID_RE.matches(cardId)) {
+                            return missing("$url", "bad card id '$cardId'")
+                        }
+                        val relSegments = segments.drop(1)
+                        if (relSegments.isEmpty() || relSegments.any { it.isEmpty() || it == ".." || it == "." }) {
+                            return missing("$url", "bad relative path $relSegments")
+                        }
+                        val cardDir = java.io.File(cardRoot, cardId)
+                        val target = java.io.File(cardDir, relSegments.joinToString("/"))
+                        val canonicalRoot = runCatching { cardDir.canonicalPath }.getOrNull()
+                            ?: return missing("$url", "canonical root failed")
+                        val canonicalTarget = runCatching { target.canonicalPath }.getOrNull()
+                            ?: return missing("$url", "canonical target failed")
+                        if (canonicalTarget != canonicalRoot &&
+                            !canonicalTarget.startsWith(canonicalRoot + java.io.File.separator)
+                        ) {
+                            Log.e(
+                                Live2DController.TAG,
+                                "CARD 403 path traversal blocked: $url -> $canonicalTarget",
+                            )
+                            return missing("$url", "path traversal")
+                        }
+                        if (!target.isFile) {
+                            return missing("$url", "not found: ${target.absolutePath}")
+                        }
+                        val mime = mimeFor(target.name)
+                        return try {
+                            val headers = HashMap<String, String>()
+                            headers["Access-Control-Allow-Origin"] = "*"
+                            headers["Cache-Control"] = "no-cache"
+                            WebResourceResponse(
+                                mime,
+                                null,
+                                200,
+                                "OK",
+                                headers,
+                                java.io.FileInputStream(target),
+                            )
+                        } catch (t: Throwable) {
+                            Log.e(Live2DController.TAG, "CARD read failed: $target", t)
+                            missing("$url", "read failed: ${t.message}")
+                        }
+                    }
+
                     override fun onReceivedError(
                         view: WebView,
                         request: WebResourceRequest,
@@ -572,4 +648,40 @@ private class VitsHostBridge(
         Log.i(Live2DController.TAG, "vitsHost.onLongPress($z) [JavaBridge]")
         main.post { longPressCb(z) }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 角色卡虚拟域（A12 Phase 2）—— 只给 shouldInterceptRequest 用
+// ---------------------------------------------------------------------------
+
+/** 卡内模型资源的虚拟域。页面是 file://，跨源 XHR 靠拦截器响应头放行，不发网络。 */
+private const val CARD_HOST = "livetts.card"
+
+/** 与 CardStore 的 manifest.id 规则一致（它同时是目录名，绝不能含路径分隔符）。 */
+private val CARD_ID_RE = Regex("^[a-z0-9_-]{1,32}$")
+
+/**
+ * MIME 映射。**`.moc3` 必须是 application/octet-stream**（Cubism Core 要 ArrayBuffer，
+ * 给 text/plain 或空会解析失败且报错极其隐晦）。动作文件 `motions/hk416.json` 没有
+ * `.motion3` 后缀，所以 `.json` 一律按 application/json 给，别按扩展名过滤。
+ */
+private fun mimeFor(name: String): String {
+    val lower = name.lowercase()
+    return when {
+        lower.endsWith(".moc3") -> "application/octet-stream"
+        lower.endsWith(".json") -> "application/json"
+        lower.endsWith(".png") -> "image/png"
+        lower.endsWith(".webp") -> "image/webp"
+        lower.endsWith(".wav") -> "audio/wav"
+        lower.endsWith(".mp3") -> "audio/mpeg"
+        else -> "application/octet-stream"
+    }
+}
+
+/** 404 响应 + 一行日志（页面侧会报错，但不会崩；日志里能看到到底是哪个 URL/路径）。 */
+private fun missing(url: String, why: String): WebResourceResponse {
+    Log.w(Live2DController.TAG, "CARD 404 $url ($why)")
+    val headers = HashMap<String, String>()
+    headers["Access-Control-Allow-Origin"] = "*"
+    return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, null)
 }
