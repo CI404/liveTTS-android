@@ -34,6 +34,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -75,16 +77,17 @@ enum class Live2DPhase { INIT, LOADING, READY, ERROR }
  *   `?hint=` 传给 `assets/live2d/probe.js`，由它在 app.js 之前写 `window.LIVE2D_VIEW_HINT` ——
  *   **不需要额外 reloadModel**，首屏就按目标取景加载（省一次 ~0.7 s 的模型重载）。
  *   运行时切换用 `Live2DController.applyViewHint()`（走 reloadModel，会重载模型）。
- * @param targetFps 渲染帧率上限，默认 30。角色是待机立绘，120fps 没有意义；WebView 渲染
- *   进程全速跑会跟 llama.cpp / TTS 抢 CPU（真机实测 decode 178ms vs 111ms、1.67s 音频播
- *   3.67s）。通过 URL 的 `?fps=` 在 `PIXI.Application` 构造后设 `ticker.maxFPS`，
- *   运行时可用 `Live2DController.setTargetFps()` / `setRenderPaused()` 调整。
+ * @param targetFps 渲染帧率上限。**默认 0 = 跟随「设置 / 动画流畅度」**（默认 60fps）。
+ *   角色是待机立绘：待机与播放中 60fps 才顺滑（30fps 用户实测"明显卡"）；生成回复期间由
+ *   编排层 `setRenderPaused(true)` 完全暂停（保留最后一帧），把 CPU 让给 llama；
+ *   非角色页同样暂停。低端机/省电可在设置里降到 45/30fps。
+ *   首屏通过 URL 的 `?fps=` 生效，运行时用 `Live2DController.setTargetFps()` 切换。
  */
 @Composable
 fun Live2DView(
     modifier: Modifier = Modifier,
     hint: String = "full",
-    targetFps: Int = 30,
+    targetFps: Int = 0,
     onController: (Live2DController) -> Unit = {},
     onPhase: (Live2DPhase, String) -> Unit = { _, _ -> },
     onTapZone: (String) -> Unit = {},
@@ -92,7 +95,9 @@ fun Live2DView(
 ) {
     val context = LocalContext.current
     val normalizedHint = if (hint == "bust") "bust" else "full"
-    val fps = targetFps.coerceIn(1, 120)
+    // targetFps <= 0 表示跟随「设置 / 动画流畅度」（默认 60fps）
+    val settingsFps by Live2DRenderSettings.fpsState
+    val fps = (if (targetFps > 0) targetFps else settingsFps).coerceIn(1, 120)
     val pageUrl = "$PAGE_URL?hint=$normalizedHint&fps=$fps"
     val lifecycleOwner = context as? LifecycleOwner
     val main = remember { Handler(Looper.getMainLooper()) }
@@ -107,6 +112,10 @@ fun Live2DView(
     val onPhaseLatest = rememberUpdatedState(onPhase)
     val onTapLatest = rememberUpdatedState(onTapZone)
     val onLongLatest = rememberUpdatedState(onLongPressZone)
+
+    // 从设置读回用户选择（默认 60fps），并在设置变化时对正在跑的 WebView 立刻生效
+    LaunchedEffect(Unit) { Live2DRenderSettings.load(context) }
+    LaunchedEffect(fps) { controllerRef.value?.setTargetFps(fps) }
 
     fun setPhase(next: Live2DPhase, text: String) {
         phase.value = next
@@ -201,12 +210,51 @@ fun Live2DView(
                             Log.i(Live2DController.TAG, "DEBUG setTargetFps($n) -> $r")
                         }
                     }
+                    ACTION_DEBUG_SAY -> {
+                        val jp = intent.getStringExtra("jp") ?: ""
+                        val zh = intent.getStringExtra("zh") ?: ""
+                        controllerRef.value?.say(jp, zh)
+                        Log.i(Live2DController.TAG, "DEBUG say jp=${jp.length} zh=${zh.length}")
+                        // 300ms 后把气泡的 rect/样式打出来，便于核对与「对话/设置」按钮是否重叠
+                        val c = controllerRef.value
+                        if (c != null) {
+                            main.postDelayed({
+                                c.probeInfo { json ->
+                                    val i = json.indexOf("\"bubble\":")
+                                    if (i >= 0) {
+                                        val end = json.indexOf("},", i)
+                                        Log.i(
+                                            Live2DController.TAG,
+                                            "DEBUG bubble-rect " +
+                                                json.substring(i, minOf(json.length, if (end > 0) end + 1 else i + 260)),
+                                        )
+                                    }
+                                }
+                            }, 300)
+                        }
+                    }
+                    ACTION_DEBUG_BUBBLE -> {
+                        val bottom = intent.getFloatExtra("bottom", -1f)
+                        if (bottom > 0f) {
+                            controllerRef.value?.setBubbleBottom(bottom) { r ->
+                                Log.i(Live2DController.TAG, "DEBUG bubbleBottom($bottom) -> $r")
+                            }
+                        }
+                        val width = intent.getIntExtra("width", 0)
+                        if (width > 0) {
+                            controllerRef.value?.setBubbleWidth(width) { r ->
+                                Log.i(Live2DController.TAG, "DEBUG bubbleWidth($width) -> $r")
+                            }
+                        }
+                    }
                 }
             }
         }
         val filter = IntentFilter().apply {
             addAction(ACTION_DEBUG_PAUSE)
             addAction(ACTION_DEBUG_FPS)
+            addAction(ACTION_DEBUG_SAY)
+            addAction(ACTION_DEBUG_BUBBLE)
         }
         val registered = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -426,6 +474,12 @@ const val ACTION_DEBUG_PAUSE = "com.livetts.android.DEBUG_RENDER_PAUSE"
 
 /** 调试广播：改渲染帧率上限（仅 debuggable 构建注册）。 */
 const val ACTION_DEBUG_FPS = "com.livetts.android.DEBUG_RENDER_FPS"
+
+/** 调试广播：显示一句双语气泡（`--es jp ... --es zh ...`，仅 debuggable 构建注册）。 */
+const val ACTION_DEBUG_SAY = "com.livetts.android.DEBUG_SAY"
+
+/** 调试广播：气泡位置（`--ef bottom 17.5 --ei width 64`，仅 debuggable 构建注册）。 */
+const val ACTION_DEBUG_BUBBLE = "com.livetts.android.DEBUG_BUBBLE"
 
 /** 与资产 style.css / Compose 背景一致的底色（WebView 不能透明，见 createWebView 注释）。 */
 private const val WEB_BACKGROUND = 0xFF0E1016.toInt()

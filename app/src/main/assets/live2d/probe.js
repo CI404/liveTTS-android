@@ -252,41 +252,104 @@
   setTimeout(wrapVits, 0);
 
   /**
-   * 气泡纵向位置（占视口高度百分比，默认 54）。
+   * 气泡位置：**下沿固定在模型头顶上方**（用户要求「只需要高于模型头顶」）。
    *
-   * 为什么用 px 而不是 CSS 百分比：这页把 `#stage` 改成 `position: fixed` 之后，实测
-   * `document.documentElement/body` 的盒高是 0（htmlH/bodyH=0，见 __probe.info().bubble），
-   * 于是 `.bubble { top: 54% }` 会解析成 0px —— 气泡又贴回屏幕顶上。用 `window.innerHeight`
-   * 算成 px 再写 `style.top` 就与包含块高度无关，稳定。
-   * 产品默认值写在 index.html 的 CSS 里（no-JS 兜底），JS 这里再按窗口高度落到 px。
+   * 实现注意（踩过两次）：
+   *  1. `#stage` 改成 `position: fixed` 后 html/body 盒高是 0，`top: 54%` 百分比会解析成 0；
+   *  2. 用 `bottom: Npx` 也不行 —— bottom 是相对包含块**底边**（高度 0）算的，元素会跑到屏幕上方。
+   * 所以只能：用 `window.innerHeight` 算出目标下沿，再减去气泡自身高度，写成 `top: Npx`。
+   * 气泡内容变化（sayBi 换行 / sayAccum 累积 / 长按的「嗯…？」）会改变高度，所以 600ms
+   * 重排一次（开销可忽略），保证下沿始终贴着目标位置、长文本只往上长。
    */
-  var bubblePct = 58;
+  var bubbleBottomPct = 17.5;
+  var bubbleWidthVw = 64;
   try {
-    var bm = /[?&]bubble=(\d{1,2})/.exec(window.location.search || '');
+    var bm = /[?&]bubbleBottom=(\d{1,2}(\.\d{1,2})?)/.exec(window.location.search || '');
     if (bm) {
-      var bp = parseInt(bm[1], 10);
-      if (bp >= 0 && bp <= 90) { bubblePct = bp; }
+      var bp = parseFloat(bm[1]);
+      if (bp >= 0 && bp <= 90) { bubbleBottomPct = bp; }
+    }
+    var wm = /[?&]bubbleWidth=(\d{1,2})/.exec(window.location.search || '');
+    if (wm) {
+      var wv = parseInt(wm[1], 10);
+      if (wv >= 20 && wv <= 96) { bubbleWidthVw = wv; }
     }
   } catch (e) { /* 忽略 */ }
 
-  function layoutBubble() {
+  function bubbleHeight(el) {
+    try { return el.getBoundingClientRect().height || 0; } catch (e) { return 0; }
+  }
+
+  /** 气泡字号缩放（长文本自动缩小，保证下沿仍贴着头顶、上沿不压右上角按钮）。 */
+  var BUBBLE_MAIN_PX = 14;
+  var BUBBLE_SUB_PX = 11;
+  var BUBBLE_TEXT_PX = 15;
+  function applyBubbleScale(scale) {
     var el = document.getElementById('bubble');
     if (!el) { return; }
-    el.style.top = Math.round((window.innerHeight || 800) * bubblePct / 100) + 'px';
+    el.style.fontSize = Math.round(BUBBLE_TEXT_PX * scale) + 'px';
+    el.style.padding = Math.round(10 * scale) + 'px ' + Math.round(16 * scale) + 'px';
+    var main = el.querySelector('.bubble-main');
+    var sub = el.querySelector('.bubble-sub');
+    if (main) { main.style.fontSize = Math.round(BUBBLE_MAIN_PX * scale) + 'px'; }
+    if (sub) { sub.style.fontSize = Math.round(BUBBLE_SUB_PX * scale) + 'px'; }
+  }
+
+  var lastBubbleKey = '';
+  function layoutBubble(forceFit) {
+    var el = document.getElementById('bubble');
+    if (!el) { return; }
+    var h = window.innerHeight || 800;
+    var targetBottom = h * bubbleBottomPct / 100;
+    // 右上角「对话/设置」按钮下沿约 8.3%；留一点余量，气泡上沿不越过这条线
+    var safeTop = h * 0.09;
+    el.style.bottom = 'auto';
+    el.style.maxWidth = bubbleWidthVw + 'vw';
+
+    var key = (el.textContent || '') + '|' + h + '|' + bubbleBottomPct + '|' + bubbleWidthVw;
+    if (forceFit !== true && key === lastBubbleKey) {
+      var topNow = Math.max(0, targetBottom - bubbleHeight(el));
+      el.style.top = Math.round(topNow) + 'px';
+      return;
+    }
+    lastBubbleKey = key;
+
+    // 先按原字号试；放不下就逐步缩小（下限 0.68），最多 6 档
+    var scale = 1;
+    applyBubbleScale(scale);
+    var height = bubbleHeight(el);
+    while (targetBottom - height < safeTop && scale > 0.68) {
+      scale -= 0.06;
+      applyBubbleScale(scale);
+      height = bubbleHeight(el);
+    }
+    var top = targetBottom - height;
+    if (top < safeTop) { top = safeTop; } // 极端长文：宁可压一点头顶，也不压按钮/状态栏
+    el.style.top = Math.round(Math.max(0, top)) + 'px';
   }
   P.layoutBubble = layoutBubble;
   window.addEventListener('resize', layoutBubble);
-  setTimeout(layoutBubble, 0);
-  setTimeout(layoutBubble, 1200); // 视口尺寸在 WebView 首帧后可能才稳定
+  setTimeout(function () { layoutBubble(true); }, 0);
+  setTimeout(function () { layoutBubble(true); }, 1200); // 视口尺寸在 WebView 首帧后可能才稳定
+  setInterval(function () { layoutBubble(false); }, 600);
 
-  P.setBubbleTop = function (pct) {
+  P.setBubbleBottom = function (pct) {
     var el = document.getElementById('bubble');
     if (!el) { return 'no-bubble'; }
     var v = parseFloat(pct);
-    if (!(v >= 0 && v <= 90)) { v = 54; }
-    bubblePct = v;
+    if (!(v >= 0 && v <= 90)) { v = 17.5; }
+    bubbleBottomPct = v;
     layoutBubble();
     return el.style.top;
+  };
+
+  P.setBubbleWidth = function (vw) {
+    var v = parseInt(vw, 10);
+    if (!(v >= 20 && v <= 96)) { v = 64; }
+    bubbleWidthVw = v;
+    layoutBubble();
+    var el = document.getElementById('bubble');
+    return el ? el.style.maxWidth : 'no-bubble';
   };
 
   // ---- 3) 对原生暴露的只读接口 ----
@@ -389,13 +452,16 @@
         var r = el.getBoundingClientRect();
         return {
           styleTop: el.style.top || '(none)',
+          styleBottom: el.style.bottom || '(none)',
+          styleMaxWidth: el.style.maxWidth || '(none)',
           computedTop: cs.top,
+          computedBottom: cs.bottom,
           rectTop: Math.round(r.top),
+          rectBottom: Math.round(r.bottom),
           rectHeight: Math.round(r.height),
+          rectWidth: Math.round(r.width),
           viewportH: window.innerHeight,
-          position: cs.position,
-          display: cs.display,
-          offsetParent: el.offsetParent ? (el.offsetParent.tagName + '#' + (el.offsetParent.id || '')) : null,
+          viewportW: window.innerWidth,
           bodyH: Math.round(document.body.getBoundingClientRect().height),
           htmlH: Math.round(document.documentElement.getBoundingClientRect().height),
           bodyPosition: window.getComputedStyle(document.body).position,

@@ -242,6 +242,28 @@ class Live2DController internal constructor(private val web: WebView) {
         eval(js, onResult)
     }
 
+    /**
+     * 气泡下沿位置（占视口高度百分比，默认 17.5%）。产品默认值在页面里；
+     * 这个方法只给自测/调试调（例如换屏幕比例后重新对头顶）。
+     */
+    fun setBubbleBottom(pct: Float, onResult: ((String) -> Unit)? = null) {
+        eval(
+            "(window.__probe && window.__probe.setBubbleBottom)" +
+                " ? window.__probe.setBubbleBottom(${floatArg(pct)}) : 'na'",
+            onResult = onResult,
+        )
+    }
+
+    /** 气泡最大宽度（vw，默认 64；左右各留安全边避开右上角按钮）。诊断用。 */
+    fun setBubbleWidth(vw: Int, onResult: ((String) -> Unit)? = null) {
+        val v = vw.coerceIn(20, 96)
+        eval(
+            "(window.__probe && window.__probe.setBubbleWidth)" +
+                " ? window.__probe.setBubbleWidth($v) : 'na'",
+            onResult = onResult,
+        )
+    }
+
     // ------------------------------------------------------------------
     // 内部：主线程 + 就绪队列
     // ------------------------------------------------------------------

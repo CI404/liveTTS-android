@@ -46,6 +46,7 @@ import kotlin.math.sin
  *       --es scenario mouth --es hint full --es fps 30
  *
  * hint 取值：full（默认，整幅立绘完整可见）/ bust（半身特写，1080x2400 竖屏上会裁掉头顶）。
+ * bubble 取值：气泡下沿占视口高度的百分比（默认 17.5，即模型头顶 17.7% 的正上方）。
  * fps  取值：渲染帧率上限，默认 30（1..120）。120 只用于压测对比，待机立绘不需要。
  * scenario 取值：
  *   mouth      口型阶梯 0/0.2/0.45/0.7/1/0，取 ParamMouthOpenY 轨迹
@@ -55,6 +56,7 @@ import kotlin.math.sin
  *   diag       读一次探针汇总
  *   reload     测首次与二次（webView.reload()）加载耗时
  *   pause      暂停渲染 -> 3s 后读 frames -> 恢复 -> 再读（渲染节流取证）
+ *   bubble     气泡位置对比：--es bubble 20.5|17.5（下沿百分比），--ez long true 长文本
  *   shot       藏掉面板、显示一句双语气泡（截图用）
  *   all        mouth -> mood -> lip 串起来跑
  *   dom / snap / capture / webglprobe / canvasbg
@@ -79,7 +81,7 @@ class Live2DTestActivity : ComponentActivity() {
     private var viewHint = "full"
     private var targetFps = 30
     private var renderPaused = false
-    private var bubbleTop = "58"
+    private var bubbleBottom = "17.5"
     private var useLongText = false
     private val main = Handler(Looper.getMainLooper())
 
@@ -87,13 +89,14 @@ class Live2DTestActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         pendingScenario = intent?.getStringExtra(EXTRA_SCENARIO)?.takeIf { it.isNotBlank() }
         viewHint = if (intent?.getStringExtra(EXTRA_HINT) == "bust") "bust" else "full"
-        // 同时接受 --ei fps 30（int）和 --es fps 30（string），命令行按心情用哪种都行
+        // 同时接受 --ei fps 30（int）和 --es fps 30（string）；不传 = 0 = 跟随设置（默认 60）
         val fpsInt = intent?.getIntExtra(EXTRA_FPS, 0) ?: 0
         val fpsText = intent?.getStringExtra(EXTRA_FPS)?.trim()?.toIntOrNull() ?: 0
-        targetFps = (if (fpsInt > 0) fpsInt else if (fpsText > 0) fpsText else 30).coerceIn(1, 120)
-        bubbleTop = intent?.getStringExtra(EXTRA_BUBBLE)?.trim()?.takeIf { it.isNotEmpty() } ?: "58"
+        val fpsRaw = if (fpsInt > 0) fpsInt else if (fpsText > 0) fpsText else 0
+        targetFps = if (fpsRaw in 15..120) fpsRaw else 0
+        bubbleBottom = intent?.getStringExtra(EXTRA_BUBBLE)?.trim()?.takeIf { it.isNotEmpty() } ?: "17.5"
         useLongText = intent?.getBooleanExtra(EXTRA_LONG, false) == true
-        log("=== Live2DTestActivity onCreate, scenario=${pendingScenario ?: "-"} hint=$viewHint fps=$targetFps bubble=$bubbleTop long=$useLongText ===")
+        log("=== Live2DTestActivity onCreate, scenario=${pendingScenario ?: "-"} hint=$viewHint fps=$targetFps bubbleBottom=$bubbleBottom long=$useLongText ===")
         setContent {
             LivettsTheme {
                 Screen()
@@ -308,19 +311,16 @@ class Live2DTestActivity : ComponentActivity() {
                 log("SHOT: chrome hidden, bubble shown")
             }
             "bubble" -> {
-                // 气泡位置候选值对比：--es bubble 54|58|64，--ez long true 用长文本
+                // 气泡下沿位置候选：--es bubble 20.5|17.5，--ez long true 用长文本
                 chromeVisible.value = false
-                val pct = bubbleTop.toFloatOrNull() ?: 54f
-                c.evalRaw(
-                    "(window.__probe && window.__probe.setBubbleTop)" +
-                        " ? window.__probe.setBubbleTop($pct) : 'na'",
-                ) { r -> log("BUBBLE-TOP $pct -> $r") }
+                val pct = bubbleBottom.toFloatOrNull() ?: 17.5f
+                c.setBubbleBottom(pct) { r -> log("BUBBLE-BOTTOM $pct -> $r") }
                 if (useLongText) {
                     c.say(LONG_JP, LONG_ZH)
                     log("BUBBLE: long text (zh=${LONG_ZH.length} chars)")
                 } else {
                     c.say(JP_LINE, ZH_LINE)
-                    log("BUBBLE: normal text top=${pct}%")
+                    log("BUBBLE: normal text bottom=${pct}%")
                 }
                 after(600) { dumpInfo(c, "bubble") }
             }

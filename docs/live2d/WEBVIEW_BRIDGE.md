@@ -24,6 +24,10 @@
    头顶留 126 CSS px 余量；`bust` 角色整体下移、头顶留 274 CSS px（§6.7）。
 4. 真机首次就绪 **277-408 ms**，二次 `reload()` **183 ms**；口型 / 表情 / 点击 zone / 返回键
    全部实测通过（§6）。
+5. **渲染按场景分级**（§6.10）：待机/播放 60fps（默认）、生成中暂停、非角色页暂停。
+   真机 CPU：30fps 48%、45fps 65%、**60fps 72%**、120fps 106%、暂停 6%。
+   生成暂停已经由编排层实调（`render paused=true -> "vits:true"`），decode 回到 **112 ms/token**。
+6. **气泡贴在模型头顶上方**（§6.11）：下沿 20.5%，长文本自动缩字号，避开右上角「对话/设置」。
 
 ---
 
@@ -33,13 +37,15 @@
 
 | 路径 | 行数 | 作用 |
 |---|---|---|
-| `app/src/main/java/com/livetts/android/live2d/Live2DView.kt` | 489 | Compose `AndroidView` 包 WebView；设置、桥、就绪握手、超时、生命周期、加载层、取景参数 |
-| `app/src/main/java/com/livetts/android/live2d/Live2DController.kt` | 283 | Kotlin 门面：`say` / `setMouth` / `setMood` / `playMotion` / `reloadModel` / `applyViewHint` / 探针 |
-| `app/src/main/java/com/livetts/android/live2d/Live2DTestActivity.kt` | 416 | 自测页（面板按钮 + `--es scenario` 脚本 + 结果写文件） |
-| `app/src/main/assets/live2d/index.html` | 41 | Android 薄入口页：脚本路径指回 `../web/`，修 canvas 合成，插探针 |
-| `app/src/main/assets/live2d/probe.js` | 465 | 只读诊断探针（帧计数 / 参数回读 / 渲染快照 / DOM 状态 / hint） |
+| `app/src/main/java/com/livetts/android/live2d/Live2DView.kt` | 539 | Compose `AndroidView` 包 WebView；设置、桥、就绪握手、超时、生命周期、加载层、取景/帧率参数、调试广播 |
+| `app/src/main/java/com/livetts/android/live2d/Live2DController.kt` | 304 | Kotlin 门面：`say` / `setMouth` / `setMood` / `playMotion` / `reloadModel` / `applyViewHint` / `setRenderPaused` / `setTargetFps` / 气泡位置 / 探针 |
+| `app/src/main/java/com/livetts/android/live2d/Live2DTestActivity.kt` | 414 | 自测页（面板按钮 + `--es scenario` 脚本 + 结果写文件） |
+| `app/src/main/java/com/livetts/android/live2d/Live2DRenderSettings.kt` | 55 | 动画流畅度（60/45/30fps）持久化 + Compose 状态（设置页用） |
+| `app/src/main/java/com/livetts/android/live2d/Live2DSmoothnessRow.kt` | 59 | 「设置 / 动画流畅度」选项 composable（设置页加一行即可） |
+| `app/src/main/assets/live2d/index.html` | 40 | Android 薄入口页：脚本路径指回 `../web/`，修 canvas 合成，插探针，气泡位置兜底 |
+| `app/src/main/assets/live2d/probe.js` | 528 | 只读诊断探针（帧计数 / 参数回读 / 渲染快照 / DOM 状态 / hint / fps / 暂停 / 气泡布局） |
 | `docs/live2d/WEBVIEW_BRIDGE.md` | 本文件 | 设计、坑、实测数据、复现命令 |
-| `docs/live2d/screenshots/*.png` | 25 张 | 证据图（见各节引用） |
+| `docs/live2d/screenshots/*.png` | 30 张 | 证据图（见各节引用） |
 
 修改（只有一处，且已在提交 ca18667 里）：
 
@@ -405,87 +411,90 @@ extract: opaqueSamples=239225, bbox=(0,11)-(1120,1690)
 
 ---
 
-### 6.10 渲染节流（30fps 上限 + 暂停渲染）
+### 6.10 渲染节流：按场景分级（待机/播放 60fps，生成时暂停）
 
-**为什么必须做**：角色页常驻全屏 Live2D 时，WebView 渲染进程全速跑（真机 98-120fps）会跟
-llama.cpp / TTS 抢 CPU —— lead 实测同一台小米 15/4B：decode 从 111-130 ms/token 掉到
-**178 ms/token**，1.672 s 的音频播了 **3674 ms**（AudioTrack 饿死）。
+**为什么不能一刀切 30fps**：用户实测 30fps「明显卡」——待机立绘动作幅度小，掉帧最显眼。
+正确做法是按场景分级（编排层已经会调 `setRenderPaused`）：
 
-实现（两层）：
-
-1. **帧率上限**：`PIXI` 的 `Ticker.maxFPS`（v6 内置节流：`elapsed < 1000/maxFPS` 时直接
-   return，跳过模型更新 + 渲染）。`Live2DView(targetFps = 30)` 通过页面 URL `?fps=30` 在
-   `PIXI.Application` 构造后立刻设置；运行时 `setTargetFps()`。
-2. **暂停渲染**：`ticker.stop()` / `ticker.start()`（PIXI 的 stop 会取消 rAF），幂等。
-   暂停期间画面保留最后一帧（Chromium 合成层保留上一帧），恢复后口型/表情继续。
-
-接口归属（2026-12-12）：正式接口挂在 **`window.vits.setRenderPaused` / `setTargetFps`**
-（Kotlin 侧同名的 `Live2DController` 方法），`window.__probe.*` 与 `__probe.app` 是
-**诊断/兜底通道**（A12 的编排层依赖它，删改前先问）。
-
-实测（真机，app 进程 `top -b -n 2 -d 1`，同一台小米 15）：
-
-| 状态 | 探针 fps | app 进程 CPU% |
+| 场景 | 帧率 | 谁控制 |
 |---|---|---|
-| `--ei fps 120` | 98.3 | **106%** |
-| 默认 30fps | 29.3-30.2 | **45%** |
-| `setRenderPaused(true)` | 0（frames 冻结） | **6%** |
+| 角色页待机 | **60fps**（默认） | `Live2DView(targetFps = 0)` 跟随 `Live2DRenderSettings` |
+| LLM 生成中 | **暂停**（保留最后一帧） | 编排层 `setRenderPaused(true)`，出声前 `false` |
+| TTS 播放中（口型） | **60fps** | 同上恢复 |
+| 非角色页（对话/设置/提醒） | **暂停** | 编排层按页面可见性调用 |
 
-暂停的帧计数证据（`scenario pause`，`frames` 是 `beforeModelUpdate` 次数）：
+实现：
+1. `PIXI.Ticker.maxFPS`（v6 内置节流：`elapsed < 1000/maxFPS` 直接 return，跳过模型更新 + 渲染）；
+2. 首屏 URL `?fps=60`，运行时 `Live2DController.setTargetFps()`；
+3. 暂停 = `ticker.stop()`（取消 rAF），恢复 = `ticker.start()`，幂等；暂停保留最后一帧
+   （截图 `16_paused_keeps_frame.png`）；
+4. 默认值放在 `Live2DRenderSettings`（SharedPreferences，默认 60），设置页用
+   `Live2DSmoothnessRow()`（一行 composable 放进 `SettingsScreen` 即可）。低端机/省电可切 45/30，
+   `Live2DView` 观察 `fpsState` 立刻生效，不重建 WebView。
 
-```
-before-pause  frames=1    tickerRunning=true    paused=false
-PAUSE -> {frames:10, maxFPS:30, ok:true, paused:true, running:false}
-paused-early  frames=10   （5.5 s 后）
-paused        frames=10   tickerRunning=false  params 冻结在 0.657/-0.546/0.97
-RESUME -> {frames:10, maxFPS:30, ok:true, paused:false, running:true}
-resumed       frames=68   （约 2 s 后 = 29 fps，恢复渲染）
-```
+接口归属：正式接口挂在 **`window.vits.setRenderPaused` / `setTargetFps`**（Kotlin 侧同名方法），
+`window.__probe.*` 与 `__probe.app` 是**诊断/兜底通道**（A12 依赖，删改前先问）。
 
-暂停时画面保留（截图 `16_paused_keeps_frame.png`：模型正常、面板显示
-`PAUSE -> {paused:true, running:false}`，没有黑屏）。
+**实测（真机 小米 15，app 进程 `top -b -n 2 -d 1`）**：
 
-**30fps 下口型仍然正常**（真机 `scenario all`）：
-
-```
-TRACE[mouth-sweep] n=6 lip={max:1, samples:63} vals=724=0.0 876=0.2 1234=0.45 1579=0.7 1933=1.0 2254=0.0
-TRACE[envelope]   n=36 lip={max:0.987} vals=9512=0.5 9551=0.891 9577=0.987 9611=0.891 9644=0.5 9676=0.283 ...
-```
-
-**端到端（真机，4B，30fps 默认）**：
-
-| 指标 | 120fps（lead 基线） | 30fps（本次） |
+| 目标帧率 | 探针实测 fps | app 进程 CPU% |
 |---|---|---|
-| decode | 178 ms/token | **134 ms/token** |
-| TTS 播放 | 1.672 s 音频播了 3674 ms | **0.708 s 音频播了 694 ms**（≈实时，playWall 730 ms） |
+| 30 | 29.4 | **48%** |
+| 45 | 44.3 | **65%** |
+| **60（默认）** | 56.6 | **72%** |
+| 120（节流前） | 98.3 | **106%** |
+| 暂停 | 0（frames 冻结） | **6%** |
 
-> 这一轮 4B 的 prefill 是 14.6 s（warm=build，A9 的 warm 快照没命中），不影响 decode/播放两项对比。
-> 「暂停期间 decode 是否回到 111 ms」需要编排层在生成时真的暂停（A12 正在接），本次没测到；
-> 但 CPU 从 106% → 45% → 6% 已经说明抢 CPU 的源头被掐掉了。
+结论：**60fps 是正确默认值** —— 比节流前的 120fps 少 34 个点 CPU，比 30fps 只多 24 个点，
+换来用户看得出来的顺滑；45fps 留给低端机/省电模式。
 
-### 6.11 气泡位置（用户反馈「对话框太上面」）
+**「生成中暂停」真的生效了**（编排层日志，真机 60fps 待机 + 暂停）：
 
-资产 `style.css:12` 的 `.bubble { top: 8% }` 是桌面/横屏的设计，手机竖屏 full 取景下贴在屏幕
-最上面。覆盖层 `index.html` 用 `#bubble { top: 58%; }` 覆盖（只改 top，`.bubble.hidden` 的
-`translateY(-6px)` 淡出动画保持原样）。
+```
+02:08:11  LivettsWire: render paused=true (gen=true ui=false)
+02:08:11  LivettsWire: render paused=true -> "vits:true"      ← 走正式接口
+02:08:26  LivettsLlm: generate done: ... prefill=13339ms decode=112ms/token n=14 ...
+02:08:29  LivettsLlm: generate done: ... prefill=1879ms  decode=131ms/token n=11 ...
+02:08:29  LivettsWire: render paused=false -> "vits:false"     ← 出声前恢复
+02:08:30  LivettsTts: played 20480 samples (0.929 s) in 919 ms
+```
 
-**实现坑**：把 `#stage` 改成 `position: fixed` 之后，实测 `document.documentElement/body` 的
-盒高是 0（`__probe.info().bubble` 里 `htmlH:0 bodyH:0`），于是 `top: 54%` 会解析成 0px ——
-气泡又贴回屏幕顶上。所以 JS 用 `window.innerHeight` 算成 **px** 再写 `style.top`
-（`probe.js` 的 `layoutBubble()`，监听 resize，`?bubble=` / `setBubbleTop()` 可调）。
+- 生成期间 WebView 完全不渲染（frames 冻结、CPU 6%）；
+- 主生成 decode **112 ms/token**（n=14，回到 111ms 基线附近）；第二次短续写 131ms/token（n=11，小样本）；
+- 播放 **0.929 s 音频用 919 ms**（≈实时，不再出现 1.67 s 播 3.67 s 的饿死）。
 
-三个候选（模拟器 1080x2400，read_image 已看过）：
+### 6.11 气泡位置：贴在模型头顶上方（用户否掉「压在身体上」）
 
-| 候选 | 截图 | 观感 |
-|---|---|---|
-| 54% | `bubble_54.png` | 气泡顶边压住下巴，蝴蝶结只被压到顶边；离脸最近 |
-| **58%（默认）** | `bubble_58.png`、`bubble_default_58.png` | 气泡顶边刚好在下巴下方，不压脸；覆盖领口与蝴蝶结上半 |
-| 64% | `bubble_64.png` | 离脸更远，覆盖蝴蝶结更多，像"飘在胸前" |
+用户原话：「不要这样，只需要高于模型头顶就行了」。资产 `.bubble { top: 8% }` 是桌面/横屏设计
+（贴屏幕最上沿、离角色很远），之前的 58% 又被否掉（压胸口）。最终方案：**气泡下沿停在模型头顶
+上方**，长文本向上长；右上角「对话/设置」按钮（约 5%-8.3% 高）不能压。
 
-**推荐 58%**：不压脸（54% 会切到下巴）、比 64% 更贴近角色（读起来像对她说的）、长文本
-（40 个汉字，`bubble_58_long.png`）气泡高 165 px，从 58% 长到 77.6%，离底部输入区（约 88%）
-还有余量、不会顶出屏幕。一行的改法：`probe.js` 的 `bubblePct` 与 `index.html` 的
-`#bubble { top: ... }` 同一个数。
+实现（`probe.js`）：
+- 用 `window.innerHeight × 下沿百分比 − 气泡高度` 算 `top`，写成 **px**。两个坑都踩过：
+  `#stage` 改 fixed 后 html/body 盒高为 0，`top/bottom` 的**百分比**都会解析成 0；
+  `bottom: Npx` 是相对 0 高包含块的底边算的，元素会跑到屏幕外；
+- 气泡高度随文本变化（sayBi/sayAccum/长按「嗯…？」），每 600 ms 重排一次；
+- 长文本自动缩字号（14/11px，最低 0.68 倍）并把上沿钳在按钮下沿（9%）以下；
+- 宽度 64vw（左右各 18% 安全边），避开右上角按钮；
+- `.bubble.hidden` 的 `translateY(-6px)` 淡出动画原样保留（没动 transform）。
+
+两个候选（真机 1080x2400，带「对话/设置」按钮，`read_image` 已看过）：
+
+| 候选 | 下沿 | 截图 | 观感 |
+|---|---|---|---|
+| **A（推荐）** | 20.5% | `bubble_A_20_5.png` | 气泡几乎贴着帽子顶，正常字号，上沿刚好在按钮下方 |
+| B | 17.5% | `bubble_B_17_5.png` | 离头顶更远；离按钮太近，自动缩字后字更小、并不更好看 |
+
+长文本（40 汉字 + 40 假名）：
+- A：`bubble_A_20_5_long.png` —— 自动缩到 0.68 倍，落在按钮与帽子之间，下沿压住帽子顶约 10px；
+- B：`bubble_B_17_5_long.png` —— 同样缩字，更挤。
+
+**推荐 A（20.5%）**：正常气泡字号最大、贴着头顶、按钮完全不压；B 的"留一道缝"实拍反而更挤。
+
+> 天然取舍：40 汉字这种长文本在 1080x2400 上塞不进「按钮下沿~头顶」这 11% 的带子。当前策略是
+> **优先不压按钮、缩字号、允许压一点帽子顶**。若要"绝不压帽子"，把 `safeTop` 改成 0 即可，
+> 代价是长文本可能压到按钮/状态栏。
+
 
 ---
 
@@ -509,8 +518,9 @@ TRACE[envelope]   n=36 lip={max:0.987} vals=9512=0.5 9551=0.891 9577=0.987 9611=
 8. 正式 App 接入时建议删掉 `AndroidManifest.xml` 里的 `Live2DTestActivity`（exported=true 的测试入口）。
 9. **`window.__probe.*` 与 `__probe.app` 是诊断/兜底通道**：A12 的编排层在正式接口缺席时会退回
    `__probe.app.ticker.stop()/start()`，删/改名前先确认没人依赖（2026-12-12 已发生过一次）。
-10. 气泡默认 `58%` 是按 1080x2400 竖屏调的；更矮/更宽的屏幕如果要重调，改
-    `probe.js` 的 `bubblePct` 与 `index.html` 的 `#bubble { top }` 两处（同一个数）。
+10. 气泡默认「下沿 20.5%（贴模型头顶上方）」是按 1080x2400 竖屏调的；换屏幕比例要重调
+    `probe.js` 的 `bubbleBottomPct`（必要时 `bubbleWidthVw`），设置页/`index.html` 的兜底值同步。
+11. 40 汉字级长文本会自动缩字号（最低 0.68 倍）并允许压住帽子顶约 10px（见 §6.11 的取舍说明）。
 
 ---
 

@@ -30,10 +30,13 @@
   #stage { position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: 0; }
   #bubble, #loading { z-index: 2; }
 
-  /* 气泡位置：资产 style.css 的 `.bubble { top: 8% }` 是给桌面/横屏设计的，
-     手机竖屏 full 取景下会贴在屏幕最上面、离角色很远。这里只改 top，
-     `.bubble.hidden` 的 translateY(-6px) 淡出动画保持资产原样。 */
-  #bubble { top: 58%; }
+  /* 气泡位置：用户要求「高于模型头顶」。
+     资产 style.css 的 `.bubble { top: 8% }` 贴屏幕最上沿、离角色很远，这里改成
+     气泡下沿停在模型头顶上方（长文本向上长、不压身体）。
+     注意：`#stage` 改成 fixed 后 html/body 盒高为 0，CSS 的 top/bottom 百分比都会解析成 0，
+     实际位置由 probe.js 用 `innerHeight - 气泡高度` 换算成 px 写 style.top；这里是 no-JS 兜底。
+     宽度收到 64vw（左右各 18% 安全边），避开右上角「对话 / 设置」按钮。 */
+  #bubble { top: 6.5%; bottom: auto; max-width: 64vw; }
 </style>
 <script src="../web/lib/live2dcubismcore.min.js"></script>
 <script src="../web/lib/pixi.min.js"></script>
