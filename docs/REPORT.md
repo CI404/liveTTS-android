@@ -27,11 +27,31 @@
 | Live2D 加载 | — | 277 ~ 571 ms | — |
 | Live2D 内存 | — | +223 MB PSS / +292 MB RSS | — |
 
-### 1.1 一个必须说明的代价
+### 1.1 冷启动首轮：34 s → 1.7 s（已解决）
 
-首次安装/首次启动要 **33.9 秒**建 warm 快照（system prompt 从 139 token 扩到 283 token 换来的格式稳定性）。
-**这不是缺陷，是权衡**：283 token 的 system（3 组 fewshot + 硬规则）是格式 6/6 稳定换来的。
-A9 正在做**快照磁盘持久化**，做完之后只有第一次付这个代价。
+建 warm 快照要 prefill 283 token 的 system（首次 33.9 s）。现在加了**磁盘持久化**：
+
+```
+首次安装（无缓存）   33.9 s   ← 一次性
+之后每次冷启动       1.7 s    ← 从磁盘恢复
+```
+
+缓存文件 `<模型路径>.warm.bin`（2B 20.9 MB / 4B ≈184 MB），后台线程原子写入，首轮生成不等磁盘。
+
+**指纹校验**（任一不符只重建、绝不硬用）：模型大小+mtime、n_ctx、KV 档位、llama.cpp 版本 hash、system prompt 双 64 位 hash、边界标志、payload 校验和。
+
+**踩到的一个坑**：只做"恢复后 memcmp"不够 —— 往 payload 里写 4 KB 零之后 `equal=1` 仍然成立（恢复忠实复现了坏数据，比的是"文件 vs 恢复结果"）。**必须额外加 payload 校验和**。
+
+| 场景 | 行为 |
+|---|---|
+| 冷启动有缓存 | `warm: loaded in 37ms` + `restored in 4ms` + `verify(disk) equal=1` → prefill **1134 ms** |
+| 文件截断 | `is truncated in its state payload, ignoring` → 静默重建 |
+| 载荷位翻转 | `checksum mismatch ..., deleted it` → 静默重建 |
+| 换模型 / 改 mtime | `rejected (size=1 mtime=0 ...)` → 重建 |
+| system prompt 变 | `rejected (... system=0 ...)` → 重建 |
+| 孤儿缓存 | `removed orphan cache ... (model is gone)` |
+
+> **真机待确认**：模型在外部私有目录（FUSE），若 ROM 拒绝写会打 `warm: cannot write ... snapshot stays memory-only` —— 功能不受影响，只是每次冷启动仍 34 s。首次真机跑需确认 `<模型>.warm.bin` 已生成。
 
 ---
 
@@ -240,13 +260,14 @@ adb shell am start ... --es livetts.debug.nopause true               # A/B 用
 
 | 优先级 | 项 | 说明 |
 |---|---|---|
-| 高 | **warm 快照磁盘持久化** | 治理冷启动 33.9 s（A9 进行中）|
 | 高 | **角色卡系统** | 导入/切换 `.lcard`，鸿蒙有 ~5000 行，是最缺的一块 |
-| 中 | 键盘让位精细版（`imePadding`）| 目前系统默认行为已能让输入框可见，但不精确 |
-| 中 | 模型选择器 | 设置页（A12 进行中）|
-| 低 | 语音输入、引导页、人格编辑、天气 | 鸿蒙有前三项；天气两边都没有 |
+| 中 | 语音输入（`SpeechRecognizer`）| 鸿蒙有 `SpeechInput.ets`（176 行）|
+| 中 | 首次引导 Onboarding | 现在首启直接进角色页，模型要手动 push |
+| 中 | 人格编辑 PersonaEdit | 不能在线改人格文本 |
+| 低 | `BATTERY` / `OPEN_APP` 两条意图的执行侧 | 现在只有占位台词，日志明确打 `skill not implemented yet`（**不假装执行**）|
 | 低 | `Live2DTestActivity` 挪进 debug source set | 现在 `exported=true`，不该进发布版 |
-| 低 | `MAX_TOKENS=30` 截断导致长回答中文丢失 | 已有首句截断缓解 |
+| 低 | 天气 | 联网允许后能做，鸿蒙也没有 |
+| 待验 | 真机首次运行确认 `.warm.bin` 生成 | FUSE 若拒绝写，冷启动仍 34 s |
 
 ---
 
