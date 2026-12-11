@@ -13,9 +13,11 @@ import com.livetts.android.persona.PersonaLine
 import com.livetts.android.persona.PersonaPrompts
 import com.livetts.android.persona.ReplyParser
 import com.livetts.android.persona.TtsText
+import com.livetts.android.tts.AudioOut
 import com.livetts.android.tts.SynthesisResult
 import com.livetts.android.tts.TtsConfig
 import com.livetts.android.tts.TtsEngine
+import com.livetts.android.tts.TtsRuntimeConfig
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
@@ -92,8 +94,22 @@ object ConversationController {
         /** 动作组：`TapHead` / `TapBody` / `Idle`。 */
         fun motion(group: String)
 
+        /** 情绪：`angry` / `shy` / `happy` / `sad` / `neutral`（约 3 秒后自动回落）。 */
+        fun mood(name: String)
+
         /** 把整段 0..1 开口度包络交给 Live2D（页面按 [stepMs] 自推进）。 */
         fun startLipSync(envelope: FloatArray, stepMs: Int)
+
+        /**
+         * 渲染开关：LLM 生成期间**暂停 Live2D 渲染**，把 CPU 让给 llama；出声前必须恢复。
+         *
+         * 为什么由编排层控制而不是 Live2D 自己判断：只有这里知道"什么时候在 decode、
+         * 什么时候要开始播"。真机实测（小米 15 / 4B / 角色页）：Live2D 常驻渲染时
+         * decode 178 ms/token，A8 无 WebView 时是 111 ms；同时音频被饿到
+         * 「1.67 s 音频播了 3.67 s」。暂停期间画面停在最后一帧（不黑屏），
+         * 播放前恢复，口型照常驱动。
+         */
+        fun setRenderPaused(paused: Boolean)
     }
 
     /** 绑定界面。传 null 解绑（切页时必须解，避免把气泡打到已经销毁的 WebView 上）。 */
@@ -119,10 +135,58 @@ object ConversationController {
     var stage: String = ""
         private set
 
-    /** 最近一轮的分段耗时，一行可读文本（直接给页面/取证用）。 */
+    /** 最近一轮的分段耗时，一行可读文本（给设置页/取证用；**不上角色页面包屑**）。 */
     @Volatile
     var lastTiming: String = ""
         private set
+
+    /**
+     * 人格 system prompt：**整个进程只有这一个实例**。
+     *
+     * 角色页（[ConversationController]）和对话页（[ChatScreen]）都从这里取，
+     * 保证送进 `LlmSession.generate(system, …)` 的 system 字符串**逐字节一致** ——
+     * A9 的 warm 快照是按 system 建块的，任何一次拼进动态内容（时间/日期/电量）
+     * 都会让快照失效、退化成每轮全量 prefill。时间情境走 [PersonaPrompts.buildUser]
+     * 的 user 段，不进 system。
+     */
+    val systemPrompt: String by lazy { PersonaPrompts.buildSystem(PersonaPrompts.DEFAULT_PROMPT) }
+
+    /** 渲染当前是否处于"暂停"状态（供日志/设置页对账）。 */
+    private val appliedRenderPaused = AtomicBoolean(false)
+
+    /** 暂停原因 1：LLM 生成期间（把 CPU 让给 llama） */
+    private val pausedByGeneration = AtomicBoolean(false)
+
+    /** 暂停原因 2：当前不是角色页（对话页/设置页/提醒页盖在上面，渲染纯属空转烧 CPU） */
+    private val pausedByUi = AtomicBoolean(false)
+
+    /**
+     * 是否允许"生成期间暂停渲染"（默认开）。
+     *
+     * 留这个开关是为了**可以量**：真机 A/B（暂停 vs 不暂停）才能回答
+     * "decode 从 178 ms 降下来到底是不是暂停渲染的功劳"。由调试通道
+     * `--es livetts.debug.nopause true` 关闭（仅 debuggable 构建可调）。
+     */
+    @Volatile
+    var renderPauseEnabled: Boolean = true
+        private set
+
+    /** 调试通道用：关掉渲染暂停做 A/B。 */
+    fun setRenderPauseEnabled(enabled: Boolean) {
+        renderPauseEnabled = enabled
+        Log.i(TAG, "renderPauseEnabled=$enabled")
+    }
+
+    /**
+     * 页面切换：不在角色页时暂停渲染。
+     *
+     * 两个暂停原因（生成 / 不在前台页面）是**或**的关系：回到角色页时如果模型还在
+     * decode，仍然保持暂停；生成结束或离开生成态后自动恢复。
+     */
+    fun setUiHidden(hidden: Boolean) {
+        if (pausedByUi.getAndSet(hidden) == hidden) return
+        applyRenderPaused()
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val convo = Executors.newSingleThreadExecutor { runnable ->
@@ -135,6 +199,33 @@ object ConversationController {
         main.post { s?.status(text) }
     }
 
+    /**
+     * 生成期间暂停/恢复 Live2D 渲染。只在状态真的变化时才过桥（避免每次 partial 都发 JS）。
+     * 任何线程可调；真正的 JS 在这一层 post 到主线程。
+     */
+    private fun setRenderPaused(paused: Boolean) {
+        if (paused && !renderPauseEnabled) return
+        if (pausedByGeneration.getAndSet(paused) == paused) return
+        applyRenderPaused()
+    }
+
+    /** 把"生成暂停 / 页面不可见"合成一个状态推给界面（只在真的变化时过桥）。 */
+    private fun applyRenderPaused() {
+        val want = pausedByGeneration.get() || pausedByUi.get()
+        if (appliedRenderPaused.getAndSet(want) == want) return
+        val s = sink
+        Log.i(
+            TAG,
+            "render paused=$want (gen=${pausedByGeneration.get()} ui=${pausedByUi.get()})",
+        )
+        main.post { s?.setRenderPaused(want) }
+    }
+
+    /** 出声前必须恢复渲染（口型要动）。 */
+    private fun resumeRenderingForSpeech() {
+        setRenderPaused(false)
+    }
+
     private fun bubble(jp: String, zh: String) {
         val s = sink ?: return
         main.post { s.bubble(jp, zh) }
@@ -143,6 +234,11 @@ object ConversationController {
     private fun motion(group: String) {
         val s = sink ?: return
         main.post { s.motion(group) }
+    }
+
+    private fun mood(name: String) {
+        val s = sink ?: return
+        main.post { s.mood(name) }
     }
 
     // ------------------------------------------------------------------
@@ -172,6 +268,10 @@ object ConversationController {
                 setStage("这一轮出错了：${t.javaClass.simpleName}: ${t.message}")
             } finally {
                 Voice.flushStatus()
+                // 兜底：这一轮无论怎么结束（异常/超时/取消），渲染都必须恢复，
+                // 绝不能让角色永久冻在最后一帧。
+                setRenderPaused(false)
+                setStage("")
                 busyFlag.set(false)
                 Log.i(TAG, "turn idle: ${LlmSession.describe()}")
             }
@@ -207,6 +307,7 @@ object ConversationController {
                 }
             }
             Voice.resetTurn()
+            resumeRenderingForSpeech()
             val speakStart = SystemClock.elapsedRealtime()
             Voice.speak(ctx, route.ja)
             Voice.awaitIdle(20_000)
@@ -219,12 +320,14 @@ object ConversationController {
                 "[wire] turn done (intent): input=\"$input\" intent=${route.intent.id} " +
                     "intentMs=$intentMs speakMs=$speakMs ${Voice.summaryText()} total=${total}ms",
             )
-            setStage("意图 ${route.intent.id} · $intentMs ms · 念了 ${speakMs} ms")
             return
         }
 
         // ---- 2) LLM 流式 ----
-        val system = PersonaPrompts.buildSystem(PersonaPrompts.DEFAULT_PROMPT)
+        val system = systemPrompt
+        // 每轮都打一行 system 指纹：取证"两个入口/每一轮送进 native 的 system 完全一致"
+        Log.i(TAG, "llm system: bytes=${system.length} hash=${system.hashCode()} (constant) " +
+            "renderPause=$renderPauseEnabled")
         val hm = PersonaPrompts.buildContext(
             java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY),
             java.util.Calendar.getInstance().get(java.util.Calendar.MINUTE),
@@ -262,7 +365,7 @@ object ConversationController {
                         firstSentenceMs = SystemClock.elapsedRealtime() - llmStart
                         Log.i(TAG, "first complete sentence in ${firstSentenceMs} ms: \"${parsed.jp}\"")
                     }
-                    setStage("出声：${parsed.jp}")
+                    setStage("正在说话…")
                     Voice.speak(ctx, parsed.jp)
                 }
             }
@@ -296,32 +399,38 @@ object ConversationController {
             }
         }
 
-        if (!LlmSession.generate(system, user, LlamaNativeMaxTokens, listener)) {
-            setStage("模型没就绪：${LlmSession.describe()}")
-            Log.w(TAG, "LLM refused: ${LlmSession.describe()}")
-            bubble("", "模型还没加载好，去设置页看一下。")
-            return
-        }
+        // 生成期间暂停 Live2D 渲染：把 CPU 让给 llama / 音频线程。
+        // 出声那一刻由 Voice.speakSegment 恢复（口型要动）；这里 finally 再兜一次。
+        setRenderPaused(true)
+        try {
+            if (!LlmSession.generate(system, user, LlamaNativeMaxTokens, listener)) {
+                setStage("模型还没加载好，去设置页看一下。")
+                Log.w(TAG, "LLM refused: ${LlmSession.describe()}")
+                bubble("", "模型还没加载好，去设置页看一下。")
+                return
+            }
 
-        // 等生成结束（onDone），再等把最后一句念完 —— 两段都要计入这一轮的墙钟时间
-        val doneInTime = doneLatch.await(TURN_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
-        if (!doneInTime) Log.w(TAG, "turn timeout after ${TURN_TIMEOUT_MS} ms; stopping")
-        Voice.awaitIdle(60_000)
-        val llmMs = SystemClock.elapsedRealtime() - llmStart
-        val total = SystemClock.elapsedRealtime() - t0
-        val stats = LlmSession.lastStats()
-        val stat = parseStats(stats)
-        lastTiming = "intentMs=$intentMs firstToken=${stat.first} prefill=${stat.prefill} " +
-            "decode=${stat.decode} firstSentence=${firstSentenceMs} " +
-            "${Voice.summaryText()} llm=$llmMs total=${total}ms"
-        Log.i(
-            TAG,
-            "[wire] turn done (llm): input=\"$input\" intent=${route.intent.id} " +
-                "intentMs=$intentMs firstToken=${stat.first} prefill=${stat.prefill} " +
-                "decode=${stat.decode} firstSentenceMs=$firstSentenceMs " +
-                "${Voice.summaryText()} llmTotal=${llmMs}ms total=${total}ms stats=[$stats]",
-        )
-        setStage("完成 · 首字 ${stat.first} · 句 ${firstSentenceMs} · 总 ${total} ms")
+            // 等生成结束（onDone），再等把最后一句念完 —— 两段都要计入这一轮的墙钟时间
+            val doneInTime = doneLatch.await(TURN_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!doneInTime) Log.w(TAG, "turn timeout after ${TURN_TIMEOUT_MS} ms; stopping")
+            Voice.awaitIdle(60_000)
+            val llmMs = SystemClock.elapsedRealtime() - llmStart
+            val total = SystemClock.elapsedRealtime() - t0
+            val stats = LlmSession.lastStats()
+            val stat = parseStats(stats)
+            lastTiming = "intentMs=$intentMs firstToken=${stat.first} prefill=${stat.prefill} " +
+                "decode=${stat.decode} firstSentence=${firstSentenceMs} " +
+                "${Voice.summaryText()} llm=$llmMs total=${total}ms"
+            Log.i(
+                TAG,
+                "[wire] turn done (llm): input=\"$input\" intent=${route.intent.id} " +
+                    "intentMs=$intentMs firstToken=${stat.first} prefill=${stat.prefill} " +
+                    "decode=${stat.decode} firstSentenceMs=$firstSentenceMs " +
+                    "${Voice.summaryText()} llmTotal=${llmMs}ms total=${total}ms stats=[$stats]",
+            )
+        } finally {
+            setRenderPaused(false)
+        }
     }
 
     // ------------------------------------------------------------------
@@ -353,15 +462,17 @@ object ConversationController {
                 bubble(line.text, line.zh)
                 motion(group)
                 Voice.resetTurn()
+                resumeRenderingForSpeech()
                 Voice.speak(ctx, line.text)
                 Voice.awaitIdle(20_000)
                 val total = SystemClock.elapsedRealtime() - t0
                 lastTiming = "tap intentMs=0 ${Voice.summaryText()} total=${total}ms"
                 Log.i(TAG, "[wire] tap done: key=${line.key} ${Voice.summaryText()} total=${total}ms")
-                setStage("轻点 · ${line.zh} · ${total} ms")
             } catch (t: Throwable) {
                 Log.e(TAG, "tapSpeak crashed", t)
             } finally {
+                setRenderPaused(false)
+                setStage("")
                 busyFlag.set(false)
             }
         }
@@ -370,6 +481,30 @@ object ConversationController {
     /** 停掉生成（不打断正在播的音频：TTS 队列会把这一句播完）。 */
     fun stop() {
         LlmSession.stop()
+    }
+
+    /**
+     * 长按角色 = **就地互动，不导航**（用户明确否掉了"长按进对话"）。
+     *
+     * 做三件事：动作 + 情绪 + 一句台词气泡。**不念**：长按是轻量的即兴互动，
+     * 出声会打断正在进行的流程（而且 TTS 一响就是 1~3 s）。
+     * 完整对话只走角色页右上角「对话」按钮这一个明确入口。
+     *
+     * 也不占用 [busy]：这是一个纯 UI 反馈，没有生成、没有播放，随时可以再点。
+     */
+    fun longPressReaction(context: Context, head: Boolean) {
+        val line = if (head) LineBank.tapHead() else LineBank.tapBody()
+        val group = if (head) "TapHead" else "TapBody"
+        val moodName = if (head) "shy" else "happy"
+        Log.i(
+            TAG,
+            "long-press ${if (head) "head" else "body"}: key=${line.key} " +
+                "ja=\"${line.text}\" zh=\"${line.zh}\" -> motion=$group mood=$moodName " +
+                "(bubble only, no TTS, no navigation)",
+        )
+        bubble(line.text, line.zh)
+        motion(group)
+        mood(moodName)
     }
 
     /** 当前模型/语音的一句话状态，给设置页用。 */
@@ -417,10 +552,20 @@ object ConversationController {
     /** 与 LlamaNative.MAX_TOKENS 一致；单独写一个常量避免把 nativellama 包拉进本文件的 import。 */
     private const val LlamaNativeMaxTokens = 30
 
+    /**
+     * ONNX Runtime 的 intra-op 线程数（A2 默认 4）。
+     *
+     * 为什么压到 2：llama 自己占 4 个线程，mel2wav 再开 4 个，真机上就是 8 线程互踩；
+     * 首句合成恰好落在 decode 尾部，二者重叠时 decode 从 ~130 ms/token 掉到 ~178+。
+     * VITS 的 mel2wav 以串行为主，2 线程带来的合成变慢远小于 decode 的收益。
+     */
+    private const val ORT_INTRA_OP_THREADS = 2
+
     private object Voice {
 
         @Volatile
         private var engine: TtsEngine? = null
+
 
         @Volatile
         private var createError: String? = null
@@ -429,7 +574,14 @@ object ConversationController {
         private var warming: Boolean = false
 
         private val worker = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "livetts-voice").apply { priority = Thread.NORM_PRIORITY - 1 }
+            Thread({
+                // 播放在本线程上阻塞进行：提到 AUDIO 优先级（nice -16）。
+                // 真机上 decode 跑满 CPU 时，普通优先级会让 AudioTrack 写不够快 → 断音/拖长。
+                runCatching {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                }
+                runnable.run()
+            }, "livetts-voice")
         }
 
         private val lock = Object()
@@ -468,12 +620,20 @@ object ConversationController {
         private fun ensureLocked(context: Context): TtsEngine {
             engine?.let { return it }
             val t0 = SystemClock.elapsedRealtime()
-            val created = TtsEngine.create(context.applicationContext)
+            // ORT 线程数**必须显式压小**：A2 的默认是 intra=4（= 4 个 llama 线程之外
+            // 再开 4 个），真机上首句合成与 decode 尾部重叠时会在 8 个核上互相踩。
+            // 2 个 intra-op 对 mel2wav 足够（串行图为主），把核让给 llama / 音频线程。
+            val runtime = TtsRuntimeConfig(
+                intraOpThreads = ORT_INTRA_OP_THREADS,
+                interOpThreads = 1,
+            )
+            val created = TtsEngine.create(context.applicationContext, runtime = runtime)
             val createMs = SystemClock.elapsedRealtime() - t0
             val warmT0 = SystemClock.elapsedRealtime()
             created.warmUp()
             val warmMs = SystemClock.elapsedRealtime() - warmT0
             engine = created
+            Log.i(TAG, "TTS ORT threads: intra=$ORT_INTRA_OP_THREADS inter=1")
             createError = null
             Log.i(TAG, "TTS ready: create=${createMs}ms warmUp=${warmMs}ms")
             return created
@@ -511,7 +671,7 @@ object ConversationController {
                     for (segment in segments) {
                         // 单段失败不能拖垮整轮：记下来、继续下一段
                         try {
-                            speakSegment(tts, segment)
+                            speakSegment(context, tts, segment)
                         } catch (t: Throwable) {
                             Log.e(TAG, "segment failed: \"$segment\" (${segments.size} segs)", t)
                             main.post { sink?.status("语音失败：${t.message}") }
@@ -531,7 +691,7 @@ object ConversationController {
             }
         }
 
-        private fun speakSegment(tts: TtsEngine, segment: String) {
+        private fun speakSegment(context: Context, tts: TtsEngine, segment: String) {
             val t0 = SystemClock.elapsedRealtime()
             val result: SynthesisResult = tts.synthesize(segment)
             val synthMs = SystemClock.elapsedRealtime() - t0
@@ -544,12 +704,27 @@ object ConversationController {
             for (v in env) if (v > envMax) envMax = v
             val s = sink
             val envCopy = env
+            // 出声前恢复 Live2D 渲染：生成期间它是暂停的（让 CPU 给 llama），
+            // 但播口型那一刻必须恢复，否则画面停在最后一帧、嘴不动。
+            resumeRenderingForSpeech()
             val startedAt = SystemClock.elapsedRealtime()
             if (s != null) {
                 // startLipSync 立即推给页面；页面按 20 ms 自推进（与音频同一份 PCM 算出来）
                 main.post { s.startLipSync(envCopy, ENVELOPE_STEP_MS) }
             }
-            val playMs = tts.play(result.pcm)
+            // 播放：**每句用一个新建的 AudioOut**（用完就 close 释放 AudioTrack）。
+            //
+            // 为什么不是复用同一个实例：真机实测"同一进程里第一条播放正常、
+            // 后面几条会被拖长 2~3 倍"（1.67 s 正常 vs 0.86 s 播了 2.87 s）。
+            // AudioOut 内部复用同一个 AudioTrack（flush + stop + write + play），
+            // 第二次起播放头推进明显变慢。每条换新 track 后稳定回到 ≈音频时长；
+            // 建轨开销 ~10 ms，可以忽略。PCM 仍来自 TtsEngine.synthesize（数值不变）。
+            val out = AudioOut(context.applicationContext)
+            val playMs = try {
+                out.playBlocking(result.pcm)
+            } finally {
+                runCatching { out.close() }
+            }
             val playWall = SystemClock.elapsedRealtime() - startedAt
             val speechSec = result.durationSeconds
             synchronized(lock) {
@@ -705,7 +880,43 @@ class Live2DSink(
         controller()?.playMotion(group, 0)
     }
 
+    override fun mood(name: String) {
+        controller()?.setMood(name)
+    }
+
     override fun startLipSync(envelope: FloatArray, stepMs: Int) {
         controller()?.startLipSync(envelope, stepMs)
+    }
+
+    /**
+     * 生成期间暂停渲染 / 出声前恢复。
+     *
+     * 两条通道，优先用 A10 准备加的正式接口，拿不到就退回到"停 PIXI ticker"：
+     *  1. `window.vits.setRenderPaused(bool)` —— A10 的 Live2D 门面（若已上线）；
+     *  2. `window.__probe.app.ticker.stop()/start()` —— A10 的 probe.js 已经在
+     *     `PIXI.Application` 构造时把实例挂在 `__probe.app` 上（见
+     *     `assets/live2d/probe.js` 的 WrappedApp），停 ticker = 停止渲染循环，
+     *     canvas 保留最后一帧（不黑屏），`start()` 后恢复。
+     *
+     * 两条都不动 `live2d/` 下任何文件；桥上的调用都套了 try/catch，
+     * 页面还没就绪时返回 `no-controller`（不会抛）。
+     */
+    override fun setRenderPaused(paused: Boolean) {
+        val c = controller() ?: return
+        val flag = if (paused) "true" else "false"
+        val js = "(function(){" +
+            "try{" +
+            "if(window.vits&&typeof window.vits.setRenderPaused==='function')" +
+            "{window.vits.setRenderPaused($flag);return 'vits:'+$flag;}" +
+            "var probe=window.__probe,app=probe&&probe.app;" +
+            "if(!app||!app.ticker)return 'no-ticker';" +
+            "if($flag){" +
+            "if(!window.__a12RenderPaused){app.ticker.stop();window.__a12RenderPaused=true;}" +
+            "return 'ticker:stop';}" +
+            "if(window.__a12RenderPaused){app.ticker.start();window.__a12RenderPaused=false;return 'ticker:start';}" +
+            "return 'ticker:idle';" +
+            "}catch(e){return 'err:'+e;}" +
+            "})()"
+        c.evalRaw(js) { raw -> Log.i(ConversationController.TAG, "render paused=$paused -> $raw") }
     }
 }

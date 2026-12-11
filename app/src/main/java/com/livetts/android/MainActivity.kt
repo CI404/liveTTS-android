@@ -154,34 +154,125 @@ class MainActivity : ComponentActivity() {
         setContent {
             LivettsTheme {
                 val current = screen.value
+                val context = LocalContext.current
+
+                // 二级/三级返回上一级；一级（角色页）不拦截，交给系统（退出 App 语义）。
                 BackHandler(enabled = current != Screen.Character) {
                     val target = if (current == Screen.Reminder) reminderParent else current.parent
                     Log.i(TAG, "back: $current -> ${target ?: "system"}")
                     if (target != null) screen.value = target
                 }
-                when (current) {
-                    Screen.Character -> CharacterScreen(
-                        onOpenChat = { screen.value = Screen.Chat },
-                        onOpenSettings = { screen.value = Screen.Settings },
-                        pendingText = pendingChatText.value,
-                        onPendingTextConsumed = { pendingChatText.value = null },
+
+                // ---- 常驻的 Live2D 层（A12 结构性修复）----
+                // 它**不能**放进 CharacterScreen：页面切换会让 composable 离开组合树，
+                // WebView 被销毁 → 回来重新解析 10 MB model_data.js，用户看到的是
+                // "怎么又要加载模型"。所以这里是整个 Activity 唯一的一份，永久存在；
+                // 各个页面都是盖在它上面的覆盖层。
+                var live2d by remember { mutableStateOf<Live2DController?>(null) }
+                var phase by remember { mutableStateOf(Live2DPhase.INIT) }
+                var phaseText by remember { mutableStateOf("正在准备 WebView…") }
+                var stageText by remember { mutableStateOf("") }
+
+                val sink = remember {
+                    Live2DSink(controller = { live2d }) { text -> stageText = text }
+                }
+
+                DisposableEffect(Unit) {
+                    ConversationController.sink = sink
+                    // 两件重活只在这一层排一次（幂等）：模型与 TTS 都是进程级单例
+                    LlmSession.ensureLoaded(context)
+                    ConversationController.warmVoice(context)
+                    Log.i(
+                        TAG,
+                        "activity content up: ${LlmSession.describe()} / " +
+                            ConversationController.describeVoice(),
                     )
+                    onDispose {
+                        if (ConversationController.sink === sink) {
+                            ConversationController.sink = null
+                        }
+                    }
+                }
 
-                    Screen.Chat -> ChatScreen(onBack = { screen.value = Screen.Character })
+                // 不在角色页时暂停 Live2D 渲染：否则对话页/设置页背后还在空转烧 CPU
+                // （这正是 decode 变慢的元凶之一）。回到角色页恢复；生成中则由
+                // ConversationController 自己的"生成暂停"继续压着。
+                LaunchedEffect(current) {
+                    ConversationController.setUiHidden(current != Screen.Character)
+                }
 
-                    Screen.Reminder -> ReminderScreen(onBack = { screen.value = reminderParent })
+                // 调试（仅 debuggable）：每 2 s 把口型轨迹打一行 logcat（门禁 D/C 取证用）
+                DisposableEffect(Unit) {
+                    val debuggable =
+                        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                    if (!debuggable) return@DisposableEffect onDispose { }
+                    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                    val tick = object : Runnable {
+                        override fun run() {
+                            live2d?.drainLipTrace { json -> Log.i(TAG, "LIPTRACE $json") }
+                            handler.postDelayed(this, 2_000)
+                        }
+                    }
+                    handler.postDelayed(tick, 2_000)
+                    onDispose { handler.removeCallbacks(tick) }
+                }
 
-                    Screen.Settings -> SettingsScreen(
-                        report = report,
-                        onBack = { screen.value = Screen.Character },
-                        onOpenReminder = {
-                            reminderParent = Screen.Settings
-                            screen.value = Screen.Reminder
+                // 调试通道注入的一句话：与手打输入走同一条链路
+                LaunchedEffect(pendingChatText.value) {
+                    val text = pendingChatText.value ?: return@LaunchedEffect
+                    pendingChatText.value = null
+                    Log.i(TAG, "submit from debug channel: $text")
+                    ConversationController.submit(context, text)
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Live2DView(
+                        modifier = Modifier.fillMaxSize(),
+                        hint = "full",
+                        onController = { live2d = it },
+                        onPhase = { p, text ->
+                            phase = p
+                            phaseText = text
                         },
-                        selfTestLines = selfTestLines.value,
-                        selfTestRunning = selfTestRunning.value,
-                        onRunSelfTest = { runTtsSelfTest() },
+                        onTapZone = { zone ->
+                            Log.i(TAG, "tap zone=$zone")
+                            ConversationController.tapSpeak(context, head = zone != "body")
+                        },
+                        onLongPressZone = { zone ->
+                            // 长按 = 和角色互动（不导航！）。
+                            // 用户明确否掉了"长按进对话"：完整对话只走右上角「对话」按钮。
+                            Log.i(TAG, "long-press zone=$zone (interaction, no navigation)")
+                            ConversationController.longPressReaction(context, head = zone != "body")
+                        },
                     )
+
+                    when (current) {
+                        Screen.Character -> CharacterOverlay(
+                            phase = phase,
+                            phaseText = phaseText,
+                            stageText = stageText,
+                            onOpenChat = { screen.value = Screen.Chat },
+                            onOpenSettings = { screen.value = Screen.Settings },
+                            onSubmit = { text -> ConversationController.submit(context, text) },
+                        )
+
+                        // 下面三页都自带不透明 Scaffold 背景，正好盖住 Live2D 层
+                        Screen.Chat -> ChatScreen(onBack = { screen.value = Screen.Character })
+
+                        Screen.Reminder -> ReminderScreen(onBack = { screen.value = reminderParent })
+
+                        Screen.Settings -> SettingsScreen(
+                            report = report,
+                            onBack = { screen.value = Screen.Character },
+                            onOpenReminder = {
+                                reminderParent = Screen.Settings
+                                screen.value = Screen.Reminder
+                            },
+                            selfTestLines = selfTestLines.value,
+                            selfTestRunning = selfTestRunning.value,
+                            onRunSelfTest = { runTtsSelfTest() },
+                        )
+                    }
                 }
             }
         }
@@ -250,6 +341,13 @@ class MainActivity : ComponentActivity() {
         if (!reminderKind.isNullOrBlank()) {
             Log.i(TAG, "debug: reminder line probe kind=$reminderKind")
             probeReminderLine(reminderKind.trim())
+        }
+        // A/B 用：关掉"生成期间暂停渲染"。`--es livetts.debug.nopause true`
+        val noPause = intent?.getStringExtra(EXTRA_DEBUG_NOPAUSE)
+        if (!noPause.isNullOrBlank()) {
+            val enabled = !noPause.trim().equals("true", ignoreCase = true)
+            Log.i(TAG, "debug: renderPauseEnabled=$enabled")
+            ConversationController.setRenderPauseEnabled(enabled)
         }
     }
 
@@ -430,6 +528,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_SCREEN = "livetts.debug.screen"
         const val EXTRA_DEBUG_CHAT = "livetts.debug.chat"
         const val EXTRA_DEBUG_REMINDER_LINE = "livetts.debug.reminderline"
+        const val EXTRA_DEBUG_NOPAUSE = "livetts.debug.nopause"
 
         /**
          * 提醒台词最多等 120 s。
@@ -448,123 +547,41 @@ class MainActivity : ComponentActivity() {
 // =====================================================================
 
 /**
- * 角色页 = 应用首页：**全屏 Live2D + 底部一行矮输入**。
+ * 角色页的**覆盖层**（一级界面）：右上角两个入口 + 底部一行矮输入 + 一行状态小字。
  *
- * 为什么把对话输入放在角色页而不是只跳对话页：用户玩的是"角色伴侣"，
- * 边说边看她动嘴才是主场景；对话页只是"完整记录/复制文本"的辅助视图。
+ * 它自己**不持有 Live2D**：模型那一层在 `MainActivity.setContent` 里常驻，
+ * 这里只画透明的前景控件。所以从对话页/设置页回来时 WebView 不会被重建 ——
+ * 用户不会再看到「正在准备 WebView… / 模型就绪」那一套加载过程。
  *
- * 轻点角色 = 从台词库随机说一句（气泡 + 动作 + TTS + 口型）；
- * 长按角色 = 进完整对话页（长按已在 JS 侧区分了头/身体两个 zone）。
+ * 手势分工（用户反馈后的定稿）：
+ *  - **轻点** = 说一句（LineBank 台词 + TTS + 口型 + 动作）；
+ *  - **长按** = 就地互动（动作 + 情绪 + 气泡，**不导航**）；
+ *  - 完整对话只走右上角「对话」按钮这一条明确入口。
  */
 @Composable
-private fun CharacterScreen(
+private fun CharacterOverlay(
+    phase: Live2DPhase,
+    phaseText: String,
+    stageText: String,
     onOpenChat: () -> Unit,
     onOpenSettings: () -> Unit,
-    pendingText: String?,
-    onPendingTextConsumed: () -> Unit,
+    onSubmit: (String) -> Unit,
 ) {
-    val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
-    val controller = remember { mutableStateOf<Live2DController?>(null) }
-    var phase by remember { mutableStateOf(Live2DPhase.INIT) }
-    var phaseText by remember { mutableStateOf("正在准备 WebView…") }
-    var stageText by remember { mutableStateOf("") }
-    var modelText by remember { mutableStateOf(modelLine(LlmSession.status)) }
     var draft by remember { mutableStateOf("") }
 
-    // 界面回调的唯一入口：气泡/状态/动作/口型都从这里落到 Live2D
-    val sink = remember {
-        Live2DSink(controller = { controller.value }) { text -> stageText = text }
-    }
-
-    DisposableEffect(Unit) {
-        ConversationController.sink = sink
-        // 进页面就把两件重活排到后台（幂等）：
-        //  - 模型：用户随时可能打字，越早加载越好（切页不会重载，见 LlmSession）
-        //  - TTS ：115 MB ORT 会话，第一次说话前打开好，避免首句等 2 s
-        LlmSession.ensureLoaded(context)
-        ConversationController.warmVoice(context)
-        Log.i(TAG, "character page opened: ${LlmSession.describe()} / ${ConversationController.describeVoice()}")
-        onDispose {
-            if (ConversationController.sink === sink) {
-                ConversationController.sink = null
-            }
-        }
-    }
-
-    // 模型状态（跨页共享的进程级状态）
-    DisposableEffect(Unit) {
-        val off = LlmSession.addObserver { modelText = modelLine(it) }
-        onDispose { off() }
-    }
-
-    // 调试（仅 debuggable）：每 2 s 把口型轨迹打一行 logcat。
-    // 门禁 C/D 要证明「startLipSync 之后 ParamMouthOpenY 真的有变化」，而
-    // `window.vits` 只写不读（见 assets/live2d/probe.js 文件头），唯一通道就是
-    // probe.js 的 drain()：它返回 lip.min/max/samples + calls.startLipSync 计数。
-    DisposableEffect(Unit) {
-        val debuggable =
-            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        if (!debuggable) {
-            return@DisposableEffect onDispose { }
-        }
-        val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        val tick = object : Runnable {
-            override fun run() {
-                controller.value?.drainLipTrace { json -> Log.i(TAG, "LIPTRACE $json") }
-                handler.postDelayed(this, 2_000)
-            }
-        }
-        handler.postDelayed(tick, 2_000)
-        onDispose { handler.removeCallbacks(tick) }
-    }
-
-    // 调试通道注入的一句话：与手打输入走同一条链路
-    LaunchedEffect(pendingText) {
-        val text = pendingText ?: return@LaunchedEffect
-        onPendingTextConsumed()
-        Log.i(TAG, "submit from debug channel: $text")
-        ConversationController.submit(context, text)
-    }
-
-    /**
-     * 发送：清空输入框 → 交给 [ConversationController]。
-     *
-     * 输入框与"她正在说话"解耦：这里不等待、不阻塞。忙的时候 controller 自己会
-     * 说「上一条还没说完」（走到 [Live2DSink.status]），输入框立刻可再次输入。
-     */
+    // 发送：清空输入框 → 交给 ConversationController（不等待、不阻塞）
     fun sendText() {
         val text = draft.trim()
-        if (text.isEmpty()) {
-            stageText = "先打一句…"
-            return
-        }
+        if (text.isEmpty()) return
         draft = ""
         Log.i(TAG, "send: $text")
-        ConversationController.submit(context, text)
+        onSubmit(text)
     }
 
+    // 覆盖层本身**没有背景色**（否则会把下面的 Live2D 挡住）：
+    // 只有按钮/输入框这些子节点参与命中测试，其余区域的点击会落到 WebView 上。
     Box(modifier = Modifier.fillMaxSize()) {
-        Live2DView(
-            modifier = Modifier.fillMaxSize(),
-            hint = "full",
-            onController = { controller.value = it },
-            onPhase = { p, text ->
-                phase = p
-                phaseText = text
-            },
-            onTapZone = { zone ->
-                Log.i(TAG, "tap zone=$zone")
-                // head / body 两个 zone 用不同的台词池与动作组（LineBank 契约）
-                ConversationController.tapSpeak(context, head = zone != "body")
-            },
-            onLongPressZone = { zone ->
-                Log.i(TAG, "long-press zone=$zone -> chat")
-                onOpenChat()
-            },
-        )
-
-        // 右上角入口：对话（二级）+ 设置（二级）。角色页是一级，没有返回键。
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -587,7 +604,7 @@ private fun CharacterScreen(
             )
         }
 
-        // 底部：两行小字（模型 / 这一轮的阶段）+ 一行矮输入
+        // 底部：只有 Live2D 还没就绪时才提示加载；阶段小字只在有话说时出现
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -595,13 +612,6 @@ private fun CharacterScreen(
                 .padding(start = 12.dp, end = 12.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = modelText,
-                fontSize = 11.sp,
-                color = colors.onSurfaceVariantSummary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
             if (phase != Live2DPhase.READY) {
                 Text(
                     text = phaseText,
@@ -771,6 +781,12 @@ private fun SettingsScreen(
                     )
                     Text(
                         text = ConversationController.describeVoice(),
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                    // 上一轮的耗时分解（debug 信息放这里，不放角色首页）
+                    Text(
+                        text = "上一轮：" + ConversationController.lastTiming.ifEmpty { "—" },
                         fontSize = 11.sp,
                         color = colors.onSurfaceVariantSummary,
                     )

@@ -254,3 +254,70 @@ adb -s emulator-5554 logcat -d -v time --pid=$p
 ```
 
 截图/日志都落在 `docs/wire/`；本文件里引用的行号与日志均可对账。
+
+---
+
+## 10. 第二轮（真机反馈后的结构性修复，2026-12-12 01:40~01:44）
+
+证据：`docs/wire/a12-real-evidence.txt`（真机 53abbb42 / 小米 15 / 4B），截图 a12-22 / a12-27 / a12-28。
+
+### 10.1 Live2D 提成常驻层（用户："返回角色页又要重新加载模型"）
+
+根因：`Live2DView` 原本在 `CharacterScreen` 内部，而后者只在 `screen == Character` 时组合 →
+每次切页 WebView 被销毁，回来重新解析 10 MB `model_data.js`，用户看到的就是"又加载了一遍"。
+
+改法（`MainActivity.setContent`）：
+``
+Box {
+    Live2DView(...)              // 整个 Activity 唯一一份，永不随页面销毁
+    when (screen) {
+        Character -> CharacterOverlay(...)   // 透明覆盖层：只有顶部按钮 + 底部输入
+        Chat/Settings/Reminder -> 各自不透明 Scaffold 盖在上面
+    }
+}
+``
+- 非角色页 `ConversationController.setUiHidden(true)` → 渲染暂停（两条暂停原因取"或"：
+  生成中 / 不在角色页），回来恢复；
+- 角色覆盖层**无背景色**，点击穿透到下面的 WebView（轻点/长按照旧）。
+
+验收（pid 25567 全量日志）：**onPageStarted = 1 / phase=LOADING = 1 / READY in = 1**，
+之后 角色→对话→返回→设置→返回 全部没有第二次加载。
+`render paused=true (gen=false ui=true)` / `false` 各出现两次（对话页、设置页）。
+
+### 10.2 长按改成"就地互动"（用户："长按变成全屏对话，不接受"）
+
+`ConversationController.longPressReaction`：气泡（LineBank 一句）+ `playMotion` + `setMood`，
+**不导航、不念**（念会打断当前流程；完整对话只走右上角「对话」按钮）。
+日志：`long-press head: key=tap_head ja="な、なに？" zh="什、什么？" -> motion=TapHead mood=shy
+(bubble only, no TTS, no navigation)`，LIPTRACE `moods:["shy"], playMotion=1, setMood=1, sayBi=1`。
+
+### 10.3 渲染暂停接入 A10 的正式接口
+
+`Live2DSink.setRenderPaused` 优先 `window.vits.setRenderPaused(bool)`，没有就退回
+`__probe.app.ticker.stop()/start()`。两轮实测先走 ticker 兜底（`"ticker:stop"`），
+A10 的接口进资产后自动切成 `"vits:true"` / `"vits:false"`，**不用改我的代码**。
+
+### 10.4 播放不再被拖长（每句一个新 AudioTrack）
+
+真机实测"第一条正常、后面几条被拖长 2~3 倍"（0.86 s 音频播了 2.87 s）。`AudioOut` 复用同一个
+`AudioTrack`（flush+stop+write+play），第二次起播放头推进明显变慢。改成**每句新建一个
+`AudioOut`、播完 close 释放音轨**，并让播放线程跑在 `THREAD_PRIORITY_AUDIO`：
+`0.279 s→237 ms` / `1.591 s→1560 ms`（≈音频时长，连续两轮稳定）。
+
+### 10.5 真机两轮数字（同一进程 pid 709）
+
+| 轮 | 输入 | prefill | decode | warm | TTS 合成 | 播放 | 首字 |
+|---|---|---|---|---|---|---|---|
+| 1 | 你好呀 | **10420 ms** | **120 ms/token**（n=15） | build | 282 ms | 0.279 s→**237 ms** | 10421 ms |
+| 2 | 今天好累 | **4383 ms** | **154 ms/token**（n=18） | **snapshot**（reuse=71） | 1521 ms | 1.591 s→**1560 ms** | 4384 ms |
+
+- 对照上一版同一台真机：`decode 178 ms/tok`、`played 1.672 s→3674 ms`、`warm=build/fallback`。
+- decode 154 ms 那一轮的 TTS 合成（1521 ms）与 decode 尾部完全重叠（RTF 0.96），不重叠时是 118~120 ms。
+- `llm system: bytes=139 hash=242053508 (constant)` 两轮一致 —— 动态时间只进 user 段。
+- ORT 显式压到 `intra=2 / inter=1`（A2 默认 intra=4，与 llama 4 线程在 8 核上互踩）。
+- 口型：`startLipSync=1`、`ParamMouthOpenY` 0→0.971→0，暂停/恢复切换后正常。
+
+### 10.6 首页
+
+模型状态那一行已删（只保留 Live2D 未就绪时的加载提示；模型/耗时/上一轮数字都在设置页）。
+截图 `a12-22-real-home.png`。

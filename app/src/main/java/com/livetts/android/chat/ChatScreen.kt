@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.livetts.android.core.ConversationController
 import com.livetts.android.core.LlmSession
 import com.livetts.android.persona.PersonaPrompts
 import com.livetts.android.persona.ReplyParser
@@ -117,7 +118,8 @@ fun ChatScreen(onBack: () -> Unit) {
         streaming = ""
         running = true
         Log.i(TAG, "send: $text (${LlmSession.describe()})")
-        val system = PersonaPrompts.buildSystem(PersonaPrompts.DEFAULT_PROMPT)
+        // 与角色页共用同一份 system 实例（A9 快照按 system 建块，两个入口必须逐字节一致）
+        val system = ConversationController.systemPrompt
         val calendar = java.util.Calendar.getInstance()
         val user = PersonaPrompts.buildUser(
             text,
