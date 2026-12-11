@@ -197,7 +197,7 @@ system 里有一句 **`右は漢字`**（"右边是汉字"），但**没说左�
 ```
 ggml 线程池忙等自旋，8 个自旋线程在「2 大核 + 6 性能核」上互抢。**鸿蒙版定 4 线程是对的，别再调高。**
 
-### 3.9 TimeParser 四个 bug（补测试时挖出来的）
+### 3.8 TimeParser 四个 bug（补测试时挖出来的）
 
 写 `TimeParser`（276 行，决定"明天八点"落在哪个时刻）的单元测试时，29 条里有 4 条一开始就是红的 —— **都是真实用户会说的句子**：
 
@@ -212,7 +212,7 @@ ggml 线程池忙等自旋，8 个自旋线程在「2 大核 + 6 性能核」上
 
 现在 `app/src/test/.../core/TimeParserTest.kt` 有 29 条用例，覆盖相对/绝对/时段/日期/失败/日语标签全假名/边界。全量 **286 用例 0 失败**。
 
-### 3.10 角色卡两项防注入（Phase 1 就带上了）
+### 3.9 角色卡两项防注入（Phase 1 就带上了）
 
 ```
 import rejected: zip-slip entry '../../evil.txt' (含 .. 路径段)   ← 整卡拒绝，不是跳过该条目
@@ -220,7 +220,7 @@ CARD 404 https://livetts.card/etc/hostname (not found: .../cards/etc/hostname)  
 ```
 前者防"解压时写到目录外"，后者防"切卡后 WebView 请求穿越到别的目录"。两个都做了正向验证。
 
-### 3.11 负结果（保留原 3.8）：Live2D 跑 98 fps 吃掉 106% CPU
+### 3.10 负结果：Live2D 跑 98 fps 吃掉 106% CPU
 
 | 帧率 | 探针实测 | app CPU |
 |---|---|---|
@@ -315,29 +315,26 @@ adb shell am start ... --es livetts.debug.nopause true               # A/B 用
 
 | 优先级 | 项 | 说明 |
 |---|---|---|
-| 高 | **角色卡系统** | 导入/切换 `.lcard`，鸿蒙有 ~5000 行，是最缺的一块 |
-| 中 | 语音输入（`SpeechRecognizer`）| 鸿蒙有 `SpeechInput.ets`（176 行）|
-| 中 | 首次引导 Onboarding | 现在首启直接进角色页，模型要手动 push |
-| 中 | 人格编辑 PersonaEdit | 不能在线改人格文本 |
-| 低 | `BATTERY` / `OPEN_APP` 两条意图的执行侧 | 现在只有占位台词，日志明确打 `skill not implemented yet`（**不假装执行**）|
+| 中 | **语音输入** | 鸿蒙有 `SpeechInput.ets`（176 行）。Android 需 `RECORD_AUDIO` + 识别引擎；本地 ASR（Whisper ONNX）可保持离线，但要多一个模型 |
+| 中 | 首次引导 Onboarding | 现在首启直接进角色页，模型要手动 push、卡要手动导入 |
+| 中 | 人格编辑 PersonaEdit | 不能在线改人格文本（卡内 `persona.txt` 已生效，但没有编辑 UI）|
+| 低 | 卡内 TTS（`.ms` → ONNX 映射）| 按 `LCARD_SPEC` §8 规则做，两张现有卡都靠全局 ONNX 就够用 |
+| 低 | 卡内动作/表情映射 | xya 卡无 `TapHead/TapBody`、两张卡都没 `Expressions` → 按卡能力降级并在设置里显示 |
+| 低 | `probe.js` 的 `attach()` 可重入 | 热换模型后 LIPTRACE 归零（诊断盲区，不影响用户）|
+| 低 | `BATTERY` / `OPEN_APP` 执行侧 | 现在只有占位台词，日志明确打 `skill not implemented yet`（**不假装执行**）|
 | 低 | `Live2DTestActivity` 挪进 debug source set | 现在 `exported=true`，不该进发布版 |
 | 低 | 天气 | 联网允许后能做，鸿蒙也没有 |
-| 待验 | ~~真机首次运行确认 `.warm.bin` 生成~~ | ✅ 已验：54.62 MB 生成成功，冷启动 prefill 2586 ms |
-
----
 
 ## 8. 工程规模
 
 ```
-Kotlin 主代码   34 文件 / 10867 行
-Kotlin 测试      7 文件 /  1620 行（114 用例）
-JNI              1 文件 /  1595 行
-文档            33 文件 / 13119 行
-提交            37 个
-APK            231.59 MB（含 Live2D 16 MB + ONNX 118 MB）
+Kotlin 主代码   36 文件 / 12462 行
+Kotlin 测试      7 文件 / 286 用例（debug+release 双变体，0 失败）
+JNI              1 文件 / 1634 行
+文档            35 文件 / 14000+ 行（含本报告 346 行）
+提交            50 个
+APK            231.6 MB（Live2D 16 MB + ONNX 118 MB + ORT 82 MB）
 ```
-
----
 
 ## 9. 一句话给下一个接手的人
 
