@@ -10,7 +10,7 @@
         app/src/main/jniLibs/arm64-v8a/libllama_jni.so
         app/src/main/jniLibs/x86_64/libllama_jni.so
 
-    E:\liveTTS is only read, never written. Build trees live under
+    The upstream llama.cpp checkout is only read, never modified. Build trees live under
     <repo>\build\native\<abi>.
 
 .EXAMPLE
@@ -24,11 +24,38 @@ param(
     [string]$Abi = 'all',
     [switch]$Clean,
     [int]$Jobs = 0,
-    [string]$LlamaSrc = 'E:\liveTTS\tools\llama.cpp',
-    [string]$SdkRoot = 'C:\Users\CI404\AppData\Local\Android\Sdk'
+    # 默认取仓库/工作区里的 native/llama.cpp；clone 下来没有就用 -LlamaSrc 指定。
+    # 这里刻意不写任何本机绝对路径，方便别人直接跑。
+    [string]$LlamaSrc = '',
+    # 留空则依次尝试 ANDROID_HOME / ANDROID_SDK_ROOT / 常见安装位置
+    [string]$SdkRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+# ---- 路径解析（开源仓库里不能有本机绝对路径）----
+if ([string]::IsNullOrWhiteSpace($LlamaSrc)) {
+    $candidates = @(
+        (Join-Path $PSScriptRoot '..\native\llama.cpp'),
+        (Join-Path $PSScriptRoot '..\..\native\llama.cpp')
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path (Join-Path $c 'CMakeLists.txt')) { $LlamaSrc = (Resolve-Path $c).Path; break }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($LlamaSrc) -or -not (Test-Path (Join-Path $LlamaSrc 'CMakeLists.txt'))) {
+    throw "找不到 llama.cpp 源码。请用 -LlamaSrc <目录> 指定（该目录下应有 CMakeLists.txt）。"
+}
+
+if ([string]::IsNullOrWhiteSpace($SdkRoot)) {
+    foreach ($e in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT)) {
+        if (-not [string]::IsNullOrWhiteSpace($e) -and (Test-Path $e)) { $SdkRoot = $e; break }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($SdkRoot) -or -not (Test-Path $SdkRoot)) {
+    throw "找不到 Android SDK。请设置 ANDROID_HOME 或用 -SdkRoot 指定。"
+}
+
 
 # Pinned by A1; change here and in scripts\NOTES-A1.md together.
 $NdkVersion = '27.0.12077973'

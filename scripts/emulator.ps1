@@ -28,7 +28,7 @@ param(
     [int]$MemoryMb = 3072,
     [switch]$Windowed,
     [int]$BootTimeoutSec = 300,
-    [string]$SdkRoot = 'C:\Users\CI404\AppData\Local\Android\Sdk'
+    [string]$SdkRoot = ''
 )
 
 # Windows PowerShell 5.1 turns any native stderr line into a terminating error

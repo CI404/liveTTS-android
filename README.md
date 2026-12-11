@@ -74,11 +74,18 @@ adb push qwen3.5-2b-q4km.gguf /sdcard/Android/data/com.livetts.android/files/mod
 ## 构建
 
 ```bash
-# 需要 JDK 21（Gradle 8.x 不支持 JDK 25）
+# 1) 告诉 Gradle 你的 SDK 在哪（二选一）
+export ANDROID_HOME=/path/to/Android/Sdk
+# 或者：在仓库根目录建 local.properties（已在 .gitignore 里）写一行
+#   sdk.dir=/path/to/Android/Sdk
+
+# 2) 需要 JDK 21（Gradle 8.x 不支持 JDK 25）
 export JAVA_HOME=/path/to/jdk-21
 
+# 3) 构建
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
+# 没有角色资产时会自动打成「瘦包」（只含代码，体积约 100 MB）
 ```
 
 需要：
