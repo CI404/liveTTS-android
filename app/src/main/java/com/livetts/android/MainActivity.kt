@@ -729,6 +729,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_MOUTH = "livetts.debug.mouth"
         const val EXTRA_DEBUG_NOONDEV = "livetts.debug.noondev"
         const val EXTRA_DEBUG_ASR_LOC = "livetts.debug.asr"
+        const val EXTRA_DEBUG_ASR_LANG = "livetts.debug.asrlang"
 
         /**
          * 提醒台词最多等 120 s。
@@ -834,7 +835,7 @@ private fun CharacterOverlay(
             speechHint = "正在听…（再点麦克风结束）"
             SpeechInput.start(
                 context,
-                SpeechInput.debugLocale ?: speechProbed.firstOrNull() ?: Locale.SIMPLIFIED_CHINESE,
+                SpeechInput.debugLocale ?: SpeechInput.preferredLocale(context),
                 speechCb,
             )
         } else {
@@ -860,7 +861,7 @@ private fun CharacterOverlay(
         speechHint = "正在听…（再点麦克风结束）"
         SpeechInput.start(
             context,
-            SpeechInput.debugLocale ?: speechProbed.firstOrNull() ?: Locale.SIMPLIFIED_CHINESE,
+            SpeechInput.debugLocale ?: SpeechInput.preferredLocale(context),
             speechCb,
         )
     }
@@ -1361,6 +1362,39 @@ private fun SettingsScreen(
             SmallTitle("语音输入")
             Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // 识别语言：中文（默认）/ 日本語 / 自动
+                    var asrLang by remember { mutableStateOf(SpeechInput.languageMode(context)) }
+                    Text(
+                        text = "识别语言：" + when (asrLang) {
+                            "ja" -> "日本語"
+                            "auto" -> "自动（探测到的第一个）"
+                            else -> "中文（简体）"
+                        },
+                        fontSize = 13.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            text = "中文（简体）",
+                            onClick = {
+                                asrLang = "zh"
+                                SpeechInput.setLanguageMode(context, "zh")
+                            },
+                        )
+                        TextButton(
+                            text = "日本語",
+                            onClick = {
+                                asrLang = "ja"
+                                SpeechInput.setLanguageMode(context, "ja")
+                            },
+                        )
+                        TextButton(
+                            text = "自动",
+                            onClick = {
+                                asrLang = "auto"
+                                SpeechInput.setLanguageMode(context, "auto")
+                            },
+                        )
+                    }
                     Text(
                         text = if (offlineOnly) {
                             "识别方式：仅离线（端侧不可用时直接提示，永不联网）"

@@ -103,6 +103,42 @@ object SpeechInput {
     private const val PREFS = "livetts_asr"
     private const val KEY_ALLOW_ONLINE = "asr.allowOnline"
     private const val KEY_OFFLINE_ONLY = "asr.offlineOnly"
+    private const val KEY_LANGUAGE = "asr.language"
+
+    /** 识别语言：`zh`（默认）/ `ja` / `auto`。 */
+    fun languageMode(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_LANGUAGE, "zh") ?: "zh"
+
+    fun setLanguageMode(context: Context, mode: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LANGUAGE, mode).apply()
+        Log.i(TAG, "languageMode -> $mode")
+    }
+
+    /** 当前应使用的 Locale：auto = 探测到的第一个（中文优先），否则按设置。 */
+    fun preferredLocale(context: Context): Locale = when (languageMode(context)) {
+        "ja" -> Locale.JAPANESE
+        "auto" -> probed.firstOrNull() ?: Locale.SIMPLIFIED_CHINESE
+        else -> Locale.SIMPLIFIED_CHINESE
+    }
+
+    /**
+     * 候选 tag（按优先级）：探测到的**原文** → 同语言别名。
+     * 真机实测 `checkRecognitionSupport` 说 supported，`startListening` 仍可能 code=13，
+     * 所以必须逐个 tag 试，全失败再走云端。
+     */
+    fun buildCandidateTags(locale: Locale): List<String> {
+        val out = ArrayList<String>()
+        probedTags[locale.language]?.takeIf { it.isNotEmpty() }?.let { out += it }
+        when (locale.language) {
+            "zh" -> out += listOf("cmn-Hans-CN", "zh-CN", "cmn-Hant-TW")
+            "ja" -> out += listOf("ja-JP", "ja")
+            else -> out += locale.toLanguageTag()
+        }
+        return out.distinct()
+    }
+
 
     /** 调试用：强制走"端侧不可用"分支（验收同意框/仅离线路径）。仅 debuggable 构建可调。 */
     @Volatile
@@ -331,7 +367,12 @@ object SpeechInput {
         callbacks: Callbacks,
         path: String,
         alreadyFellBack: Boolean = false,
+        candidateTags: List<String> = emptyList(),
+        tagIndex: Int = 0,
     ) {
+        // 端侧：候选 tag 逐个试（当前语言的主 tag 失败就换同语言别名）
+        val tags = candidateTags.ifEmpty { buildCandidateTags(locale) }
+        val tag = tags.getOrElse(tagIndex) { tags.last() }
         runCatching { recognizer?.destroy() }
         cb = callbacks
         recognizer = r
@@ -362,6 +403,26 @@ object SpeechInput {
                     SpeechRecognizer.ERROR_SERVER,
                     SpeechRecognizer.ERROR_AUDIO,
                 )
+                // ① 端侧：先逐个换 tag 重试（cmn-Hans-CN → zh-CN → cmn-Hant-TW / ja-JP → ja）
+                if (path == "onDevice" && error in fallbackCodes && tagIndex + 1 < tags.size) {
+                    val next = tags[tagIndex + 1]
+                    Log.i(TAG, "[onDevice] tag=$tag failed code=$error -> try tag=$next")
+                    done()
+                    val r2 = try {
+                        SpeechRecognizer.createOnDeviceSpeechRecognizer(context.applicationContext)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "[onDevice] recreate failed", t)
+                        null
+                    }
+                    if (r2 != null) {
+                        begin(
+                            context, r2, locale, callbacks, path = "onDevice",
+                            candidateTags = tags, tagIndex = tagIndex + 1,
+                        )
+                        return
+                    }
+                }
+                // ② 端侧全试完仍失败 → 已同意在线就回退云端重试一次
                 if (path == "onDevice" && !alreadyFellBack && error in fallbackCodes &&
                     !offlineOnly(context) && allowOnline(context)
                 ) {
@@ -404,7 +465,7 @@ object SpeechInput {
         })
         try {
             // 两套服务认的语言 tag 不同（真机实测）：端侧中文 cmn-Hans-CN，云端中文 zh-CN
-            val langTag = if (path == "onDevice") tagFor(locale) else locale.toLanguageTag()
+            val langTag = if (path == "onDevice") tag else locale.toLanguageTag()
             r.startListening(buildIntent(locale, langTag))
             listening = true
             callbacks.onState(true)
