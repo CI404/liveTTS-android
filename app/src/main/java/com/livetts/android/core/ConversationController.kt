@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.livetts.android.live2d.Live2DController
+import com.livetts.android.live2d.Live2DRenderSettings
 import com.livetts.android.persona.Intent
 import com.livetts.android.persona.IntentRouter
 import com.livetts.android.persona.LineBank
@@ -112,8 +113,10 @@ object ConversationController {
          * 播放前恢复，口型照常驱动。
          */
         fun setRenderPaused(paused: Boolean)
-    }
 
+        /** 设置目标帧率；0 = 跟随设置里的「动画流畅度」。生成期间降帧用。 */
+        fun setTargetFps(fps: Int)
+    }
     /** 绑定界面。传 null 解绑（切页时必须解，避免把气泡打到已经销毁的 WebView 上）。 */
     @Volatile
     var sink: Sink? = null
@@ -368,29 +371,62 @@ object ConversationController {
     }
 
     /** 渲染当前是否处于"暂停"状态（供日志/设置页对账）。 */
-    private val appliedRenderPaused = AtomicBoolean(false)
+    /** 渲染模式（生成期间"降帧"还是"暂停"由这里的单一状态决定）。 */
+    private enum class RenderMode { IDLE, GEN_FPS, PAUSED }
 
-    /** 暂停原因 1：LLM 生成期间（把 CPU 让给 llama） */
-    private val pausedByGeneration = AtomicBoolean(false)
+    /** 已下发给页面的渲染模式（避免重复过桥）。 */
+    private val appliedMode = java.util.concurrent.atomic.AtomicReference(RenderMode.IDLE)
 
-    /** 暂停原因 2：当前不是角色页（对话页/设置页/提醒页盖在上面，渲染纯属空转烧 CPU） */
+    /** 生成中（LLM 正在 decode）。 */
+    private val generating = AtomicBoolean(false)
+
+    /** 暂停原因：当前不是角色页（对话页/设置页/提醒页盖在上面，渲染纯属空转烧 CPU） */
     private val pausedByUi = AtomicBoolean(false)
 
     /**
-     * 是否允许"生成期间暂停渲染"（默认开）。
+     * 生成期间降到的帧率（用户反馈"思考中人物定住" → 从"暂停"改成"降帧"）。
      *
-     * 留这个开关是为了**可以量**：真机 A/B（暂停 vs 不暂停）才能回答
-     * "decode 从 178 ms 降下来到底是不是暂停渲染的功劳"。由调试通道
-     * `--es livetts.debug.nopause true` 关闭（仅 debuggable 构建可调）。
+     * 用户报的问题是：prefill+decode 那 2~7 秒角色完全不动，以为卡死。
+     * 20fps 下人物仍在呼吸/眨眼；A10 实测 30fps=48% CPU、暂停=6%。
      */
+    private val GEN_FPS = 20
+
+    /**
+     * 生成期间保持角色动画（默认 true = 降到 [GEN_FPS]）。
+     *
+     * false = 老行为（暂停渲染，decode 最快）。用户可在设置页切换；
+     * 调试通道 `--es livetts.debug.nopause true` 仍然可以把两者都关掉（A/B 用）。
+     */
+    @Volatile
+    var keepAnimatingDuringGeneration: Boolean = true
+        private set
+
+    fun setKeepAnimatingDuringGeneration(enabled: Boolean) {
+        if (keepAnimatingDuringGeneration == enabled) return
+        keepAnimatingDuringGeneration = enabled
+        Log.i(TAG, "keepAnimatingDuringGeneration=$enabled")
+        applyRenderMode()
+    }
+
+    /** 生成期间是否允许让出渲染（调试 A/B 用）。 */
     @Volatile
     var renderPauseEnabled: Boolean = true
         private set
 
-    /** 调试通道用：关掉渲染暂停做 A/B。 */
     fun setRenderPauseEnabled(enabled: Boolean) {
+        if (renderPauseEnabled == enabled) return
         renderPauseEnabled = enabled
         Log.i(TAG, "renderPauseEnabled=$enabled")
+        applyRenderMode()
+    }
+
+    /** 当前应该下发的渲染模式。 */
+    private fun computeRenderMode(): RenderMode = when {
+        pausedByUi.get() -> RenderMode.PAUSED
+        generating.get() && !renderPauseEnabled -> RenderMode.IDLE
+        generating.get() && keepAnimatingDuringGeneration -> RenderMode.GEN_FPS
+        generating.get() -> RenderMode.PAUSED
+        else -> RenderMode.IDLE
     }
 
     /** 每进程只打一次完整 prompt 字节串（取证用，见 runTurn）。 */
@@ -399,12 +435,12 @@ object ConversationController {
     /**
      * 页面切换：不在角色页时暂停渲染。
      *
-     * 两个暂停原因（生成 / 不在前台页面）是**或**的关系：回到角色页时如果模型还在
-     * decode，仍然保持暂停；生成结束或离开生成态后自动恢复。
+     * 生成态与页面态是两个独立原因：回到角色页时如果还在 decode，
+     * 按当前模式降帧（或暂停）；生成结束后自动回到设置里的帧率。
      */
     fun setUiHidden(hidden: Boolean) {
         if (pausedByUi.getAndSet(hidden) == hidden) return
-        applyRenderPaused()
+        applyRenderMode()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -418,31 +454,41 @@ object ConversationController {
         main.post { s?.status(text) }
     }
 
-    /**
-     * 生成期间暂停/恢复 Live2D 渲染。只在状态真的变化时才过桥（避免每次 partial 都发 JS）。
-     * 任何线程可调；真正的 JS 在这一层 post 到主线程。
-     */
-    private fun setRenderPaused(paused: Boolean) {
-        if (paused && !renderPauseEnabled) return
-        if (pausedByGeneration.getAndSet(paused) == paused) return
-        applyRenderPaused()
+    /** 生成开始/结束：统一走 [applyRenderMode]（暂停模式 / 降帧模式都在这里决定）。 */
+    private fun setGenerating(active: Boolean) {
+        if (generating.getAndSet(active) == active) return
+        applyRenderMode()
     }
 
-    /** 把"生成暂停 / 页面不可见"合成一个状态推给界面（只在真的变化时过桥）。 */
-    private fun applyRenderPaused() {
-        val want = pausedByGeneration.get() || pausedByUi.get()
-        if (appliedRenderPaused.getAndSet(want) == want) return
+    /** 把当前 [RenderMode] 下发给页面（只在模式真的变化时过桥）。 */
+    private fun applyRenderMode() {
+        val mode = computeRenderMode()
+        if (appliedMode.getAndSet(mode) == mode) return
         val s = sink
         Log.i(
             TAG,
-            "render paused=$want (gen=${pausedByGeneration.get()} ui=${pausedByUi.get()})",
+            "render mode=$mode (gen=${generating.get()} ui=${pausedByUi.get()} " +
+                "keepAnim=$keepAnimatingDuringGeneration pauseAllowed=$renderPauseEnabled)",
         )
-        main.post { s?.setRenderPaused(want) }
+        main.post {
+            when (mode) {
+                RenderMode.PAUSED -> s?.setRenderPaused(true)
+                RenderMode.GEN_FPS -> {
+                    // 必须先解除暂停，否则只设帧率不会恢复 ticker
+                    s?.setRenderPaused(false)
+                    s?.setTargetFps(GEN_FPS)
+                }
+                RenderMode.IDLE -> {
+                    s?.setRenderPaused(false)
+                    s?.setTargetFps(0) // 0 = 跟随设置里的「动画流畅度」
+                }
+            }
+        }
     }
 
-    /** 出声前必须恢复渲染（口型要动）。 */
+    /** 出声前必须恢复完整帧率（口型要动）。 */
     private fun resumeRenderingForSpeech() {
-        setRenderPaused(false)
+        setGenerating(false)
     }
 
     private fun bubble(jp: String, zh: String) {
@@ -489,7 +535,7 @@ object ConversationController {
                 Voice.flushStatus()
                 // 兜底：这一轮无论怎么结束（异常/超时/取消），渲染都必须恢复，
                 // 绝不能让角色永久冻在最后一帧。
-                setRenderPaused(false)
+        setGenerating(false)
                 setStage("")
                 busyFlag.set(false)
                 Log.i(TAG, "turn idle: ${LlmSession.describe()}")
@@ -701,7 +747,7 @@ object ConversationController {
 
         // 生成期间暂停 Live2D 渲染：把 CPU 让给 llama / 音频线程。
         // 出声那一刻由 Voice.speakSegment 恢复（口型要动）；这里 finally 再兜一次。
-        setRenderPaused(true)
+        setGenerating(true)
         try {
             var finalRaw = ""
             for (attempt in 1..MAX_LLM_ATTEMPTS) {
@@ -758,7 +804,7 @@ object ConversationController {
                     "${Voice.summaryText()} llmTotal=${llmMs}ms total=${total}ms stats=[$stats]",
             )
         } finally {
-            setRenderPaused(false)
+        setGenerating(false)
         }
     }
 
@@ -800,7 +846,7 @@ object ConversationController {
             } catch (t: Throwable) {
                 Log.e(TAG, "tapSpeak crashed", t)
             } finally {
-                setRenderPaused(false)
+        setGenerating(false)
                 setStage("")
                 busyFlag.set(false)
             }
@@ -876,31 +922,72 @@ object ConversationController {
      *
      * 也不占用 [busy]：这是一个纯 UI 反馈，没有生成、没有播放，随时可以再点。
      */
+    /**
+     * 长按 = 一次 LLM 互动（用户要求"每次反应都不一样"，不能抽台词库）。
+     *
+     * 时序（lead 定的最终设计）：
+     *  1. **立刻**（<100ms）：动作 + 表情 + 气泡「ん？」+ 播**预合成缓存**的语气词 PCM；
+     *  2. 同时后台把动作描述当 user 文本走主链路（LLM → ReplyParser → TTS → 口型）；
+     *  3. LLM 首句到 → 气泡替换成真实回复（sink.say 覆盖），语气词播完才轮到回复（同一 worker 队列，不叠音）；
+     *  4. `NO_MODEL` → 语气词照播，随后由主链路的 NO_MODEL 分支给明确提示（不静默）；
+     *  5. 生成中/1.5s 内同一动作重复长按 → 语气词照播，但**不发 LLM**（去重，避免请求打架）。
+     */
+    /** 长按去重：同一动作在这么短时间内重复长按，只播语气词、不发 LLM。 */
+    private val LONG_PRESS_DEDUP_MS = 1_500L
+
+    @Volatile
+    private var lastLongPressAtMs = 0L
+
+    @Volatile
+    private var lastLongPressHead = false
+
     fun longPressReaction(context: Context, head: Boolean) {
-        val line = if (head) LineBank.tapHead() else LineBank.tapBody()
+        val t0 = SystemClock.elapsedRealtime()
         val group = if (head) "TapHead" else "TapBody"
         val moodName = if (head) "shy" else "happy"
-        Log.i(
-            TAG,
-            "long-press ${if (head) "head" else "body"}: key=${line.key} " +
-                "ja=\"${line.text}\" zh=\"${line.zh}\" -> motion=$group mood=$moodName " +
-                "(bubble + motion + mood + TTS, no navigation)",
-        )
-        bubble(line.text, line.zh)
+        // 1) 立刻反应：动作/表情最先发（页面侧非阻塞），语气词从缓存播
         motion(group)
         mood(moodName)
-        // 用户否掉了"长按不出声"：长按也要念（走与轻点相同的 TTS/口型链路）。
-        // 异步执行不阻塞 UI；连续长按会顶掉上一句还没播的段（见 Voice.speak 的 gen 门闩），
-        // 不会叠音。仍然**不导航**。
-        Voice.resetTurn()
-        Voice.speak(context, line.text)
+        val cachedFiller = Voice.playFiller(context)
+        val filler = cachedFiller ?: "ん？"
+        bubble(filler, if (filler == "ん？") "嗯？" else "嗯")
+        val reactedMs = SystemClock.elapsedRealtime() - t0
+        Log.i(
+            TAG,
+            "long-press ${if (head) "head" else "body"}: filler=\"$filler\" " +
+                "cached=${cachedFiller != null} react=${reactedMs}ms motion=$group mood=$moodName -> LLM turn",
+        )
+        if (cachedFiller == null) {
+            // 缓存没就绪（首进角色页时预合成还没完成）：退回实时合成，慢一点但有声音
+            Voice.speak(context, filler)
+        }
+        // 2) 去重：同一动作 1.5s 内不重复发 LLM（连点长按只播语气词）
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastLongPressAtMs < LONG_PRESS_DEDUP_MS && lastLongPressHead == head) {
+            Log.i(TAG, "long-press dedup: same action within ${LONG_PRESS_DEDUP_MS}ms, LLM skipped")
+            return
+        }
+        lastLongPressAtMs = now
+        lastLongPressHead = head
+        if (busyFlag.get()) {
+            Log.i(TAG, "long-press: turn in progress, LLM skipped (filler only)")
+            return
+        }
+        // 3) 后台走主链路：动作描述作为 user 文本（气泡只显示她的回复）
+        val actionText = if (head) "（指揮官に頭を撫でられた）" else "（肩を叩かれた）"
+        Log.i(TAG, "long-press -> llm action=\"$actionText\"")
+        submit(context, actionText)
     }
 
     /** 当前模型/语音的一句话状态，给设置页用。 */
     fun describeVoice(): String = Voice.describe()
 
     /** 预热 TTS（进角色页时调一次；幂等，失败只是第一次说话慢一点）。 */
-    fun warmVoice(context: Context) = Voice.ensureAsync(context.applicationContext)
+    fun warmVoice(context: Context) {
+        Voice.ensureAsync(context.applicationContext)
+        // 长按"立刻出声"的前提：语气词在进角色页时就合成好并缓存 PCM
+        Voice.prefetchFillers(context.applicationContext)
+    }
 
     // ------------------------------------------------------------------
     // 内部工具
@@ -1038,6 +1125,79 @@ object ConversationController {
         private var turnSpeechSec = 0.0
 
         /** 预热：创建引擎 + 打开 ORT 会话。**幂等**，重复调用只排队一次。 */
+        /** 长按"立刻出声"用的语气词（进角色页时预合成，长按时直接播缓存 PCM）。 */
+        private val FILLERS = listOf("ん？", "ふん？", "なに？", "うん？")
+        private val fillerPcm = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
+
+        @Volatile
+        private var fillerPrefetchStarted = false
+
+        /**
+         * 预合成语气词池（异步、幂等、失败不致命）。
+         *
+         * 为什么必须预合成：长按手感全在"立刻"两个字上。实时合成要 150~400ms
+         * （m2w 占大头），长按后要等半秒才出声就不叫"立刻反应"了。
+         */
+        fun prefetchFillers(context: Context) {
+            if (fillerPrefetchStarted) return
+            fillerPrefetchStarted = true
+            worker.execute {
+                try {
+                    val tts = ensureLocked(context)
+                    for (phrase in FILLERS) {
+                        if (fillerPcm.containsKey(phrase)) continue
+                        val t0 = SystemClock.elapsedRealtime()
+                        val r = tts.synthesize(phrase)
+                        if (r.pcm.isEmpty()) {
+                            Log.w(TAG, "filler synth empty: \"$phrase\" (${r.note})")
+                        } else {
+                            fillerPcm[phrase] = r.pcm
+                            Log.i(
+                                TAG,
+                                "filler cached \"$phrase\" ${r.pcm.size} samples " +
+                                    "in ${SystemClock.elapsedRealtime() - t0}ms",
+                            )
+                        }
+                    }
+                    Log.i(TAG, "fillers ready: ${fillerPcm.keys.joinToString()}")
+                } catch (t: Throwable) {
+                    Log.w(TAG, "filler prefetch failed: ${t.message}")
+                }
+            }
+        }
+
+        /**
+         * 立刻播一个缓存语气词（走同一个 worker 队列 → 与后续回复天然串行，不叠音）。
+         *
+         * @return 选中的词；null = 缓存还没就绪（调用方退回实时合成）
+         */
+        fun playFiller(context: Context): String? {
+            val phrase = fillerPcm.keys.randomOrNull() ?: return null
+            val pcm = fillerPcm[phrase] ?: return null
+            val queuedAt = SystemClock.elapsedRealtime()
+            worker.execute {
+                try {
+                    val startedAt = SystemClock.elapsedRealtime()
+                    val env = envelopeOf(pcm)
+                    main.post { sink?.startLipSync(env, ENVELOPE_STEP_MS) }
+                    val out = AudioOut(context.applicationContext)
+                    val playMs = try {
+                        out.playBlocking(pcm)
+                    } finally {
+                        runCatching { out.close() }
+                    }
+                    Log.i(
+                        TAG,
+                        "filler played \"$phrase\" +${startedAt - queuedAt}ms(queue) " +
+                            "${playMs}ms play ${pcm.size} samples",
+                    )
+                } catch (t: Throwable) {
+                    Log.w(TAG, "filler play failed: ${t.message}")
+                }
+            }
+            return phrase
+        }
+
         fun ensureAsync(context: Context) {
             if (engine != null || warming) return
             synchronized(lock) {
@@ -1358,6 +1518,18 @@ class Live2DSink(
      * 两条都不动 `live2d/` 下任何文件；桥上的调用都套了 try/catch，
      * 页面还没就绪时返回 `no-controller`（不会抛）。
      */
+    /**
+     * 生成期间降到 [fps]；0 = 跟随设置里的「动画流畅度」。
+     *
+     * 用户反馈"思考中人物定住" → 从"暂停"改成"降帧"；A10 的 setTargetFps 是运行时接口，
+     * 不重建 WebView、不动 JS。
+     */
+    override fun setTargetFps(fps: Int) {
+        val c = controller() ?: return
+        val actual = if (fps <= 0) Live2DRenderSettings.fpsState.value else fps.coerceIn(1, 120)
+        c.setTargetFps(actual)
+    }
+
     override fun setRenderPaused(paused: Boolean) {
         val c = controller() ?: return
         val flag = if (paused) "true" else "false"
