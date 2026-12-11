@@ -41,6 +41,9 @@ object TtsConfig {
     const val NOISE_SCALE: Float = 0.667f
 
     /** Seed used by probe\run_tts.py so PC output can be compared with the device. */
+    // TODO(product): decide whether every utterance should use the same seed.
+    // Fixed seed = reproducible output (good for debugging), but identical noise
+    // pattern across sentences. SPEC section 5.3 does not settle this.
     const val GAUSS_SEED: Long = 0x12345678L
 
     /** meta.json add_blank: every phoneme id is surrounded by the blank id 0. */

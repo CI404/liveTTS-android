@@ -19,8 +19,8 @@ import kotlin.math.abs
  *    a wrong tensor layout or a wrong x_lengths.
  *
  *  - [runG2p] needs meta.json + the two dictionary assets. It compares the Kotlin
- *    G2P against the 8 vectors produced by the Python reference port, plus the
- *    full 67-id sequence for the default sentence.
+ *    G2P against 6 curated vectors from the Python reference port, plus the full
+ *    67-id sequence for the default sentence and the "spaces only" guard.
  *
  *  - [runEndToEndNoAudio] additionally exercises the whole TtsEngine path with
  *    noise_scale=0 and checks the deterministic PCM statistics. Still no playback.

@@ -29,6 +29,11 @@ import kotlin.math.round
  *
  * The AudioTrack is created once and reused. Create/stop/release churn is a known
  * problem in the HarmonyOS implementation and buys nothing in MODE_STREAM here.
+ *
+ * TODO(audio): SPEC section 7 leaves two choices unmeasured on Android:
+ *   1) 22050 Hz direct output (this file) vs pre-resampling to the device rate;
+ *   2) ENCODING_PCM_16BIT (task requirement) vs ENCODING_PCM_FLOAT (fewer LSBs).
+ * Both need a real-device listening / latency comparison before changing.
  */
 class AudioOut(
     private val context: Context? = null,
@@ -58,53 +63,49 @@ class AudioOut(
         focusLost = false
         val focusGranted = requestFocus()
         val start = SystemClock.elapsedRealtime()
-
-        // Reset the playback head so the position read below is per-utterance.
-        // The calls are individually guarded: AudioTrack throws IllegalStateException
-        // when a transition is not valid, and a stale head must not abort playback.
-        try {
-            track.flush()
-            track.stop()
-        } catch (e: IllegalStateException) {
-            Log.w(TtsConfig.TAG, "resetting AudioTrack before playback failed: ${e.message}")
-        }
-
-        var written = 0
-        while (written < pcm.size) {
-            val count = track.write(pcm, written, pcm.size - written, AudioTrack.WRITE_BLOCKING)
-            if (count < 0) {
-                abandonFocus(focusGranted)
-                throw TtsSynthesisException(
-                    "AudioTrack.write failed with $count after $written/${pcm.size} samples " +
-                        "(ERROR_DEAD_OBJECT=-6, ERROR_BAD_VALUE=-2, ERROR_INVALID_OPERATION=-3)"
-                )
-            }
-            if (count == 0) {
-                abandonFocus(focusGranted)
-                throw TtsSynthesisException(
-                    "AudioTrack.write returned 0 at $written/${pcm.size} samples"
-                )
-            }
-            written += count
-        }
-
-        try {
-            track.play()
-        } catch (e: IllegalStateException) {
-            abandonFocus(focusGranted)
-            throw TtsSynthesisException("AudioTrack.play() failed: ${e.message}", e)
-        }
-
         val totalFrames = pcm.size
-        val expectedMs = totalFrames * 1000L / sampleRate
-        val deadline = start + expectedMs + PLAYBACK_TIMEOUT_MARGIN_MS
+
         try {
+            // Reset the playback head so the position read below is per-utterance.
+            // The calls are individually guarded: AudioTrack throws IllegalStateException
+            // when a transition is not valid, and a stale head must not abort playback.
+            try {
+                track.flush()
+                track.stop()
+            } catch (e: IllegalStateException) {
+                Log.w(TtsConfig.TAG, "resetting AudioTrack before playback failed: ${e.message}")
+            }
+
+            var written = 0
+            while (written < pcm.size) {
+                val count = track.write(pcm, written, pcm.size - written, AudioTrack.WRITE_BLOCKING)
+                if (count < 0) {
+                    throw TtsSynthesisException(
+                        "AudioTrack.write failed with $count after $written/${pcm.size} samples " +
+                            "(ERROR_DEAD_OBJECT=-6, ERROR_BAD_VALUE=-2, ERROR_INVALID_OPERATION=-3)"
+                    )
+                }
+                if (count == 0) {
+                    throw TtsSynthesisException(
+                        "AudioTrack.write returned 0 at $written/${pcm.size} samples"
+                    )
+                }
+                written += count
+            }
+
+            try {
+                track.play()
+            } catch (e: IllegalStateException) {
+                throw TtsSynthesisException("AudioTrack.play() failed: ${e.message}", e)
+            }
+
+            val expectedMs = totalFrames * 1000L / sampleRate
+            val deadline = start + expectedMs + PLAYBACK_TIMEOUT_MARGIN_MS
             while (true) {
                 val head = track.playbackHeadPosition
                 if (head >= totalFrames) break
                 if (focusLost) {
                     Log.w(TtsConfig.TAG, "audio focus lost, stopping playback at $head/$totalFrames")
-                    track.pause()
                     break
                 }
                 if (SystemClock.elapsedRealtime() > deadline) {
@@ -113,13 +114,16 @@ class AudioOut(
                         "playback watchdog fired at $head/$totalFrames frames " +
                             "($expectedMs ms expected); stopping"
                     )
-                    track.stop()
                     break
                 }
                 Thread.sleep(POLL_INTERVAL_MS)
             }
         } finally {
-            track.stop()
+            try {
+                track.stop()
+            } catch (e: IllegalStateException) {
+                Log.w(TtsConfig.TAG, "stopping AudioTrack failed: ${e.message}")
+            }
             abandonFocus(focusGranted)
         }
         val elapsed = SystemClock.elapsedRealtime() - start
@@ -247,7 +251,7 @@ class AudioOut(
         } catch (ignored: Exception) {
         }
         track = null
-        abandonFocus(focusRequest != null)
+        if (focusRequest != null) abandonFocus(true)
         focusRequest = null
         audioManager = null
         Log.i(TtsConfig.TAG, "AudioOut closed")

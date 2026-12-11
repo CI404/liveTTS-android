@@ -169,6 +169,9 @@ class TtsEngine private constructor(
      * Splits into sentences, synthesises each, inserts GAP_MS of silence and plays
      * the concatenation once. This is what a streaming caller should use; in the
      * lower layers, or use the ids directly.
+     *
+     * TODO(streaming): this is not yet wired to the chat/LLM layer, and it does
+     * not pre-synthesise the next sentence while the current one plays.
      */
     fun saySentences(text: String): FloatArray = runSerially {
         val parts = TtsText.split(text)

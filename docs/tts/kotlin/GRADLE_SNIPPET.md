@@ -233,6 +233,10 @@ val env = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNIN
 env.setTelemetry(false)   // 失败只记 warning，不阻断合成
 ```
 
+**删 Provider 不会破坏 ORT 的加载**：`OrtEnvironment` 的静态初始化里调用
+`OnnxRuntime.init()`，后者自己完成 `System.loadLibrary`（已用 javap 核对 AAR 的
+`classes.jar`），不依赖这个 ContentProvider。Provider 只负责遥测初始化。
+
 为什么两件都做：删 Provider 挡住"启动即初始化"，`setTelemetry(false)` 挡住"真正用 ORT 时"。
 ORT 文档同时说明：API 只能压掉非必要事件，**在调用 API 之前可能已经发出一个最小的初始化事件**。
 所以对"纯离线构建"，最终防线是**没有 INTERNET 权限**（请求直接失败）。
