@@ -3,19 +3,21 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- ==========================================================================
-         TTS · 块 0：剔除 ONNX Runtime AAR 合入的联网能力（离线红线）
-         依据 docs/tts/kotlin/GRADLE_SNIPPET.md §3 与 docs/network/NETWORK_POLICY.md
+         网络权限：**默认可选功能用**（见 docs/network/NETWORK_POLICY.md NET-0x）
 
-         com.microsoft.onnxruntime:onnxruntime-android:1.32.0 的 AAR Manifest 会
-         合入这两条权限，并注册 ai.onnxruntime.TelemetryInitializer（官方构建默认
-         开启 1DS 遥测，.so 里有 mobile.events.data.microsoft.com 端点）。
-         ContentProvider 在 Application.onCreate 之前执行，代码里再关就晚了，
-         所以这里用 tools:node="remove" 在合并阶段直接删掉。
-         验收：aapt dump permissions 输出里不能出现 android.permission.INTERNET。
+         唯一用途是"可选的在线语音识别"（端侧不可用时，经用户**显式同意**才把语音
+         发到 Google 语音服务）。不用语音输入时，应用不发起任何网络请求。
+
+         ONNX Runtime AAR 会合入这两条权限并注册 ai.onnxruntime.TelemetryInitializer
+         （官方构建默认开 1DS 遥测）——权限保留，但**遥测 Provider 仍然在合并阶段删除**，
+         见文件末尾的 <provider tools:node="remove">。
+
+         纯离线构建（-PlivettsNetwork=none，NETWORK_POLICY §4，当前仅提议未实现）应改为
+         tools:node="remove" 的形态，那样语音输入只能走端侧。
          ========================================================================== -->
 
-    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- ==========================================================================
          提醒模块 · 块 A：权限（6 条）
@@ -33,6 +35,8 @@
 
     <!-- 2) 通知（Android 13+ 运行时申请）。没有它 = 闹钟照响但用户什么都看不见 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 语音输入：端侧识别（Android System Intelligence），不联网 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- 3) 开机恢复。没有它，关机一次之后提醒永久消失 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />

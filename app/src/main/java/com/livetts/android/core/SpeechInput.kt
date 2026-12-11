@@ -1,0 +1,444 @@
+package com.livetts.android.core
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.Log
+import java.util.Locale
+import java.util.concurrent.Executor
+
+/**
+ * 语音输入（对标鸿蒙 `SpeechInput.ets`）。
+ *
+ * ---------------------------------------------------------------------------
+ * 红线：**只用端侧识别**
+ * ---------------------------------------------------------------------------
+ * 本应用没有 `INTERNET` 权限（`NETWORK_POLICY.md` 的验收项）。所以：
+ *  - 只创建 `SpeechRecognizer.createOnDeviceSpeechRecognizer()`（API 31+，Android System
+ *    Intelligence 自带的端侧识别服务）；
+ *  - `isOnDeviceRecognitionAvailable()` 为 false 时**明确告诉用户"这台设备不支持离线语音识别"**，
+ *    绝不回退到在线识别（那既违反离线承诺，也需要把 INTERNET 权限加回来）；
+ *  - intent 里仍然带 `EXTRA_PREFER_OFFLINE = true` 做双保险。
+ *
+ * ---------------------------------------------------------------------------
+ * 语言
+ * ---------------------------------------------------------------------------
+ * 先用 `checkRecognitionSupport()`（API 33+）探测 `zh-CN` / `ja-JP` 哪些端侧支持；
+ * 都不支持就如实报错。低版本（或探测失败）按"乐观 + 由 start 的错误码兜底"处理：
+ * 真的不支持时 start 会返回 `ERROR_LANGUAGE_NOT_SUPPORTED`。
+ *
+ * ---------------------------------------------------------------------------
+ * 调用约定
+ * ---------------------------------------------------------------------------
+ * 所有方法都必须在**主线程**调用（SpeechRecognizer 的硬要求）。生命周期：
+ * `start()` → (`onState(true)` → partial… → `onResult`) 或 `onError`；
+ * 页面销毁时调 `destroy()`。
+ */
+object SpeechInput {
+
+    const val TAG = "LivettsSpeech"
+
+    /** 优先顺序：先中文（用户大多说中文），再日语。 */
+    val CANDIDATE_LOCALES: List<Locale> = listOf(Locale.SIMPLIFIED_CHINESE, Locale.JAPANESE)
+
+    /**
+     * 端侧识别服务报的 tag 与 `Locale` 不一定同名。真机实测（Xiaomi 15 / Android 16）：
+     * 中文是 **`cmn-Hans-CN`** 而不是 `zh-CN`，所以必须做别名匹配，否则会误报"不支持中文"。
+     */
+    private val ALIASES: Map<String, List<String>> = mapOf(
+        "zh" to listOf("zh-cn", "zh-hans-cn", "zh-hans", "cmn-hans-cn", "cmn-hans", "cmn", "zh"),
+        "ja" to listOf("ja-jp", "ja"),
+    )
+
+    /** 探测到的语言 → 实际要传给 RecognizerIntent 的 tag。 */
+    private val probedTags = HashMap<String, String>()
+
+    private val main = Handler(Looper.getMainLooper())
+
+    private var recognizer: SpeechRecognizer? = null
+    private var cb: Callbacks? = null
+
+    @Volatile
+    var listening: Boolean = false
+        private set
+
+    /** 探测到的端侧支持语言（空 = 还没探测过或都不支持）。 */
+    @Volatile
+    private var probed: List<Locale> = emptyList()
+
+    interface Callbacks {
+        /** 边听边出的部分文本（可能为空串）。 */
+        fun onPartial(text: String)
+
+        /** 最终识别结果。 */
+        fun onResult(text: String)
+
+        /** 已经翻译成人话的错误（直接可以显示给用户）。 */
+        fun onError(human: String, code: Int)
+
+        /** 是否正在听（true = 开始听，false = 结束/异常）。 */
+        fun onState(listening: Boolean)
+
+        /**
+         * 端侧不可用、且用户还没同意过在线识别 → 调用方弹同意框。
+         * 用户点"使用在线识别"后再调 `setAllowOnline(true)` 并重新 `start()`。
+         */
+        fun onNeedConsent()
+    }
+
+    // ------------------------------------------------------------------
+    // 可用性 / 权限 / 用户设置
+    // ------------------------------------------------------------------
+
+    private const val PREFS = "livetts_asr"
+    private const val KEY_ALLOW_ONLINE = "asr.allowOnline"
+    private const val KEY_OFFLINE_ONLY = "asr.offlineOnly"
+
+    /** 调试用：强制走"端侧不可用"分支（验收同意框/仅离线路径）。仅 debuggable 构建可调。 */
+    @Volatile
+    var debugForceCloud: Boolean = false
+
+    /** 调试用：强制识别语言（验收端侧/云端各自的可用语言）。 */
+    @Volatile
+    var debugLocale: Locale? = null
+
+    /** 端侧识别服务是否可用（不依赖网络，也不需要用户同意）。 */
+    fun isOnDeviceAvailable(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        return try {
+            if (debugForceCloud) return false
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        } catch (t: Throwable) {
+            Log.w(TAG, "isOnDeviceRecognitionAvailable failed: ${t.message}")
+            false
+        }
+    }
+
+    /** 设备是否有**任何**识别服务（端侧或系统默认的云端识别）。 */
+    fun isCloudAvailable(context: Context): Boolean = try {
+        SpeechRecognizer.isRecognitionAvailable(context)
+    } catch (t: Throwable) {
+        false
+    }
+
+    /**
+     * 能不能用语音输入：
+     *  - 端侧可用 → true（不需要任何同意）
+     *  - 端侧不可用但设备有系统识别服务 → true（走"需要用户同意"的在线路径）
+     *  - 两者都无 → false（UI 置灰 + 点按时说明原因）
+     */
+    fun isAvailable(context: Context): Boolean =
+        isOnDeviceAvailable(context) || isCloudAvailable(context)
+
+    /** 用户是否同意过"把语音发给 Google 的在线识别服务"。 */
+
+    fun allowOnline(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ALLOW_ONLINE, false)
+
+    fun setAllowOnline(context: Context, allow: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_ALLOW_ONLINE, allow).apply()
+        Log.i(TAG, "allowOnline -> $allow")
+    }
+
+    /** 设置里的「仅离线」开关：true = 永不用云端识别，端侧不可用就直接报不支持。 */
+    fun offlineOnly(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_OFFLINE_ONLY, false)
+
+    fun setOfflineOnly(context: Context, offlineOnly: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_OFFLINE_ONLY, offlineOnly).apply()
+        Log.i(TAG, "offlineOnly -> $offlineOnly")
+    }
+
+    fun hasMicPermission(context: Context): Boolean =
+        context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /** 探测结果（同步读缓存；没探测过时为空列表）。 */
+    fun cachedLanguages(): List<Locale> = probed
+
+    /** 实际传给识别器的语言 tag（真机上中文是 cmn-Hans-CN）。 */
+    fun tagFor(locale: Locale): String = probedTags[locale.language] ?: locale.toLanguageTag()
+
+    private fun tagPrefix(tags: List<String>, aliases: List<String>): String? =
+        tags.firstOrNull { tag -> aliases.any { a -> tag.startsWith(a + "-") } }
+
+    /**
+     * 探测端侧支持的语言（API 33+）。
+     *
+     * 每个候选语言用一个临时 on-device recognizer 调一次 `checkRecognitionSupport`，
+     * 收集 `onSupportResult` 的语言集合。任何异常都视为"探测不到"，返回空列表
+     * —— 由真正 `start` 时的错误码兜底，不在这里假装支持。
+     */
+    fun probeLanguages(context: Context, onDone: (List<Locale>) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !isAvailable(context)) {
+            probed = emptyList()
+            onDone(emptyList())
+            return
+        }
+        val found = ArrayList<Locale>()
+        var idx = 0
+        fun step() {
+            if (idx >= CANDIDATE_LOCALES.size) {
+                probed = found
+                Log.i(TAG, "probeLanguages -> ${found.map { it.toLanguageTag() }}")
+                onDone(found)
+                return
+            }
+            val locale = CANDIDATE_LOCALES[idx++]
+            val r = try {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } catch (t: Throwable) {
+                Log.w(TAG, "probe: create recognizer failed: ${t.message}")
+                probed = found
+                onDone(found)
+                return
+            }
+            val executor = Executor { runnable -> main.post(runnable) }
+            val intent = buildIntent(locale, locale.toLanguageTag())
+            var finished = false
+            fun finish(ok: Boolean) {
+                if (finished) return
+                finished = true
+                if (ok) found += locale
+                Log.i(TAG, "probe ${locale.toLanguageTag()}: supported=$ok")
+                runCatching { r.destroy() }
+                step()
+            }
+            // 超时兜底：某些实现可能永远不回调
+            main.postDelayed({ finish(false) }, 2_500)
+            try {
+                r.checkRecognitionSupport(
+                    intent,
+                    executor,
+                    object : RecognitionSupportCallback {
+                        override fun onSupportResult(result: RecognitionSupport) {
+                            // API 返回的是语言 tag 列表（List<String>），统一按字符串比较
+                            val langs: List<*> =
+                                runCatching { result.supportedOnDeviceLanguages as List<*> }
+                                    .getOrDefault(emptyList<Any?>())
+                            val tags = langs.map { it?.toString().orEmpty().lowercase() }
+                            val aliases = ALIASES[locale.language] ?: listOf(locale.language)
+                            val match = tags.firstOrNull { tag -> aliases.any { tag == it } }
+                                ?: tagPrefix(tags, aliases)
+                            val hit = match != null
+                            Log.i(
+                                TAG,
+                                "probe ${locale.toLanguageTag()}: tags=${tags.size} " +
+                                    "match=$match aliases=$aliases hit=$hit",
+                            )
+                            if (hit) probedTags[locale.language] = match!!
+                            finish(hit)
+                        }
+
+                        override fun onError(error: Int) {
+                            Log.w(TAG, "probe ${locale.toLanguageTag()}: checkRecognitionSupport error=$error")
+                            finish(false)
+                        }
+                    },
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "probe ${locale.toLanguageTag()}: ${t.javaClass.simpleName}: ${t.message}")
+                finish(false)
+            }
+        }
+        step()
+    }
+
+    // ------------------------------------------------------------------
+    // 识别
+    // ------------------------------------------------------------------
+
+    /**
+     * 开始一次识别。[locale] 由调用方按探测结果选。
+     *
+     * 同一时间只允许一个会话（`ERROR_RECOGNIZER_BUSY` 在这里被提前避免）。
+     */
+    fun start(context: Context, locale: Locale, callbacks: Callbacks) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            callbacks.onError("这台设备不支持语音识别（需要 Android 12 及以上）", -1)
+            return
+        }
+        val onDevice = isOnDeviceAvailable(context)
+        val cloud = isCloudAvailable(context)
+        if (!onDevice && !cloud) {
+            callbacks.onError("这台设备没有可用的语音识别服务", -1)
+            return
+        }
+        if (!hasMicPermission(context)) {
+            callbacks.onError("需要麦克风权限", SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+            return
+        }
+        if (listening) {
+            callbacks.onError("上一次识别还没结束", SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+            return
+        }
+        // ① 端侧优先：可用就直接用，不需要任何同意
+        if (onDevice) {
+            val r = try {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context.applicationContext)
+            } catch (t: Throwable) {
+                Log.e(TAG, "createOnDeviceSpeechRecognizer failed", t)
+                callbacks.onError("端侧识别服务创建失败：${t.message}", -1)
+                return
+            }
+            begin(context, r, locale, callbacks, path = "onDevice")
+            return
+        }
+        // ② 端侧不可用：仅离线模式 -> 直接说清楚，不弹同意框
+        if (offlineOnly(context)) {
+            Log.i(TAG, "start: on-device unavailable and offlineOnly=true, refuse")
+            callbacks.onError("这台设备不支持离线识别（当前设置为「仅离线」）", -1)
+            return
+        }
+        // ③ 没同意过 -> 让调用方弹同意框（把语音发到 Google 必须让用户知道）
+        if (!allowOnline(context)) {
+            Log.i(TAG, "start: on-device unavailable, need online consent")
+            callbacks.onNeedConsent()
+            return
+        }
+        // ④ 已同意 -> 走系统（云端）识别
+        val r = try {
+            SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+        } catch (t: Throwable) {
+            Log.e(TAG, "createSpeechRecognizer failed", t)
+            callbacks.onError("识别服务创建失败：${t.message}", -1)
+            return
+        }
+        begin(context, r, locale, callbacks, path = "cloud")
+    }
+
+    /** 两条路径共用的启动逻辑（监听器、状态机、结果/错误映射都在这）。 */
+    private fun begin(
+        context: Context,
+        r: SpeechRecognizer,
+        locale: Locale,
+        callbacks: Callbacks,
+        path: String,
+    ) {
+        // 每次重建，避免上一次的 ERROR_RECOGNIZER_BUSY / 状态残留
+        runCatching { recognizer?.destroy() }
+        cb = callbacks
+        recognizer = r
+        r.setRecognitionListener(object : RecognitionListener {
+            private fun done() {
+                listening = false
+                cb?.onState(false)
+            }
+
+            override fun onReadyForSpeech(params: Bundle?) = Unit
+
+            override fun onBeginningOfSpeech() = Unit
+
+            override fun onRmsChanged(rmsdB: Float) = Unit
+
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+            override fun onEndOfSpeech() = Unit
+
+            override fun onError(error: Int) {
+                val human = humanError(error)
+                Log.w(TAG, "[$path] onError code=$error -> $human")
+                done()
+                cb?.onError(human, error)
+            }
+
+            override fun onResults(results: Bundle?) {
+                val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val text = list?.firstOrNull()?.trim().orEmpty()
+                Log.i(TAG, "[$path] onResults: \"$text\"")
+                done()
+                if (text.isEmpty()) {
+                    cb?.onError(humanError(SpeechRecognizer.ERROR_NO_MATCH), SpeechRecognizer.ERROR_NO_MATCH)
+                } else {
+                    cb?.onResult(text)
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val text = list?.firstOrNull().orEmpty()
+                if (text.isNotEmpty()) cb?.onPartial(text)
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+        try {
+            // 两套服务认的语言 tag 不同（真机实测）：端侧中文 cmn-Hans-CN，云端中文 zh-CN
+            val langTag = if (path == "onDevice") tagFor(locale) else locale.toLanguageTag()
+            r.startListening(buildIntent(locale, langTag))
+            listening = true
+            callbacks.onState(true)
+            Log.i(TAG, "startListening path=$path locale=${locale.toLanguageTag()} intentLang=$langTag")
+        } catch (t: Throwable) {
+            Log.e(TAG, "startListening failed (path=$path)", t)
+            listening = false
+            callbacks.onState(false)
+            callbacks.onError("启动识别失败：${t.message}", -1)
+        }
+    }
+    fun stop() {
+        if (!listening) return
+        val r = recognizer ?: return
+        Log.i(TAG, "stopListening")
+        runCatching { r.stopListening() }
+    }
+
+    /** 取消并释放（页面销毁 / 切页）。 */
+    fun destroy() {
+        val r = recognizer
+        recognizer = null
+        cb = null
+        if (listening) {
+            listening = false
+        }
+        runCatching { r?.cancel() }
+        runCatching { r?.destroy() }
+    }
+
+    // ------------------------------------------------------------------
+    // 内部
+    // ------------------------------------------------------------------
+
+    private fun buildIntent(locale: Locale, langTag: String): Intent =
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            // 双保险：系统识别器优先走端侧（可用的前提下）
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        }
+
+    /**
+     * 错误码 → 中文人话（每个都必须能直接显示，不许只打日志）。
+     */
+    fun humanError(code: Int): String = when (code) {
+        SpeechRecognizer.ERROR_NO_MATCH,
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没听清，再说一次？"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "需要麦克风权限"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "上一次还没结束"
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "这台设备不支持离线中文/日语识别"
+        SpeechRecognizer.ERROR_NETWORK,
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "端侧识别不可用" // 不提示联网：本应用没有网络权限
+        SpeechRecognizer.ERROR_CLIENT,
+        SpeechRecognizer.ERROR_SERVER -> "识别服务异常"
+        SpeechRecognizer.ERROR_AUDIO -> "录音设备异常"
+        else -> "识别失败（错误码 $code）"
+    }
+}

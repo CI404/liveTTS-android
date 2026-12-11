@@ -103,7 +103,7 @@
 |---|---|---|---|
 | **角色卡 `.lcard` 导入/切换** | ✅ **已实现**（Phase 1+2）：导入含 Zip Slip 防护、列表/切换 UI、**卡内 Live2D 模型真的换掉**（xya 卡实测换成另一角色）|
 | 卡内台词库/人格 | ✅ 随卡切换生效（`lines.json` + `persona.txt`）|
-| 语音输入 | ❌ 无（鸿蒙有 `SpeechInput.ets` 176 行）|
+| 语音输入 | ✅ **已实现**：端侧优先（Android System Intelligence），端侧不可用时**经用户显式同意**走系统在线识别；设置里可锁「仅离线」|
 | `Onboarding.ets` | 562 | ❌ 无 | 首次启动没有引导（需手动 push 模型）|
 | `PersonaEdit.ets` | 416 | ❌ 无 | 不能在线改人格文本 |
 | 天气 | — | ❌ 未做（可选，联网允许后能做） | 鸿蒙也没有 |
@@ -116,7 +116,7 @@
 | 列表 / 切换 | 设置页「角色卡」区块：当前卡、人格来源、卡列表、内置回退、SAF 导入、扫描导入 |
 | 台词库 | 切卡后 `LineBank` 换成卡内 `lines.json`（实测「お疲れさま。」→ 卡里的「お疲れ様でした。」）|
 | 人格 | 卡内 `persona.txt` 进 system（实测 95~125 字符），换人格会触发 warm 快照重建 |
-| **Live2D 换模** | `shouldInterceptRequest` 拦虚拟域 `https://livetts.card/<id>/<rel>` 从卡目录读资产（**不需要 INTERNET 权限**），切卡时 `reloadModelFromCard()`；xya 卡实测换成**另一个角色**（紫发偶像 vs 白发 HK416），切回内置正常 |
+| **Live2D 换模** | `shouldInterceptRequest` 拦虚拟域 `https://livetts.card/<id>/<rel>` 从卡目录读资产（WebView 内部拦截，**不产生网络请求**），切卡时 `reloadModelFromCard()`；xya 卡实测换成**另一个角色**（紫发偶像 vs 白发 HK416），切回内置正常 |
 | 持久化 | active card id 落盘，重启后开机自动应用 |
 
 **卡内资产实测差异**（决定实现细节）：
@@ -327,7 +327,7 @@ adb shell am start ... --es livetts.debug.nopause true               # A/B 用
 
 | 优先级 | 项 | 说明 |
 |---|---|---|
-| 中 | **语音输入** | 鸿蒙有 `SpeechInput.ets`（176 行）。Android 需 `RECORD_AUDIO` + 识别引擎；本地 ASR（Whisper ONNX）可保持离线，但要多一个模型 |
+| ~~中~~ ✅ | ~~**语音输入**~~ | **已完成**：`core/SpeechInput.kt` + 角色页麦克风按钮；端侧优先、在线需同意、可锁仅离线（见 `NETWORK_POLICY.md` NET-07）|
 | 中 | 首次引导 Onboarding | 现在首启直接进角色页，模型要手动 push、卡要手动导入 |
 | 中 | 人格编辑 PersonaEdit | 不能在线改人格文本（卡内 `persona.txt` 已生效，但没有编辑 UI）|
 | 低 | 卡内 TTS（`.ms` → ONNX 映射）| 按 `LCARD_SPEC` §8 规则做，两张现有卡都靠全局 ONNX 就够用 |
