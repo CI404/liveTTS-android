@@ -1,0 +1,10 @@
+IntentRouterTest         tests=26  failures=0 skipped=0 time=0.062s
+JaNumeralsTest           tests=10  failures=0 skipped=0 time=0.002s
+LineBankTest             tests=16  failures=0 skipped=0 time=0.03s
+PersonaPromptsTest       tests=16  failures=0 skipped=0 time=0.009s
+ReplyParserTest          tests=34  failures=0 skipped=0 time=0.007s
+TtsTextTest              tests=11  failures=0 skipped=0 time=0.004s
+
+TOTAL tests=113 failures=0 skipped=0
+command: .\gradlew.bat testDebugUnitTest --console=plain  ->  BUILD SUCCESSFUL
+gradle: distributionUrl=https\://services.gradle.org/distributions/gradle-8.11.1-bin.zip validateDistributionUrl=true

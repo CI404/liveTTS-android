@@ -256,4 +256,9 @@ dependencies {
     // 全栈对齐（CMP 1.10.3 -> androidx 1.10.5）。Miuix 自述 experimental，禁止用 + 号版本。
     implementation("top.yukonga.miuix.kmp:miuix:0.8.8")
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // A11 (人格层): the persona package is pure Kotlin on purpose (no android.* imports),
+    // so it is covered by plain JVM unit tests under app/src/test. This is the only
+    // dependency A11 adds and it never reaches the APK (testImplementation).
+    testImplementation("junit:junit:4.13.2")
 }
