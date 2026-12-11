@@ -190,6 +190,14 @@ class MainActivity : ComponentActivity() {
                 var phaseText by remember { mutableStateOf("正在准备 WebView…") }
                 var stageText by remember { mutableStateOf("") }
 
+                // 模型状态（角色页常驻提示条用）：NO_MODEL 时提示"还差一个本地模型"，
+                // 加载成功（READY/LOADING/FAILED 都不是 NO_MODEL）后自动消失。
+                val llmState = remember { mutableStateOf(LlmSession.status.state) }
+                DisposableEffect(Unit) {
+                    val off = LlmSession.addObserver { s -> llmState.value = s.state }
+                    onDispose { off() }
+                }
+
                 val sink = remember {
                     Live2DSink(controller = { live2d }) { text -> stageText = text }
                 }
@@ -282,6 +290,7 @@ class MainActivity : ComponentActivity() {
                             phase = phase,
                             phaseText = phaseText,
                             stageText = stageText,
+                            noModel = llmState.value == LlmSession.State.NO_MODEL,
                             onOpenChat = { screen.value = Screen.Chat },
                             onOpenSettings = { screen.value = Screen.Settings },
                             onSubmit = { text -> ConversationController.submit(context, text) },
@@ -727,6 +736,7 @@ private fun CharacterOverlay(
     phase: Live2DPhase,
     phaseText: String,
     stageText: String,
+    noModel: Boolean = false,
     onOpenChat: () -> Unit,
     onOpenSettings: () -> Unit,
     onSubmit: (String) -> Unit,
@@ -782,6 +792,41 @@ private fun CharacterOverlay(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (noModel) {
+                // 首次体验的硬伤修复（lead）：没有本地模型时**不能静默**。
+                // 一条紧凑的常驻提示：状态 + 可操作路径 + 去设置；模型就绪后随 state 重组消失。
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceVariant, RoundedCornerShape(14.dp))
+                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "本地模型未就绪",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.primary,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            text = "去设置",
+                            onClick = onOpenSettings,
+                            minWidth = 0.dp,
+                            minHeight = 28.dp,
+                            insideMargin = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        )
+                    }
+                    Text(
+                        text = "把 qwen3.5-4b-….gguf 放到 " +
+                            "Android/data/com.livetts.android/files/models/",
+                        fontSize = 10.sp,
+                        color = colors.onSurfaceVariantSummary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             if (phase != Live2DPhase.READY) {
                 Text(
                     text = phaseText,

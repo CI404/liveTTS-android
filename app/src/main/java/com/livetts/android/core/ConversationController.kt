@@ -549,6 +549,21 @@ object ConversationController {
             return
         }
 
+        // ---- 1.5) 没有模型：**绝不静默**（lead 验收项）----
+        //
+        // 全新用户打开 App 是"形象正常 + TTS 就绪 + 没有本地模型"。此时用户打字发送，
+        // 旧行为是 `generate refused` 只写进日志，界面什么都不发生 —— 最糟的失败方式。
+        // 现在：角色口吻说一句 + 状态行给出可操作提示，然后直接返回，不进 LLM 流程。
+        if (LlmSession.status.state == LlmSession.State.NO_MODEL) {
+            Log.w(TAG, "turn refused: NO_MODEL，给用户明确提示（不再静默）")
+            bubble("まだ準備ができてないの。", "人家还没准备好呢。需要先放一个本地模型。")
+            setStage("需要先放一个本地模型：设置 → 本地模型（或把 .gguf 放进 models/）")
+            Voice.resetTurn()
+            Voice.speak(ctx, "まだ準備ができてないの。")
+            Log.i(TAG, "[wire] turn done (no model): input=\"$input\"")
+            return
+        }
+
         // ---- 2) LLM 流式 ----
         val system = systemPrompt
         // 每轮都打一行 system 指纹：取证"两个入口/每一轮送进 native 的 system 完全一致"
@@ -693,9 +708,9 @@ object ConversationController {
                 val attemptUser = if (attempt == 1) user else user + RETRY_HINT
                 val result = attemptLlm(attempt, guard = attempt < MAX_LLM_ATTEMPTS, userText = attemptUser)
                 if (result == null) {
-                    setStage("模型还没加载好，去设置页看一下。")
+                    setStage("本地模型未就绪：设置 → 本地模型")
                     Log.w(TAG, "LLM refused: ${LlmSession.describe()}")
-                    bubble("", "模型还没加载好，去设置页看一下。")
+                    bubble("まだ準備ができてないの。", "人家还没准备好呢。需要先放一个本地模型。")
                     return
                 }
                 finalRaw = result.raw
@@ -1117,6 +1132,8 @@ object ConversationController {
             val synthMs = SystemClock.elapsedRealtime() - t0
             if (result.pcm.isEmpty()) {
                 Log.w(TAG, "synth empty (${result.note}): \"$segment\"")
+                // 静默失败检查（lead）：合成空结果时给用户一行提示，别让人以为"她没说话"
+                main.post { sink?.status("没合成出声音（${result.note}）") }
                 return
             }
             val env = envelopeOf(result.pcm)
