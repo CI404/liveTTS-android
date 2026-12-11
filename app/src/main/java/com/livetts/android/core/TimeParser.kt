@@ -70,8 +70,29 @@ object TimeParser {
 
         // ---- ① 相对时间：X 分钟/小时/秒后 ----
         RELATIVE_RE.find(s)?.let { m ->
-            val amount = parseNumber(m.groupValues[1]) ?: return@let
+            val numText = m.groupValues[1]
             val unit = m.groupValues[2]
+            //
+            // 「半小时后」= 30 分钟，**不是 30 小时**。
+            // parseNumber("半") 返回 30（那是给「八点半」的半小时分钟数用的），
+            // 直接乘单位会把 半小时 算成 30 小时 —— 这个 bug 会让用户设出一个
+            // 第二天才响的闹钟，而且不会有任何报错。所以这里单独处理。
+            //
+            if (numText == "半") {
+                val millis = when {
+                    unit.contains("秒") -> 30_000L
+                    unit.contains("小时") || unit.contains("時間") || unit.contains("钟头") -> 30 * 60_000L
+                    else -> 30_000L
+                }
+                val at = nowMillis + millis
+                val atZ = ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(at), zone)
+                return ParsedTime(
+                    triggerAtMillis = at,
+                    labelZh = "半小时后（${hhmm(atZ)}）",
+                    labelJa = "はんじかんご",
+                )
+            }
+            val amount = parseNumber(numText) ?: return null
             val millis = when {
                 unit.contains("秒") -> amount * 1000L
                 unit.contains("小时") || unit.contains("時間") || unit.contains("钟头") -> amount * 3_600_000L
@@ -99,20 +120,31 @@ object TimeParser {
         }
 
         // ---- ② 绝对时间：小时（+分钟），可选日期/时段 ----
-        val hourMatch = HOUR_RE.find(s) ?: return null
-        var hour = (parseNumber(hourMatch.groupValues[1]) ?: return null).toInt()
-        if (hour !in 0..24) return null
+        // 先看 `8:30` / `8：30` 这种冒号写法 —— HOUR_RE 只认「点/时」，不认冒号，
+        // 而文档里承诺支持 `8:30`，所以这里补一条独立正则。
+        val colon = COLON_RE.find(s)
+        val hourMatch = if (colon == null) HOUR_RE.find(s) else null
+        if (colon == null && hourMatch == null) return null
+        var hour: Int
         var minute = 0
-        val rest = s.substring(hourMatch.range.last + 1)
-        MINUTE_RE.find(rest)?.let { minute = (parseNumber(it.groupValues[1]) ?: 0L).toInt() }
-        if (MINUTE_RE.containsMatchIn(rest).not()) {
-            when {
-                rest.startsWith("半") -> minute = 30
-                rest.startsWith("一刻") -> minute = 15
-                rest.startsWith("三刻") -> minute = 45
+        if (colon != null) {
+            hour = colon.groupValues[1].toInt()
+            minute = colon.groupValues[2].toInt()
+            if (hour !in 0..23 || minute !in 0..59) return null
+        } else {
+            hour = (parseNumber(hourMatch!!.groupValues[1]) ?: return null).toInt()
+            if (hour !in 0..24) return null
+            val rest = s.substring(hourMatch.range.last + 1)
+            MINUTE_RE.find(rest)?.let { minute = (parseNumber(it.groupValues[1]) ?: 0L).toInt() }
+            if (MINUTE_RE.containsMatchIn(rest).not()) {
+                when {
+                    rest.startsWith("半") -> minute = 30
+                    rest.startsWith("一刻") -> minute = 15
+                    rest.startsWith("三刻") -> minute = 45
+                }
             }
+            if (minute !in 0..59) minute = 0
         }
-        if (minute !in 0..59) minute = 0
 
         // 时段词：早上/上午/凌晨 → AM；下午/晚上/今晚/傍晚 → PM
         val amWord = AM_RE.find(s)?.value
@@ -171,7 +203,11 @@ object TimeParser {
 
     /** 阿拉伯数字或中文数字（支持 十/十五/二十/二十三/两/半/一刻 这类）。 */
     internal fun parseNumber(raw: String): Long? {
-        val s = raw.trim().filter { it != ' ' && it != '　' }
+        // 「一个小时」「两个钟头」这类量词要去掉才能解析（否则 "个" 会掉进 else 分支返回 null）
+        val s = raw.trim()
+            .filter { it != ' ' && it != '　' }
+            .removeSuffix("个")
+            .removeSuffix("個")
         if (s.isEmpty()) return null
         s.toLongOrNull()?.let { return it }
         if (s == "半") return 30
@@ -258,19 +294,30 @@ object TimeParser {
     // 正则
     // ------------------------------------------------------------------
 
-    /** X 分钟/小时/秒 后（允许中间有空格）。 */
+    /**
+     * X 分钟/小时/秒 后（允许中间有空格）。
+     *
+     * 数字组里带上「个」是为了让「**一个**小时后」「两个钟头后」能整体匹配上 ——
+     * 否则正则会停在「一」，后面紧跟的「个」不匹配单位，整条相对时间规则失效，
+     * 输入会掉进绝对时间分支甚至返回 null。量词由 [parseNumber] 里的 removeSuffix 去掉。
+     */
     private val RELATIVE_RE = Regex(
-        "([0-9]+|[零〇一二两三四五六七八九十百半]+)[\\s\\u3000]*" +
+        "([0-9]+|[零〇一二两三四五六七八九十百半个]+)[\\s\\u3000]*" +
             "(秒钟|秒鐘|秒|分钟|分鐘|分|小时|小時|時間|钟头|钟)[\\s\\u3000]*" +
-            "(后|以后|之後|之后|后)"
+            "(后|以后|之後|之后)"
     )
 
-    /** 小时：`八点` / `8点` / `二十三点` / `8時`，也接受 `8:30`。 */
+    /** 小时：`八点` / `8点` / `二十三点` / `8時`。冒号写法由 [COLON_RE] 处理。 */
     private val HOUR_RE = Regex("([0-9]+|[零〇一二两三四五六七八九十]+)[\\s\\u3000]*[点时點時]")
+
+    /** 冒号写法：`8:30` / `8：30` / `23:59`。 */
+    private val COLON_RE = Regex("([0-9]{1,2})[:：]([0-9]{2})")
 
     /** 分钟：`三十分` / `30分` / `八点十分` 里的 `十分`。 */
     private val MINUTE_RE = Regex("([0-9]+|[零〇一二两三四五六七八九十]+)[\\s\\u3000]*分")
 
     private val AM_RE = Regex("凌晨|早上|早晨|上午|清晨")
-    private val PM_RE = Regex("下午|午后|傍晚|晚上|今晚|夜里")
+    // 「明晚八点」里只有单个「晚」字，原表只有「晚上」会漏判 → 补 `晚` 与 `明晚`。
+    // 安全性：这里只在已经找到「X点」之后才用，所以「晚安」这类无时刻的句子不受影响。
+    private val PM_RE = Regex("下午|午后|傍晚|晚上|今晚|夜里|明晚|晚间|晚")
 }
