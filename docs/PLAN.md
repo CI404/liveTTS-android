@@ -148,6 +148,27 @@
 | Live2D 在 Android WebView 上性能差 | 卡顿 | 复用现有 pixi 渲染；必要时降分辨率/限帧 |
 | 精确闹钟被国产 ROM 杀 | 提醒不响 | 引导用户加白名单 + `setExactAndAllowWhileIdle` + 前台服务保活 |
 
+## 6.1 并行协作规则（血泪教训，2026-12-11）
+
+**多个子智能体共享同一个文件系统**，所以「分支隔离」在物理上不存在 —— `git switch` 会当场换掉所有人的工作区。
+
+已实际发生过一次事故：
+- A6 在 `E:\liveTTS-Android` 里 `git switch -c feat/miuix-ui`
+- lead 在同一目录执行 `git add -A && git commit` → 提交**落到了 A6 的临时分支上**
+- A6 随后切回 master 并删分支 → 那次提交变成 dangling，A2 的产出差点从 master 上消失
+- 最后靠 `git restore --source=<dangling> --worktree -- docs/tts/kotlin` 才捞回来
+
+**规则（对后续所有 agent 生效）**：
+
+1. **禁止在主工程 `E:\liveTTS-Android` 执行 `git switch` / `git checkout <branch>` / `git reset --hard` / 删除分支**
+2. **需要并行实验时，复制目录**：`robocopy E:\liveTTS-Android E:\liveTTS-Android-<topic> /E /XD .git build .gradle`
+   在副本里 `git init` 自成一体，主线不受影响
+3. **主线提交前先 `git status` 确认只含自己作用域的文件**；发现别人的改动混进来，用 `git add <自己的路径>` 而不是 `git add -A`
+4. **lead 提交时同样遵守第 3 条**（本次事故就是 lead 用 `-A` 造成的）
+5. 副本实验完成后，交付**精确到行的 diff**，由 lead 在主工程手工合并
+
+---
+
 ## 7. 与 HarmonyOS 项目的关系
 
 - **只读引用**：`E:\liveTTS` 作为资产与知识来源，**不修改**
