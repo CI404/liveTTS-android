@@ -1,0 +1,990 @@
+[
+ {
+  "tag": "v2/text2dur",
+  "path": "E:\\liveTTS\\vits\\onnx\\v2\\hk416.text2dur.onnx",
+  "size_bytes": 28245258,
+  "size_mb": 26.94,
+  "opset": {
+   "ai.onnx": 17
+  },
+  "ir_version": 8,
+  "producer": "pytorch 2.15.0",
+  "inputs": [
+   {
+    "name": "x",
+    "shape": [
+     1,
+     "T_text"
+    ],
+    "shape_str": "[1, T_text]",
+    "dtype": "tensor(int64)",
+    "dynamic": true
+   },
+   {
+    "name": "x_lengths",
+    "shape": [
+     1
+    ],
+    "shape_str": "[1]",
+    "dtype": "tensor(int64)",
+    "dynamic": false
+   },
+   {
+    "name": "sid",
+    "shape": [
+     1
+    ],
+    "shape_str": "[1]",
+    "dtype": "tensor(int64)",
+    "dynamic": false
+   }
+  ],
+  "outputs": [
+   {
+    "name": "m_p",
+    "shape": [
+     "Splitm_p_dim_0",
+     192,
+     "T_text"
+    ],
+    "shape_str": "[Splitm_p_dim_0, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "logs_p",
+    "shape": [
+     "Splitm_p_dim_0",
+     192,
+     "T_text"
+    ],
+    "shape_str": "[Splitm_p_dim_0, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "x_mask",
+    "shape": [
+     1,
+     1,
+     "T_text"
+    ],
+    "shape_str": "[1, 1, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "logw",
+    "shape": [
+     "Mullogw_dim_0",
+     1,
+     "T_text"
+    ],
+    "shape_str": "[Mullogw_dim_0, 1, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   }
+  ],
+  "weight_dtype_count": {
+   "float32": 228
+  },
+  "weight_dtype_bytes": {
+   "float32": 27642566
+  },
+  "is_fp16": false,
+  "graph_input_dtype": {
+   "x": "int64",
+   "x_lengths": "int64",
+   "sid": "int64",
+   "m_p": "float32",
+   "logs_p": "float32",
+   "x_mask": "float32",
+   "logw": "float32"
+  },
+  "op_types": {
+   "Constant": 1728,
+   "Unsqueeze": 323,
+   "Concat": 205,
+   "Mul": 200,
+   "Reshape": 168,
+   "Gather": 164,
+   "Transpose": 148,
+   "Shape": 147,
+   "Cast": 137,
+   "Slice": 115,
+   "Add": 103,
+   "Sub": 94,
+   "Conv": 70,
+   "ConstantOfShape": 64,
+   "Pad": 48,
+   "Div": 42,
+   "LayerNormalization": 36,
+   "MatMul": 30,
+   "Erf": 24,
+   "ReduceSum": 24,
+   "Range": 22,
+   "Equal": 22,
+   "Softmax": 12,
+   "Clip": 9,
+   "Where": 6,
+   "Relu": 6,
+   "Trilu": 6,
+   "Neg": 6,
+   "Split": 5,
+   "Softplus": 3,
+   "GreaterOrEqual": 3,
+   "Sqrt": 3,
+   "Less": 1,
+   "Exp": 1
+  },
+  "n_nodes": 3975,
+  "knobs": {
+   "sid": [
+    "sid"
+   ],
+   "length_scale": [],
+   "noise_scale": [],
+   "add_blank": []
+  },
+  "metadata_props": {}
+ },
+ {
+  "tag": "v2/mel2wav",
+  "path": "E:\\liveTTS\\vits\\onnx\\v2\\hk416.mel2wav.onnx",
+  "size_bytes": 92655273,
+  "size_mb": 88.36,
+  "opset": {
+   "ai.onnx": 17
+  },
+  "ir_version": 8,
+  "producer": "pytorch 2.15.0",
+  "inputs": [
+   {
+    "name": "z_p",
+    "shape": [
+     1,
+     192,
+     "T_mel"
+    ],
+    "shape_str": "[1, 192, T_mel]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "y_mask",
+    "shape": [
+     1,
+     1,
+     "T_mel"
+    ],
+    "shape_str": "[1, 1, T_mel]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "sid",
+    "shape": [
+     1
+    ],
+    "shape_str": "[1]",
+    "dtype": "tensor(int64)",
+    "dynamic": false
+   }
+  ],
+  "outputs": [
+   {
+    "name": "audio",
+    "shape": [
+     1,
+     1,
+     "T_audio"
+    ],
+    "shape_str": "[1, 1, T_audio]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   }
+  ],
+  "weight_dtype_count": {
+   "float32": 246
+  },
+  "weight_dtype_bytes": {
+   "float32": 92526595
+  },
+  "is_fp16": false,
+  "graph_input_dtype": {
+   "z_p": "float32",
+   "y_mask": "float32",
+   "sid": "int64",
+   "audio": "float32"
+  },
+  "op_types": {
+   "Constant": 502,
+   "Slice": 124,
+   "Conv": 119,
+   "Add": 89,
+   "LeakyRelu": 69,
+   "Mul": 49,
+   "Tanh": 17,
+   "Sigmoid": 16,
+   "Shape": 8,
+   "ConstantOfShape": 8,
+   "Split": 4,
+   "Sub": 4,
+   "Neg": 4,
+   "Exp": 4,
+   "Concat": 4,
+   "ConvTranspose": 4,
+   "Div": 4,
+   "Gather": 1,
+   "Unsqueeze": 1
+  },
+  "n_nodes": 1031,
+  "knobs": {
+   "sid": [
+    "sid"
+   ],
+   "length_scale": [],
+   "noise_scale": [],
+   "add_blank": []
+  },
+  "metadata_props": {}
+ },
+ {
+  "tag": "hk416/encp",
+  "path": "E:\\liveTTS\\vits\\onnx\\hk416\\hk416.encp.onnx",
+  "size_bytes": 25660656,
+  "size_mb": 24.47,
+  "opset": {
+   "ai.onnx": 17
+  },
+  "ir_version": 8,
+  "producer": "pytorch 2.15.0",
+  "inputs": [
+   {
+    "name": "x",
+    "shape": [
+     1,
+     "T_text"
+    ],
+    "shape_str": "[1, T_text]",
+    "dtype": "tensor(int64)",
+    "dynamic": true
+   },
+   {
+    "name": "x_lengths",
+    "shape": [
+     1
+    ],
+    "shape_str": "[1]",
+    "dtype": "tensor(int64)",
+    "dynamic": false
+   },
+   {
+    "name": "sid",
+    "shape": [
+     1
+    ],
+    "shape_str": "[1]",
+    "dtype": "tensor(int64)",
+    "dynamic": false
+   }
+  ],
+  "outputs": [
+   {
+    "name": "xh",
+    "shape": [
+     "Mulxh_dim_0",
+     192,
+     "T_text"
+    ],
+    "shape_str": "[Mulxh_dim_0, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "m_p",
+    "shape": [
+     "Splitm_p_dim_0",
+     192,
+     "T_text"
+    ],
+    "shape_str": "[Splitm_p_dim_0, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "logs_p",
+    "shape": [
+     "Splitm_p_dim_0",
+     192,
+     "T_text"
+    ],
+    "shape_str": "[Splitm_p_dim_0, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "x_mask",
+    "shape": [
+     1,
+     1,
+     "T_text"
+    ],
+    "shape_str": "[1, 1, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "g",
+    "shape": [
+     1,
+     256,
+     1
+    ],
+    "shape_str": "[1, 256, 1]",
+    "dtype": "tensor(float)",
+    "dynamic": false
+   }
+  ],
+  "weight_dtype_count": {
+   "float32": 112
+  },
+  "weight_dtype_bytes": {
+   "float32": 25219459
+  },
+  "is_fp16": false,
+  "graph_input_dtype": {
+   "x": "int64",
+   "x_lengths": "int64",
+   "sid": "int64",
+   "xh": "float32",
+   "m_p": "float32",
+   "logs_p": "float32",
+   "x_mask": "float32",
+   "g": "float32"
+  },
+  "op_types": {
+   "Constant": 1218,
+   "Unsqueeze": 264,
+   "Concat": 156,
+   "Reshape": 144,
+   "Transpose": 97,
+   "Gather": 93,
+   "Shape": 91,
+   "Cast": 86,
+   "Slice": 78,
+   "Sub": 60,
+   "Mul": 54,
+   "ConstantOfShape": 48,
+   "Pad": 48,
+   "Conv": 37,
+   "Add": 36,
+   "MatMul": 24,
+   "LayerNormalization": 12,
+   "Div": 6,
+   "Where": 6,
+   "Softmax": 6,
+   "Pow": 6,
+   "Relu": 6,
+   "Range": 1,
+   "Less": 1,
+   "Equal": 1,
+   "Split": 1
+  },
+  "n_nodes": 2580,
+  "knobs": {
+   "sid": [
+    "sid"
+   ],
+   "length_scale": [],
+   "noise_scale": [],
+   "add_blank": []
+  },
+  "metadata_props": {}
+ },
+ {
+  "tag": "hk416/dp",
+  "path": "E:\\liveTTS\\vits\\onnx\\hk416\\hk416.dp.onnx",
+  "size_bytes": 2694170,
+  "size_mb": 2.57,
+  "opset": {
+   "ai.onnx": 17
+  },
+  "ir_version": 8,
+  "producer": "pytorch 2.15.0",
+  "inputs": [
+   {
+    "name": "xh",
+    "shape": [
+     1,
+     192,
+     "T_text"
+    ],
+    "shape_str": "[1, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "x_mask",
+    "shape": [
+     1,
+     1,
+     "T_text"
+    ],
+    "shape_str": "[1, 1, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "g",
+    "shape": [
+     1,
+     256,
+     1
+    ],
+    "shape_str": "[1, 256, 1]",
+    "dtype": "tensor(float)",
+    "dynamic": false
+   }
+  ],
+  "outputs": [
+   {
+    "name": "logw",
+    "shape": [
+     "Mullogw_dim_0",
+     1,
+     "T_text"
+    ],
+    "shape_str": "[Mullogw_dim_0, 1, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   }
+  ],
+  "weight_dtype_count": {
+   "float32": 116
+  },
+  "weight_dtype_bytes": {
+   "float32": 2423107
+  },
+  "is_fp16": false,
+  "graph_input_dtype": {
+   "xh": "float32",
+   "x_mask": "float32",
+   "g": "float32",
+   "logw": "float32"
+  },
+  "op_types": {
+   "Constant": 778,
+   "Shape": 215,
+   "Mul": 176,
+   "Add": 103,
+   "Gather": 101,
+   "ConstantOfShape": 91,
+   "Expand": 90,
+   "Reshape": 87,
+   "Unsqueeze": 83,
+   "Transpose": 81,
+   "Slice": 67,
+   "Concat": 64,
+   "Equal": 60,
+   "Where": 60,
+   "Cast": 51,
+   "Div": 36,
+   "Range": 36,
+   "Conv": 33,
+   "Sub": 31,
+   "ScatterND": 30,
+   "LayerNormalization": 24,
+   "Erf": 24,
+   "NonZero": 21,
+   "GatherElements": 21,
+   "GatherND": 15,
+   "Pad": 9,
+   "GreaterOrEqual": 6,
+   "Softmax": 6,
+   "CumSum": 6,
+   "Neg": 6,
+   "Split": 4,
+   "LessOrEqual": 3,
+   "And": 3,
+   "Not": 3,
+   "Softplus": 3,
+   "ReduceSum": 3,
+   "Pow": 3,
+   "Sqrt": 3,
+   "Exp": 1
+  },
+  "n_nodes": 2437,
+  "knobs": {
+   "sid": [],
+   "length_scale": [],
+   "noise_scale": [],
+   "add_blank": []
+  },
+  "metadata_props": {}
+ },
+ {
+  "tag": "hk416/mel2wav",
+  "path": "E:\\liveTTS\\vits\\onnx\\hk416\\hk416.mel2wav.onnx",
+  "size_bytes": 92651844,
+  "size_mb": 88.36,
+  "opset": {
+   "ai.onnx": 17
+  },
+  "ir_version": 8,
+  "producer": "pytorch 2.15.0",
+  "inputs": [
+   {
+    "name": "z_p",
+    "shape": [
+     1,
+     192,
+     "T_mel"
+    ],
+    "shape_str": "[1, 192, T_mel]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "y_mask",
+    "shape": [
+     1,
+     1,
+     "T_mel"
+    ],
+    "shape_str": "[1, 1, T_mel]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "g",
+    "shape": [
+     1,
+     256,
+     1
+    ],
+    "shape_str": "[1, 256, 1]",
+    "dtype": "tensor(float)",
+    "dynamic": false
+   }
+  ],
+  "outputs": [
+   {
+    "name": "audio",
+    "shape": [
+     1,
+     1,
+     "T_audio"
+    ],
+    "shape_str": "[1, 1, T_audio]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   }
+  ],
+  "weight_dtype_count": {
+   "float32": 245
+  },
+  "weight_dtype_bytes": {
+   "float32": 92523495
+  },
+  "is_fp16": false,
+  "graph_input_dtype": {
+   "z_p": "float32",
+   "y_mask": "float32",
+   "g": "float32",
+   "audio": "float32"
+  },
+  "op_types": {
+   "Constant": 501,
+   "Slice": 124,
+   "Conv": 119,
+   "Add": 89,
+   "LeakyRelu": 69,
+   "Mul": 49,
+   "Tanh": 17,
+   "Sigmoid": 16,
+   "Shape": 8,
+   "ConstantOfShape": 8,
+   "Split": 4,
+   "Sub": 4,
+   "Neg": 4,
+   "Exp": 4,
+   "Concat": 4,
+   "ConvTranspose": 4,
+   "Div": 4
+  },
+  "n_nodes": 1028,
+  "knobs": {
+   "sid": [],
+   "length_scale": [],
+   "noise_scale": [],
+   "add_blank": []
+  },
+  "metadata_props": {}
+ },
+ {
+  "tag": "mobile/encp",
+  "path": "E:\\liveTTS\\vits\\onnx\\hk416_mobile\\hk416.encp.onnx",
+  "size_bytes": 25660638,
+  "size_mb": 24.47,
+  "opset": {
+   "ai.onnx": 17
+  },
+  "ir_version": 8,
+  "producer": "pytorch 2.15.0",
+  "inputs": [
+   {
+    "name": "x",
+    "shape": [
+     1,
+     "T_text"
+    ],
+    "shape_str": "[1, T_text]",
+    "dtype": "tensor(int64)",
+    "dynamic": true
+   },
+   {
+    "name": "x_lengths",
+    "shape": [
+     1
+    ],
+    "shape_str": "[1]",
+    "dtype": "tensor(int64)",
+    "dynamic": false
+   },
+   {
+    "name": "sid",
+    "shape": [
+     1
+    ],
+    "shape_str": "[1]",
+    "dtype": "tensor(int64)",
+    "dynamic": false
+   }
+  ],
+  "outputs": [
+   {
+    "name": "xh",
+    "shape": [
+     "Mulxh_dim_0",
+     192,
+     "T_text"
+    ],
+    "shape_str": "[Mulxh_dim_0, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "m_p",
+    "shape": [
+     "Splitm_p_dim_0",
+     192,
+     "T_text"
+    ],
+    "shape_str": "[Splitm_p_dim_0, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "logs_p",
+    "shape": [
+     "Splitm_p_dim_0",
+     192,
+     "T_text"
+    ],
+    "shape_str": "[Splitm_p_dim_0, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "x_mask",
+    "shape": [
+     1,
+     1,
+     "T_text"
+    ],
+    "shape_str": "[1, 1, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "g",
+    "shape": [
+     1,
+     256,
+     1
+    ],
+    "shape_str": "[1, 256, 1]",
+    "dtype": "tensor(float)",
+    "dynamic": false
+   }
+  ],
+  "weight_dtype_count": {
+   "float32": 112
+  },
+  "weight_dtype_bytes": {
+   "float32": 25219459
+  },
+  "is_fp16": false,
+  "graph_input_dtype": {
+   "x": "int64",
+   "x_lengths": "int64",
+   "sid": "int64",
+   "xh": "float32",
+   "m_p": "float32",
+   "logs_p": "float32",
+   "x_mask": "float32",
+   "g": "float32"
+  },
+  "op_types": {
+   "Constant": 1218,
+   "Unsqueeze": 264,
+   "Concat": 156,
+   "Reshape": 144,
+   "Transpose": 97,
+   "Gather": 93,
+   "Shape": 91,
+   "Cast": 86,
+   "Slice": 78,
+   "Mul": 60,
+   "Sub": 60,
+   "ConstantOfShape": 48,
+   "Pad": 48,
+   "Conv": 37,
+   "Add": 36,
+   "MatMul": 24,
+   "LayerNormalization": 12,
+   "Div": 6,
+   "Where": 6,
+   "Softmax": 6,
+   "Relu": 6,
+   "Range": 1,
+   "Less": 1,
+   "Equal": 1,
+   "Split": 1
+  },
+  "n_nodes": 2580,
+  "knobs": {
+   "sid": [
+    "sid"
+   ],
+   "length_scale": [],
+   "noise_scale": [],
+   "add_blank": []
+  },
+  "metadata_props": {}
+ },
+ {
+  "tag": "mobile/dp",
+  "path": "E:\\liveTTS\\vits\\onnx\\hk416_mobile\\hk416.dp.onnx",
+  "size_bytes": 2542475,
+  "size_mb": 2.42,
+  "opset": {
+   "ai.onnx": 17
+  },
+  "ir_version": 8,
+  "producer": "pytorch 2.15.0",
+  "inputs": [
+   {
+    "name": "xh",
+    "shape": [
+     1,
+     192,
+     "T_text"
+    ],
+    "shape_str": "[1, 192, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "x_mask",
+    "shape": [
+     1,
+     1,
+     "T_text"
+    ],
+    "shape_str": "[1, 1, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "g",
+    "shape": [
+     1,
+     256,
+     1
+    ],
+    "shape_str": "[1, 256, 1]",
+    "dtype": "tensor(float)",
+    "dynamic": false
+   }
+  ],
+  "outputs": [
+   {
+    "name": "logw",
+    "shape": [
+     "Mullogw_dim_0",
+     1,
+     "T_text"
+    ],
+    "shape_str": "[Mullogw_dim_0, 1, T_text]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   }
+  ],
+  "weight_dtype_count": {
+   "float32": 116
+  },
+  "weight_dtype_bytes": {
+   "float32": 2423107
+  },
+  "is_fp16": false,
+  "graph_input_dtype": {
+   "xh": "float32",
+   "x_mask": "float32",
+   "g": "float32",
+   "logw": "float32"
+  },
+  "op_types": {
+   "Constant": 357,
+   "Mul": 116,
+   "Add": 67,
+   "Transpose": 51,
+   "Gather": 44,
+   "Slice": 37,
+   "Div": 36,
+   "Sub": 34,
+   "Conv": 33,
+   "Shape": 29,
+   "Unsqueeze": 26,
+   "LayerNormalization": 24,
+   "Erf": 24,
+   "Concat": 22,
+   "GatherElements": 21,
+   "ConstantOfShape": 10,
+   "Clip": 9,
+   "Cast": 9,
+   "GreaterOrEqual": 6,
+   "Softmax": 6,
+   "CumSum": 6,
+   "Neg": 6,
+   "Split": 4,
+   "Reshape": 3,
+   "LessOrEqual": 3,
+   "And": 3,
+   "Softplus": 3,
+   "ReduceSum": 3,
+   "Pow": 3,
+   "Sqrt": 3,
+   "Where": 3,
+   "Exp": 1
+  },
+  "n_nodes": 1002,
+  "knobs": {
+   "sid": [],
+   "length_scale": [],
+   "noise_scale": [],
+   "add_blank": []
+  },
+  "metadata_props": {}
+ },
+ {
+  "tag": "mobile/mel2wav",
+  "path": "E:\\liveTTS\\vits\\onnx\\hk416_mobile\\hk416.mel2wav.onnx",
+  "size_bytes": 92651844,
+  "size_mb": 88.36,
+  "opset": {
+   "ai.onnx": 17
+  },
+  "ir_version": 8,
+  "producer": "pytorch 2.15.0",
+  "inputs": [
+   {
+    "name": "z_p",
+    "shape": [
+     1,
+     192,
+     "T_mel"
+    ],
+    "shape_str": "[1, 192, T_mel]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "y_mask",
+    "shape": [
+     1,
+     1,
+     "T_mel"
+    ],
+    "shape_str": "[1, 1, T_mel]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   },
+   {
+    "name": "g",
+    "shape": [
+     1,
+     256,
+     1
+    ],
+    "shape_str": "[1, 256, 1]",
+    "dtype": "tensor(float)",
+    "dynamic": false
+   }
+  ],
+  "outputs": [
+   {
+    "name": "audio",
+    "shape": [
+     1,
+     1,
+     "T_audio"
+    ],
+    "shape_str": "[1, 1, T_audio]",
+    "dtype": "tensor(float)",
+    "dynamic": true
+   }
+  ],
+  "weight_dtype_count": {
+   "float32": 245
+  },
+  "weight_dtype_bytes": {
+   "float32": 92523495
+  },
+  "is_fp16": false,
+  "graph_input_dtype": {
+   "z_p": "float32",
+   "y_mask": "float32",
+   "g": "float32",
+   "audio": "float32"
+  },
+  "op_types": {
+   "Constant": 501,
+   "Slice": 124,
+   "Conv": 119,
+   "Add": 89,
+   "LeakyRelu": 69,
+   "Mul": 49,
+   "Tanh": 17,
+   "Sigmoid": 16,
+   "Shape": 8,
+   "ConstantOfShape": 8,
+   "Split": 4,
+   "Sub": 4,
+   "Neg": 4,
+   "Exp": 4,
+   "Concat": 4,
+   "ConvTranspose": 4,
+   "Div": 4
+  },
+  "n_nodes": 1028,
+  "knobs": {
+   "sid": [],
+   "length_scale": [],
+   "noise_scale": [],
+   "add_blank": []
+  },
+  "metadata_props": {}
+ }
+]

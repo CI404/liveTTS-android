@@ -1,21 +1,81 @@
-﻿# 构建产物
+# ============================================================
+# liveTTS-Android .gitignore
+#
+# 原则：仓库只放「源码 + 文档 + 配置」。
+# 下列内容一律不入库 —— 它们要么可复现下载，要么含第三方权利，
+# 要么体积超 GitHub 单文件 100 MiB 硬上限（超了 push 会直接失败）。
+# 详见 docs/release/REPO_CONTENTS.md。
+# ============================================================
+
+# ---- 构建产物 ----
 build/
 .gradle/
 local.properties
 *.apk
 *.aab
+*.ap_
+*.dex
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
 *.so
 !app/src/main/jniLibs/**
+captures/
+.cxx/
 
-# IDE
+# ---- 本机工具链（体积大、可官网重下，绝不入库）----
+tools/
+jdk/
+*.zip
+*.7z
+*.tar.gz
+*.tgz
+*.parts/
+**/.parts/
+ndk/
+cmake/
+*.msi
+
+# ---- NDK / Gradle 下载缓存 ----
+.android/
+ndk-cache/
+gradle-dist/
+
+# ---- 大资产（用 Gradle sourceSets 挂载，不入库）----
+assets-link/**
+app/src/main/assets/web/
+app/src/main/assets/onnx/
+app/src/main/assets/models/
+
+# ---- 第三方权利资产（不可分发）----
+# Live2D Cubism SDK（专有许可，禁止再分发）
+live2dcubismcore.min.js
+cubism4.min.js
+# 《少女前线》HK416 派生资产（Live2D 模型 / 语音 / 卡包）
+model_data.js
+*.lcard
+*.moc3
+*.ms
+
+# ---- 模型权重（GB 级，用户自备）----
+*.gguf
+*.onnx
+*.bin
+
+# ---- IDE ----
 .idea/
 *.iml
 .DS_Store
+.vscode/
 
-# 子项目临时区
+# ---- 子项目临时区 ----
 probe/.venv/
+probe/.pylibs/
 probe/out/
 native/llama.cpp/
 
-# 大资产（用 Gradle sourceSets 挂载，不入库）
-assets-link/**
+# ---- 日志与临时 ----
+*.log
+scripts/logs/
+*.tmp
+*.bak
