@@ -921,7 +921,7 @@ private fun SettingsScreen(
     val context = LocalContext.current
     var status by remember { mutableStateOf(LlmSession.status) }
 
-    // ---------------- 角色卡（A12 Phase 1）----------------
+    // ---------------- 角色卡 ----------------
     var cards by remember { mutableStateOf(CardStore.list(context)) }
     var cardStatus by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
@@ -1083,8 +1083,8 @@ private fun SettingsScreen(
                 Live2DSmoothnessRow()
             }
 
-            // ---------------- 角色卡 .lcard（A12 Phase 1）----------------
-            // 只换「台词库 + 人格」；Live2D 模型与卡内 TTS 不在 Phase 1（见 A12-NOTES）。
+            // ---------------- 角色卡 .lcard ----------------
+            // 导入即切换：Live2D 形象 + 台词库 + 人格（卡内 .ms 语音暂不支持）
             SmallTitle("角色卡")
             Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1151,8 +1151,8 @@ private fun SettingsScreen(
                         }
                     }
                     Text(
-                        text = "Phase 1：只换台词库 + 人格。角色形象仍为内置 HK416" +
-                            "（卡内 Live2D / MindSpore 语音暂不支持）。",
+                        text = "导入后立即切换：角色形象（Live2D）+ 台词库 + 人格。" +
+                            "卡内 MindSpore 语音（.ms）暂不支持，仍用内置语音。",
                         fontSize = 10.sp,
                         color = colors.onSurfaceVariantSummary,
                     )

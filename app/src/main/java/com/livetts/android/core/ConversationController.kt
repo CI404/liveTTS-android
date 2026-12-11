@@ -884,11 +884,16 @@ object ConversationController {
             TAG,
             "long-press ${if (head) "head" else "body"}: key=${line.key} " +
                 "ja=\"${line.text}\" zh=\"${line.zh}\" -> motion=$group mood=$moodName " +
-                "(bubble only, no TTS, no navigation)",
+                "(bubble + motion + mood + TTS, no navigation)",
         )
         bubble(line.text, line.zh)
         motion(group)
         mood(moodName)
+        // 用户否掉了"长按不出声"：长按也要念（走与轻点相同的 TTS/口型链路）。
+        // 异步执行不阻塞 UI；连续长按会顶掉上一句还没播的段（见 Voice.speak 的 gen 门闩），
+        // 不会叠音。仍然**不导航**。
+        Voice.resetTurn()
+        Voice.speak(context, line.text)
     }
 
     /** 当前模型/语音的一句话状态，给设置页用。 */
@@ -1087,6 +1092,16 @@ object ConversationController {
          * 第二次 `AudioTrack.write` 会返回 0（AudioOut 抛 TtsSynthesisException）。
          * 实测：切两段必挂第二段，整段一次写完则正常。真机没有这个限制。
          */
+        /**
+         * 语音"代次"门闩：每次调用 speak() 自增。
+         *
+         * 用途：**长按连点**——用户连着长按三次，不应该把三句排队叠着念。
+         * 检查点放在每段合成前：被新调用顶掉的旧段直接跳过，队列里只会剩下最新那句。
+         * 正在播的那一段不打断（AudioTrack 是阻塞写，硬停会让口型/包络错位）。
+         */
+        @Volatile
+        private var speechGen = 0
+
         fun speak(context: Context, jp: String) {
             val text = TtsText.normalize(jp)
             if (text.isEmpty()) return
@@ -1099,11 +1114,16 @@ object ConversationController {
                 Log.i(TAG, "speak: nothing to say in \"$jp\"")
                 return
             }
+            val myGen = ++speechGen
             synchronized(lock) { pending += segments.size }
             worker.execute {
                 try {
                     val tts = ensureLocked(context)
                     for (segment in segments) {
+                        if (myGen != speechGen) {
+                            Log.i(TAG, "speak superseded (gen $myGen != $speechGen), drop \"${segment}\"")
+                            break
+                        }
                         // 单段失败不能拖垮整轮：记下来、继续下一段
                         try {
                             speakSegment(context, tts, segment)
