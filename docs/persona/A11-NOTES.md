@@ -221,7 +221,26 @@ adb -s <serial> shell app_process -Djava.class.path=/data/local/tmp/a11/a11-pers
 | ② 设提醒意图 | `明天早上八点叫我`、`明天早上八　点叫我`（全角空格）、`定一个明天九点的`、`提醒我喝水`、`定个闹钟` | `alarm`/`reminder` + 占位台词；`你叫我什么` → `none`；`现在几点？提醒我喝水` → `time`（优先级） | 全部符合 |
 | ③ 普通寒暄 | `你好呀，今天也要加油哦` | `intent=none`（才轮到 LLM）；随后 `ReplyParser.parse` 把模型输出拆成 jp/zh | `none` ✓，解析 4 个样本全部正确 |
 
-### 4.3 装机
+### 4.3 真实模型输出 → `ReplyParser`（模拟器 2B，端到端那一步）
+
+用 App 现有聊天页跑了一次真实生成（尚未接线，走的还是 chat 页自己的裸 prompt）：
+
+```
+I LivettsChat: load result: err=none info=qwen35 2B Q4_K - Medium | params=1.88B | file=1222MB | kv=Q8_0 | repack=on | threads=4 | warm=on rss=1488MB
+I LivettsChat: send: おはよう
+I LivettsChat: generate done: err=none raw=<<<ふん、遅いわよ。|||哼，好慢啊。>>>
+   stats=prefill=4170ms decode=94ms/token first=4173ms n=15 prompt=93 reuse=75 total=5510ms rss=1522MB early=1 warm=build
+```
+
+把这段**真实输出**写到 `/data/local/tmp/a11/persona-raw.txt` 后再跑自检，
+`ReplyParser.parse` 得到 `jp="ふん、遅いわよ。" zh="哼，好慢啊。"`，
+整体 `checks=43 failures=0 elapsed=136ms`：
+
+- stdout：`docs/persona/evidence/a11-selftest-emulator-realmodel-stdout.txt`
+- 聊天页 logcat：`docs/persona/evidence/a11-chat-logcat-emulator.txt`
+- 聊天页截图（模型回「ふん、遅いわよ。|||哼，好慢啊。」）：`docs/persona/evidence/a11-chat-real-2b-emulator.png`
+
+### 4.4 装机
 
 `app-debug.apk`（242,581,090 B）安装到模拟器成功，`lastUpdateTime` 与安装时刻一致，
 首页截图 `docs/persona/evidence/a11-app-home-emulator.png`。
