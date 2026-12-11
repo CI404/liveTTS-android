@@ -5,8 +5,10 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,11 +19,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.chat.ChatScreen
+import com.livetts.android.live2d.Live2DController
+import com.livetts.android.live2d.Live2DView
 import com.livetts.android.nativellama.LlamaNative
 import com.livetts.android.reminder.ReminderScreen
 import com.livetts.android.reminder.ReminderScheduler
@@ -68,6 +74,9 @@ class MainActivity : ComponentActivity() {
     /** 对话页是否可见（A8：llama.cpp 流式出词） */
     private val showChat = mutableStateOf(false)
 
+    /** 角色形象页是否可见（A10 的 Live2D WebView） */
+    private val showLive2D = mutableStateOf(false)
+
     /** TTS 自检的输出行；由后台线程追加，主线程重组 */
     private val selfTestLines = mutableStateOf<List<String>>(emptyList())
     private val selfTestRunning = mutableStateOf(false)
@@ -79,15 +88,30 @@ class MainActivity : ComponentActivity() {
         report.forEach { Log.i(TAG, it) }
         setContent {
             LivettsTheme {
+                // 二级界面必须自己接管返回键。
+                // 用户实测 bug：进二级界面侧滑一下 App 直接退出 —— 因为之前这些"页面"
+                // 只是同一 Activity 里的条件渲染，没有任何人消费返回事件，系统就 finish() 了。
+                // 首页不拦截，保持系统默认的"退出应用"语义。
+                val onSecondary = showChat.value || showReminder.value || showLive2D.value
+                BackHandler(enabled = onSecondary) {
+                    when {
+                        showChat.value -> showChat.value = false
+                        showReminder.value -> showReminder.value = false
+                        else -> showLive2D.value = false
+                    }
+                }
                 if (showChat.value) {
                     ChatScreen(onBack = { showChat.value = false })
                 } else if (showReminder.value) {
                     ReminderScreen(onBack = { showReminder.value = false })
+                } else if (showLive2D.value) {
+                    Live2DScreen(onBack = { showLive2D.value = false })
                 } else {
                     ShellScreen(
                         report = report,
                         onOpenReminder = { showReminder.value = true },
                         onOpenChat = { showChat.value = true },
+                        onOpenLive2D = { showLive2D.value = true },
                         selfTestLines = selfTestLines.value,
                         selfTestRunning = selfTestRunning.value,
                         onRunSelfTest = { runTtsSelfTest() },
@@ -182,6 +206,7 @@ private fun ShellScreen(
     report: List<String>,
     onOpenReminder: () -> Unit,
     onOpenChat: () -> Unit,
+    onOpenLive2D: () -> Unit,
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
@@ -219,6 +244,22 @@ private fun ShellScreen(
                     title = "角色提醒",
                     summary = "由系统闹钟拉起通知，进程被杀也不影响",
                     onClick = onOpenReminder,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+            }
+
+            SmallTitle("角色形象")
+            Card {
+                BasicComponent(
+                    title = "Live2D 角色",
+                    summary = "点角色说话 · 长按进入对话 · 口型随语音驱动",
+                    onClick = onOpenLive2D,
                     endActions = {
                         Icon(
                             imageVector = MiuixIcons.Basic.ArrowRight,
@@ -293,6 +334,65 @@ private fun ShellScreen(
                 colors = ButtonDefaults.buttonColorsPrimary(),
             ) {
                 Text("提醒设置")
+            }
+        }
+    }
+}
+
+/**
+ * 角色形象页：一个铺满屏幕的 Live2D WebView，加一层最薄的 Compose 覆盖层。
+ *
+ * 为什么这么薄：模型资产 10 MB（`model_data.js` base64 内联），WebView 加载期间
+ * 浏览器不绘制页面里的 loading 文案，所以"正在准备"这类状态必须由 Compose 这层显示，
+ * 否则用户看到的是白屏/黑屏，会以为 App 坏了。
+ *
+ * 轻点角色 = 说一句（气泡 + 动作）；长按 = 目前只记录分区，后续接 LLM。
+ */
+@Composable
+private fun Live2DScreen(onBack: () -> Unit) {
+    val colors = MiuixTheme.colorScheme
+    val controller = remember { mutableStateOf<Live2DController?>(null) }
+    val status = remember { mutableStateOf("正在准备 WebView…") }
+    val lastTap = remember { mutableStateOf("") }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Live2DView(
+            modifier = Modifier.fillMaxSize(),
+            onController = { controller.value = it },
+            onPhase = { _, text -> status.value = text },
+            onTapZone = { zone ->
+                lastTap.value = "轻点 · $zone"
+                controller.value?.let { c ->
+                    c.playMotion("TapHead", 0)
+                    c.say("おはよう、指揮官。", "早上好，指挥官。")
+                }
+            },
+            onLongPressZone = { zone ->
+                lastTap.value = "长按 · $zone（LLM 接入后走这里）"
+            },
+        )
+
+        // 返回按钮：不能只靠手势（虽然 BackHandler 已接管），给一个可见出口
+        Button(
+            onClick = onBack,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 16.dp, top = 48.dp),
+            colors = ButtonDefaults.buttonColorsPrimary(),
+        ) {
+            Text("返回")
+        }
+
+        // 状态行：加载阶段必须可见，否则用户看到黑屏会以为坏了
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 16.dp, end = 16.dp, bottom = 40.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(text = status.value, fontSize = 12.sp, color = colors.onSurfaceVariantSummary)
+            if (lastTap.value.isNotEmpty()) {
+                Text(text = lastTap.value, fontSize = 12.sp, color = colors.onSurfaceVariantSummary)
             }
         }
     }
