@@ -79,3 +79,7 @@ native/llama.cpp/
 scripts/logs/
 *.tmp
 *.bak
+
+# UI dump 中间产物（调试用，不入库）
+docs/ui/*.xml
+docs/ui/shots/*.xml
