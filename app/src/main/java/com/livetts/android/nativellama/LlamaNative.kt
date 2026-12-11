@@ -144,6 +144,9 @@ object LlamaNative {
      *
      * The switch is a file on purpose: on-device A/B needs no rebuild, only
      * `adb shell "echo off > .../models/<model>.warm.txt"` and an app restart.
+     * The same file containing `verify` additionally re-serialises the restored
+     * sequence and byte-compares it with the block after every restore (one
+     * extra block copy, diagnostic only, logcat says `warm: verify ... equal=1`).
      * The block lives in native memory next to the context and is dropped on
      * every [initModel] / [free] (model, n_ctx or system prompt change).
      */
