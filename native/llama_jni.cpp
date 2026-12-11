@@ -69,6 +69,31 @@ constexpr int kDefaultMaxTokens = 128;
 // docs/assets/PERSONA_PORT.md section 2.4.
 constexpr const char * kAssistantPrefix = "<think>\n\n</think>\n\n";
 
+// Assistant-prefix variants, selectable at runtime through "<model>.think.txt"
+// (A9 A/B switch; see docs/perf and the delivery notes in the commit):
+//   0 "full" (default) : "<think>\n\n</think>\n\n"   - PERSONA_PORT.md §2.4 point 3
+//   1 "none"           : ""                         - costs 0 tokens
+//   2 "bare"           : "<think></think>"          - cheapest tagged form; the
+//                        spec says the newline form above is closer to the
+//                        model's training distribution
+// This is the single knob for "how many of the fixed per-turn tokens does the
+// assistant prefix cost"; the ChatML scaffolding around it is not negotiable.
+const char * AssistantPrefixFor(int mode) {
+    switch (mode) {
+        case 1:  return "";
+        case 2:  return "<think></think>";
+        default: return kAssistantPrefix;
+    }
+}
+
+const char * AssistantPrefixName(int mode) {
+    switch (mode) {
+        case 1:  return "none";
+        case 2:  return "bare";
+        default: return "full";
+    }
+}
+
 std::once_flag g_backend_once;
 std::mutex     g_log_mtx;
 std::string    g_last_log;
@@ -265,6 +290,16 @@ struct Session {
     std::vector<uint8_t>     warmState;
     std::vector<llama_token> warmTokens;
     std::string              warmSystem;
+    // Which boundary the block covers: true = "...<|im_end|>\n<|im_start|>user\n"
+    // (saves the user header on every turn), false = system turn only.
+    bool                     warmUserHeader = true;
+    // Set when a block built with the user header did not match the actual
+    // prompt: the header can merge with the first user token, so stay on the
+    // system-only boundary for the rest of this context instead of thrashing.
+    bool                     warmExtBroken = false;
+    // Assistant prefix variant (AssistantPrefixFor): 0 full, 1 none, 2 bare.
+    int                      thinkMode = 0;
+    bool                     breakdownLogged = false;
 };
 
 Session g_session;
@@ -346,11 +381,13 @@ bool ShouldStopBilingual(const std::string & out) {
     return HasSentenceEnd(out, sep + 3);
 }
 
-// ChatML, byte for byte, split at the boundary the warm snapshot reuses:
-//   system part: <|im_start|>system\n{sys}<|im_end|>\n
-//   user   part: <|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n<prefix>
-// The concatenation is the old single-string prompt, byte for byte: the two
-// halves are assembled by the same code that used to build the whole thing.
+// ChatML, byte for byte, split at the boundary the warm snapshot reuses
+// (docs/assets/PERSONA_PORT.md section 2.4):
+//   prefix (snapshot): <|im_start|>system\n{sys}<|im_end|>\n [+ <|im_start|>user\n]
+//   user   part:       {user}<|im_end|>\n<|im_start|>assistant\n<assistant prefix>
+// Concatenated, the two halves are the old single-string prompt byte for byte.
+constexpr const char * kUserHeader = "<|im_start|>user\n";
+
 std::string BuildSystemPart(const std::string & system) {
     std::string p;
     p.reserve(system.size() + 32);
@@ -360,19 +397,29 @@ std::string BuildSystemPart(const std::string & system) {
     return p;
 }
 
-std::string BuildUserPart(const std::string & user) {
-    std::string p;
-    p.reserve(user.size() + 64);
-    p += "<|im_start|>user\n";
-    p += user;
-    p += "<|im_end|>\n";
-    p += "<|im_start|>assistant\n";
-    p += kAssistantPrefix;
+// What the snapshot covers. The user header is a constant, so it can be
+// prefilled once; see EnsureWarmSnapshotLocked() for why that is optional.
+std::string BuildWarmPrefix(const std::string & system, bool withUserHeader) {
+    std::string p = BuildSystemPart(system);
+    if (withUserHeader) {
+        p += kUserHeader;
+    }
     return p;
 }
 
-std::string BuildPrompt(const std::string & system, const std::string & user) {
-    return BuildSystemPart(system) + BuildUserPart(user);
+std::string BuildUserPart(const std::string & user, const std::string & assistantPrefix) {
+    std::string p;
+    p.reserve(user.size() + 64);
+    p += user;
+    p += "<|im_end|>\n";
+    p += "<|im_start|>assistant\n";
+    p += assistantPrefix;
+    return p;
+}
+
+std::string BuildPrompt(const std::string & system, const std::string & user,
+                        const std::string & assistantPrefix) {
+    return BuildWarmPrefix(system, false) + kUserHeader + BuildUserPart(user, assistantPrefix);
 }
 
 // add_special + parse_special, exactly like nativeGenerate: the snapshot token
@@ -498,28 +545,81 @@ void DropWarmBlock() {
     g_session.warmSystem.clear();
 }
 
+// Render text as a single log line so the exact prompt bytes can be compared
+// with docs/assets/PERSONA_PORT.md section 2.4 (newlines shown as \n).
+std::string EscapeForLog(const std::string & s) {
+    std::string out;
+    out.reserve(s.size() + 32);
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else if (c == '\t') {
+            out += "\\t";
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+// One-shot accounting of where the prompt tokens go. The fixed ChatML
+// scaffolding is the floor of the per-turn prefill, so it has to be measurable
+// instead of guessed: system turn (inside the snapshot, so free after turn 1),
+// user header, "<|im_end|>\n", assistant header and the assistant prefix.
+void LogPromptCostOnce(const llama_vocab * vocab, const std::string & system,
+                       const std::string & prompt, int nPrompt) {
+    auto count = [&](const std::string & text) {
+        std::vector<llama_token> t;
+        return TokenizeAll(vocab, text, &t) ? static_cast<int>(t.size()) : -1;
+    };
+    const int nSys     = count(BuildSystemPart(system));
+    const int nUserHdr = count(kUserHeader);
+    const int nImEndNl = count("<|im_end|>\n");
+    const int nAsstHdr = count("<|im_start|>assistant\n");
+    const int nThink   = count(AssistantPrefixFor(g_session.thinkMode));
+    LogI("prompt cost: system_block=%d user_header=%d im_end_nl=%d asst_header=%d "
+         "think(%s)=%d | fixed_per_turn=%d prompt=%d",
+         nSys, nUserHdr, nImEndNl, nAsstHdr, AssistantPrefixName(g_session.thinkMode),
+         nThink, nUserHdr + nImEndNl + nAsstHdr + nThink, nPrompt);
+    LogI("prompt bytes: <<<%s>>>", EscapeForLog(prompt).c_str());
+}
+
 // Capture (or reuse) the block for `system`. On kWarmBuilt sequence 0 holds
 // exactly warmTokens at positions 0..n-1.
-WarmBuild EnsureWarmSnapshotLocked(const std::string & system) {
+//
+// withUserHeader extends the block by the constant "<|im_start|>user\n" that
+// opens the user message: the bytes are the same either way (the prompt is
+// assembled from the same pieces), only the split point moves, and the tail
+// prefill then starts at "{user}" instead of at the header. It is not
+// unconditional because the last prefix byte is a bare "\n" that can merge with
+// the first byte of the user text, which would change the token ids at the
+// boundary; the caller detects that with the 1:1 prefix check and comes back
+// with withUserHeader=false (see warmExtBroken).
+WarmBuild EnsureWarmSnapshotLocked(const std::string & system, bool withUserHeader) {
     Session & s = g_session;
     if (!s.warmOn) {
         return kWarmDisabled;
     }
-    if (!s.warmState.empty() && s.warmSystem == system) {
+    if (!s.warmState.empty() && s.warmSystem == system && s.warmUserHeader == withUserHeader) {
         return kWarmReused;
     }
-    // First turn, or the system prompt changed (persona switch): rebuild. The
-    // old block is released first, it is useless from here on.
+    // First turn, a different boundary or the system prompt changed (persona
+    // switch): rebuild. The old block is released first, it is useless from
+    // here on.
     DropWarmBlock();
 
     std::vector<llama_token> sysTokens;
-    if (!TokenizeAll(s.vocab, BuildSystemPart(system), &sysTokens) || sysTokens.empty()) {
-        LogI("warm: tokenize of the system part failed, staying on full prefill");
+    if (!TokenizeAll(s.vocab, BuildWarmPrefix(system, withUserHeader), &sysTokens) ||
+        sysTokens.empty()) {
+        LogI("warm: tokenize of the prefix failed, staying on full prefill");
         return kWarmFailed;
     }
     const int32_t nSys = static_cast<int32_t>(sysTokens.size());
     if (nSys + 8 >= s.nCtx) {   // leave room for at least a short user turn
-        LogI("warm: system part too long (%d tokens of n_ctx=%d), staying on full prefill",
+        LogI("warm: prefix too long (%d tokens of n_ctx=%d), staying on full prefill",
              nSys, s.nCtx);
         return kWarmFailed;
     }
@@ -551,11 +651,12 @@ WarmBuild EnsureWarmSnapshotLocked(const std::string & system) {
         return kWarmFailed;
     }
     s.warmSystem = system;
+    s.warmUserHeader = withUserHeader;
 
     const int64_t t1 = ggml_time_us();
-    LogI("warm: built tokens=%d state=%zu bytes (%.2fMB) prefill=%lldms save=%lldms "
-         "rss=%ldMB (+%ldMB)",
-         nSys, size, size / 1048576.0,
+    LogI("warm: built tokens=%d state=%zu bytes (%.2fMB) userhdr=%d prefill=%lldms "
+         "save=%lldms rss=%ldMB (+%ldMB)",
+         nSys, size, size / 1048576.0, withUserHeader ? 1 : 0,
          static_cast<long long>((tPrefill - t0) / 1000),
          static_cast<long long>((t1 - tPrefill) / 1000),
          RssMb(), RssMb() - rss0);
@@ -742,6 +843,26 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
         if (g_session.warmVerify) {
             LogI("warm: verify mode ON (every restore is byte-compared with the block)");
         }
+        // "noheader" pins the snapshot to the system-turn boundary, i.e. the
+        // pre-A9 behaviour of paying for "<|im_start|>user\n" every turn. It
+        // exists to A/B the boundary, not for production.
+        g_session.warmExtBroken = flagText.find("noheader") != std::string::npos;
+        if (g_session.warmExtBroken) {
+            LogI("warm: user-header boundary disabled (noheader), system-only snapshot");
+        }
+    }
+
+    // Assistant-prefix A/B switch: "<model>.think.txt" = "full" (default),
+    // "none" or "bare". See AssistantPrefixFor().
+    {
+        const std::string t = ReadSwitchText(path, ".think.txt");
+        if (t.find("none") != std::string::npos) {
+            g_session.thinkMode = 1;
+        } else if (t.find("bare") != std::string::npos) {
+            g_session.thinkMode = 2;
+        } else {
+            g_session.thinkMode = 0;
+        }
     }
 
     const int nCtx = (jctx > 0) ? static_cast<int>(jctx) : kDefaultCtx;
@@ -751,9 +872,9 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
     }
 
     LogI("init: model=%s size=%.1fMB n_ctx=%d n_threads=%d n_batch=128 n_ubatch=256 "
-         "n_outputs_max=1 flash_attn=on kv=Q8_0 repack=%s warm=%s",
+         "n_outputs_max=1 flash_attn=on kv=Q8_0 repack=%s warm=%s think=%s",
          path.c_str(), sz / 1048576.0, nCtx, nThreads, allowRepack ? "on" : "off",
-         g_session.warmOn ? "on" : "off");
+         g_session.warmOn ? "on" : "off", AssistantPrefixName(g_session.thinkMode));
 
     const long rssBefore = RssMb();
     llama_model * model = llama_model_load_from_file(path.c_str(), mp);
@@ -906,7 +1027,8 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeGenerate(
         }
     } busyGuard;
 
-    const std::string prompt = BuildPrompt(system, user);
+    const std::string assistantPrefix = AssistantPrefixFor(g_session.thinkMode);
+    const std::string prompt = BuildPrompt(system, user, assistantPrefix);
 
     // ---- tokenize (add_special + parse_special, same as the HarmonyOS build) ----
     const int nPrompt = -llama_tokenize(g_session.vocab, prompt.c_str(),
@@ -921,6 +1043,10 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeGenerate(
         return ToJString(env, "tokenize 失败（第二次调用返回负值）");
     }
     LogI("generate: promptTokens=%d maxTokens=%d chars=%zu", nPrompt, maxTokens, prompt.size());
+    if (!g_session.breakdownLogged) {
+        g_session.breakdownLogged = true;
+        LogPromptCostOnce(g_session.vocab, system, prompt, nPrompt);
+    }
 
     // ---- pick the cheapest *correct* prefill path for this turn ------------
     // The invariant ChatML system turn is kept as a context state block; the
@@ -937,46 +1063,61 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeGenerate(
     const char * warmTag = "off";
     bool needFull = true;
 
+    // A block is only valid for the token sequence it was captured from: every
+    // prompt token it covers must match one for one (PERSONA_PORT.md §2.5).
+    auto prefixMatches = [&]() {
+        const int32_t n = static_cast<int32_t>(g_session.warmTokens.size());
+        if (n <= 0 || nPrompt <= n) {
+            return false;
+        }
+        for (int32_t i = 0; i < n; ++i) {
+            if (tokens[i] != g_session.warmTokens[i]) {
+                return false;
+            }
+        }
+        return true;
+    };
+
     if (g_session.warmOn) {
         if (nPrompt >= g_session.nCtx) {
             warmTag = "toolong";       // cannot even fit the full prompt; no reuse
         } else {
-            const WarmBuild built = EnsureWarmSnapshotLocked(system);
-            const int32_t warmLen = static_cast<int32_t>(g_session.warmTokens.size());
+            // Prefer the boundary that also covers "<|im_start|>user\n": it takes
+            // that header out of every turn's prefill. The caller has no way to
+            // know in advance whether the "\n" before the user text merges with
+            // it, so this is discovered once per context and remembered.
+            const bool wantUserHeader = !g_session.warmExtBroken;
+            WarmBuild built = EnsureWarmSnapshotLocked(system, wantUserHeader);
+            if (built != kWarmDisabled && !prefixMatches() && wantUserHeader) {
+                // The extra header did not survive tokenisation next to this
+                // turn's text (e.g. "\n" merged with the first user character).
+                // Retry once with the system-only boundary and stay on it.
+                LogI("warm: header boundary mismatch, switching to the system-only boundary");
+                g_session.warmExtBroken = true;
+                DropWarmBlock();
+                built = EnsureWarmSnapshotLocked(system, false);
+            }
             if (built == kWarmDisabled) {
                 warmTag = "off";
-            } else if (built == kWarmFailed || warmLen <= 0 || nPrompt <= warmLen) {
-                // No block (build failed / nothing left to decode) -> full prefill.
+            } else if (built == kWarmFailed || !prefixMatches()) {
+                // No block (build failed / prefix diverged) -> full prefill.
                 warmTag = "fallback";
-            } else {
-                // A block is only valid for the token sequence it was captured
-                // from: every prompt token it covers must match one for one.
-                bool same = true;
-                for (int32_t i = 0; i < warmLen; ++i) {
-                    if (tokens[i] != g_session.warmTokens[i]) {
-                        same = false;
-                        break;
-                    }
+                if (built == kWarmReused) {
+                    DropWarmBlock();   // do not retry a block that does not fit
                 }
-                if (!same) {
-                    // Same system prompt string but different ids should be
-                    // impossible; if it happens anyway, do not trust the block.
-                    warmTag = "mismatch";
-                    DropWarmBlock();
-                } else if (built == kWarmBuilt) {
-                    // The build above left sequence 0 exactly at the block.
-                    nReuse = warmLen;
-                    warmTag = "build";
+            } else if (built == kWarmBuilt) {
+                // The build above left sequence 0 exactly at the block.
+                nReuse = static_cast<int32_t>(g_session.warmTokens.size());
+                warmTag = "build";
+                needFull = false;
+            } else {
+                std::string why;
+                if (RestoreWarmSnapshotLocked(&why)) {
+                    nReuse = static_cast<int32_t>(g_session.warmTokens.size());
+                    warmTag = "snapshot";
                     needFull = false;
                 } else {
-                    std::string why;
-                    if (RestoreWarmSnapshotLocked(&why)) {
-                        nReuse = warmLen;
-                        warmTag = "snapshot";
-                        needFull = false;
-                    } else {
-                        warmTag = "fallback";
-                    }
+                    warmTag = "fallback";
                 }
             }
         }

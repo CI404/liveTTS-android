@@ -97,6 +97,13 @@ object LlamaNative {
      * [stats] for the per-turn path, and the header of native/llama_jni.cpp for
      * why a whole state block instead of trimming the KV cache.
      *
+     * The block also covers the constant `<|im_start|>user\n` header, so the
+     * per-turn prefill never pays for it (the prompt bytes are identical: only
+     * the split point moves). `"<modelPath>.think.txt"` selects the assistant
+     * prefix variant (`full` = `<think>\n\n</think>\n\n`, the default and the
+     * only one that keeps the small models out of thinking mode; `bare` =
+     * `<think></think>`; `none` = nothing) - an A/B switch, not a tuning knob.
+     *
      * Blocking. Returns `null` on success, or an error string. While it runs,
      * poll [partial] from another thread for the incremental text.
      */
