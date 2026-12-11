@@ -239,11 +239,21 @@ dependencies {
     // both, see docs/tts/kotlin/GRADLE_SNIPPET.md section 3.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    // A6 (Miuix UI): BOM moved 2024.12.01 -> 2026.03.00 on purpose.
+    // Miuix 0.8.8 is built against Compose Multiplatform 1.10.3, whose Android
+    // variants are facades over androidx.compose 1.10.5. BOM 2026.03.00 is the
+    // BOM that resolves ui/foundation/runtime to exactly 1.10.5, keeping the
+    // whole Compose stack aligned while Miuix is on the classpath.
+    val composeBom = platform("androidx.compose:compose-bom:2026.03.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+    // Miuix (MIUI/HyperOS 风格组件库, Apache-2.0)。只引核心模块：
+    // preference / icons-symbol / squircle / blur 当前两个页面用不到，不加。
+    // 版本锁死 0.8.8 —— 它是唯一发布到 Maven Central 的聚合包，且与上面的 BOM
+    // 全栈对齐（CMP 1.10.3 -> androidx 1.10.5）。Miuix 自述 experimental，禁止用 + 号版本。
+    implementation("top.yukonga.miuix.kmp:miuix:0.8.8")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

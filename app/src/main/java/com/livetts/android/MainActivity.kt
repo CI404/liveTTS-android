@@ -8,34 +8,54 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.nativellama.LlamaNative
 import com.livetts.android.reminder.ReminderScreen
 import com.livetts.android.reminder.ReminderScheduler
 import com.livetts.android.tts.TtsDeviceSelfTest
+import com.livetts.android.ui.LivettsTheme
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.basic.ArrowRight
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * P1 shell screen: proves that the Compose app starts and that the NDK-built
- * `libllama_jni.so` loads and answers. No inference happens here.
+ * 首页壳层：证明 Compose 能起、NDK 编出来的 `libllama_jni.so` 能加载并应答。
  *
- * A7: plus one button that runs the staged TTS acceptance steps on the device
- * (docs/tts/kotlin/INTEGRATION.md section 3) and shows every result inline, so
- * the operator-coverage / numeric / non-silent-audio gates are observable
- * without a debugger.
+ * 合并说明（2026-12-11）：
+ *  - **A6**：视图层换成 Miuix（MIUI/HyperOS 视觉语言）。只换 composable，
+ *    Native 探针、提醒 intent 处理与 [ReminderScheduler] 接线一行未改。
+ *  - **A7**：加了「跑 TTS 设备自检（出声）」按钮，按
+ *    `docs/tts/kotlin/INTEGRATION.md` §3 的顺序在设备上跑四步并逐行显示结果，
+ *    使「算子覆盖 / 数值一致 / 音频非静音」三道门禁不接调试器也能观察。
+ *
+ * 两处刻意为之的写法：
+ *  1. 自检按钮不用 `enabled=` 参数，而是在 `onRunSelfTest` 内部用
+ *     `selfTestRunning` 早退 —— 少依赖 Miuix `Button` 的可选参数签名，
+ *     升级 Miuix 时不易编译失败。
+ *  2. 自检输出用普通 `Text` 逐行渲染（字体族不再指定 monospace），
+ *     避免依赖 Miuix `Text` 的 `fontFamily` 支持情况。
  */
 class MainActivity : ComponentActivity() {
 
@@ -52,7 +72,7 @@ class MainActivity : ComponentActivity() {
         val report = probeBackend()
         report.forEach { Log.i(TAG, it) }
         setContent {
-            MaterialTheme {
+            LivettsTheme {
                 if (showReminder.value) {
                     ReminderScreen(onBack = { showReminder.value = false })
                 } else {
@@ -90,8 +110,8 @@ class MainActivity : ComponentActivity() {
     /**
      * TTS 设备自检（A7）：在后台线程按 INTEGRATION.md §3 的顺序跑
      * onnx-only -> g2p -> end-to-end(no audio) -> say(文本)。
-     * say() 会阻塞到播放结束，所以不能放在主线程；每一行结果都追加到界面，
-     * 同时由 TtsDeviceSelfTest 写进 logcat（TAG=LivettsTts）。
+     * `say()` 会阻塞到播放结束，不能放主线程；每行结果都追加到界面，
+     * 同时由 [TtsDeviceSelfTest] 写进 logcat（TAG=LivettsTts）。
      * 产物：filesDir/tts-selftest.wav（noise_scale=0 基线）与 tts-say.wav（实际播放）。
      */
     private fun runTtsSelfTest() {
@@ -156,55 +176,97 @@ private fun ShellScreen(
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-    ) {
+    val colors = MiuixTheme.colorScheme
+    Scaffold(
+        topBar = { SmallTopAppBar(title = "liveTTS") },
+        containerColor = colors.surface,
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .safeDrawingPadding()
+                .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "liveTTS Android",
-                style = MaterialTheme.typography.headlineMedium,
-                fontSize = 30.sp,
-            )
-            Button(onClick = onOpenReminder) { Text("提醒设置") }
-            Button(onClick = onRunSelfTest, enabled = !selfTestRunning) {
-                Text(if (selfTestRunning) "TTS 自检中…" else "跑 TTS 设备自检（出声）")
-            }
-            Text(
-                text = report.firstOrNull().orEmpty(),
-                style = MaterialTheme.typography.titleMedium,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 19.sp,
-            )
-            report.drop(1).forEach { line ->
+            Card(insideMargin = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
                 Text(
-                    text = line,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
+                    text = "liveTTS Android",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "端侧 llama.cpp + ONNX 语音：验证 JNI、TTS 与提醒能力",
                     fontSize = 14.sp,
+                    color = colors.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(top = 6.dp),
                 )
             }
-            if (selfTestLines.isNotEmpty()) {
-                Text(
-                    text = "TTS 自检",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontSize = 18.sp,
+
+            SmallTitle("提醒")
+            Card {
+                BasicComponent(
+                    title = "角色提醒",
+                    summary = "由系统闹钟拉起通知，进程被杀也不影响",
+                    onClick = onOpenReminder,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
                 )
-                selfTestLines.forEach { line ->
+            }
+
+            SmallTitle("TTS 自检")
+            Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = line,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
+                        text = "两段式 VITS（text2dur -> mel2wav）/ ONNX Runtime 1.32.0",
+                        fontSize = 13.sp,
+                        color = colors.onSurfaceVariantSummary,
                     )
+                    Button(
+                        onClick = onRunSelfTest,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                    ) {
+                        Text(if (selfTestRunning) "TTS 自检中…" else "跑 TTS 设备自检（出声）")
+                    }
+                    if (selfTestLines.isNotEmpty()) {
+                        HorizontalDivider()
+                        selfTestLines.forEach { line ->
+                            Text(
+                                text = line,
+                                fontSize = 11.sp,
+                                color = colors.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
                 }
+            }
+
+            SmallTitle("运行环境")
+            Card {
+                val rows = report.map { line ->
+                    val parts = line.split(" = ", limit = 2)
+                    parts[0] to parts.getOrElse(1) { "" }
+                }
+                rows.forEachIndexed { index, (key, value) ->
+                    if (index > 0) {
+                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                    }
+                    BasicComponent(title = key, summary = value)
+                }
+            }
+
+            Button(
+                onClick = onOpenReminder,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColorsPrimary(),
+            ) {
+                Text("提醒设置")
             }
         }
     }

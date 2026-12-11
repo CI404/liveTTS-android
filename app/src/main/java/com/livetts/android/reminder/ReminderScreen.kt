@@ -7,19 +7,19 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,11 +28,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
+import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextButtonColors
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.basic.ArrowRight
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 提醒设置页（集成阶段的最小实现）。
@@ -43,6 +63,10 @@ import androidx.core.content.ContextCompat
  *
  * 刻意没有：台词编辑、闹钟模式勾选、SAF 导入导出 —— 这些属于界面层后续迭代，
  * 与"提醒到底响不响"无关；P2 的 TODO() 在 Store.kt 里原样保留。
+ *
+ * A6: 视图层换成了 Miuix（Card / BasicComponent / Switch / TextButton / TopAppBar）。
+ * 下面 commit()/setEnabled()/shiftTime()/readScreenState() 与调度器调用一行未改，
+ * 只替换了渲染。
  */
 @Composable
 fun ReminderScreen(onBack: () -> Unit) {
@@ -122,83 +146,134 @@ fun ReminderScreen(onBack: () -> Unit) {
         commit(next)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+    val colors = MiuixTheme.colorScheme
+    val hasCapabilityWarning = !state.capability.exactAlarmOk || !state.capability.notifyOk
+
+    Scaffold(
+        topBar = {
+            SmallTopAppBar(
+                title = "角色提醒",
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = "返回",
+                            modifier = Modifier
+                                .rotate(180f)
+                                .size(14.dp),
+                        )
+                    }
+                },
+            )
+        },
+        containerColor = colors.surface,
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "角色提醒",
-                style = MaterialTheme.typography.headlineSmall,
-                fontSize = 24.sp,
-            )
-            TextButton(onClick = onBack) { Text("返回") }
-        }
+            // ---- 能力门横幅：两个条件分开说，用户才知道该去开哪一个 ----
+            if (hasCapabilityWarning || state.loadError != null) {
+                Card(
+                    colors = CardDefaults.defaultColors(
+                        color = colors.errorContainer,
+                        contentColor = colors.onErrorContainer,
+                    ),
+                    insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Text(
+                        text = "提醒暂时无法生效",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (!state.capability.exactAlarmOk) {
+                        Text(
+                            text = "系统还没允许本应用设置精确闹钟，提醒暂时无法生效。",
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                    if (!state.capability.notifyOk) {
+                        Text(
+                            text = "通知被关掉了（或「角色提醒」渠道被关闭），到点不会有任何提示。",
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                    state.loadError?.let {
+                        Text(
+                            text = it,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            }
 
-        // ---- 能力门横幅：两个条件分开说，用户才知道该去开哪一个 ----
-        if (!state.capability.exactAlarmOk) {
-            Text(
-                text = "系统还没允许本应用设置精确闹钟，提醒暂时无法生效。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        if (!state.capability.notifyOk) {
-            Text(
-                text = "通知被关掉了（或「角色提醒」渠道被关闭），到点不会有任何提示。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        state.loadError?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        state.notice?.let {
-            Text(text = it, style = MaterialTheme.typography.bodySmall)
-        }
-        message?.let {
-            Text(text = it, style = MaterialTheme.typography.bodySmall)
-        }
+            state.notice?.let {
+                Text(
+                    text = it,
+                    fontSize = 13.sp,
+                    color = colors.onBackgroundVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            // 固定高度占位：操作提示出现/消失时不再把下面的卡片整体推移。
+            // （改版实测：连点 +1分 时提示插入一行，按钮下移约 26dp，靠手感连点会点空。）
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 18.dp),
+            ) {
+                message?.let {
+                    Text(
+                        text = it,
+                        fontSize = 13.sp,
+                        color = colors.onBackgroundVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            }
 
-        state.slots.forEach { slot ->
-            SlotCard(
-                slot = slot,
-                onShift = { minutes -> shiftTime(slot, minutes) },
-                onToggle = { on -> setEnabled(slot, on) },
-            )
-        }
+            state.slots.forEach { slot ->
+                SlotCard(
+                    slot = slot,
+                    onShift = { minutes -> shiftTime(slot, minutes) },
+                    onToggle = { on -> setEnabled(slot, on) },
+                )
+            }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(
+                text = "重新同步到系统",
                 onClick = {
                     val r = ReminderScheduler.rescheduleAll(context)
                     message = "已和系统同步：alive=${r.alive} repaired=${r.repaired} " +
                         "failed=${r.failed} missed=${r.missed}" +
                         (r.firstError?.let { " err=$it" } ?: "")
                     state = readScreenState(context)
-                }
-            ) { Text("重新同步到系统") }
-        }
+                },
+            )
 
-        Text(
-            text = "进程被杀（am kill）不影响已注册的闹钟；force-stop 会清空，属于平台设计。",
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-        )
-        Button(onClick = onBack) { Text("回到首页") }
+            Text(
+                text = "进程被杀（am kill）不影响已注册的闹钟；force-stop 会清空，属于平台设计。",
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = colors.onBackgroundVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            Button(
+                onClick = onBack,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColorsPrimary(),
+            ) {
+                Text("回到首页")
+            }
+        }
     }
 }
 
@@ -211,78 +286,107 @@ private fun SlotCard(
     val context = LocalContext.current
     // 每次重组重新求值：开关显示的是系统真实状态（probe），不是 desired
     val view = ReminderUi.viewOf(slot, context)
+    val colors = MiuixTheme.colorScheme
     val badge = when (view.badge) {
         SlotBadge.ACTIVE -> "已生效"
         SlotBadge.NOT_REGISTERED -> "未注册"
         SlotBadge.OFF -> "已关闭"
     }
+    val badgeColor = when (view.badge) {
+        SlotBadge.ACTIVE -> colors.primary
+        SlotBadge.NOT_REGISTERED -> colors.error
+        SlotBadge.OFF -> colors.onBackgroundVariant
+    }
+    val stepColors = ButtonDefaults.textButtonColors(
+        color = colors.secondaryContainerVariant,
+        textColor = colors.onSecondaryVariant,
+    )
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
+    Card {
+        BasicComponent(
+            title = slot.label,
+            summary = slot.hint,
+            insideMargin = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+            endActions = {
+                Text(text = badge, fontSize = 12.sp, color = badgeColor)
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = view.enabled, onCheckedChange = onToggle)
+            },
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = slot.label, style = MaterialTheme.typography.titleMedium)
-                Text(text = slot.hint, style = MaterialTheme.typography.bodySmall)
-            }
-            Text(text = badge, style = MaterialTheme.typography.bodySmall)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            TextButton(onClick = { onShift(-60) }) { Text("-1时") }
-            TextButton(onClick = { onShift(-1) }) { Text("-1分") }
+            StepButton(text = "-1时", colors = stepColors) { onShift(-60) }
+            StepButton(text = "-1分", colors = stepColors) { onShift(-1) }
             Text(
                 text = hourMinuteOf(slot),
-                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f),
+                textAlign = TextAlign.Center,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 26.sp,
-                modifier = Modifier.weight(1f),
+                fontWeight = FontWeight.Medium,
             )
-            TextButton(onClick = { onShift(1) }) { Text("+1分") }
-            TextButton(onClick = { onShift(60) }) { Text("+1时") }
+            StepButton(text = "+1分", colors = stepColors) { onShift(1) }
+            StepButton(text = "+1时", colors = stepColors) { onShift(60) }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = view.timeNote,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = colors.onBackgroundVariant,
+            )
+            if (slot.lastFireResult == ReminderScheduler.FIRE_NOTIFY_FAILED) {
                 Text(
-                    text = view.timeNote,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+                    text = "上次提醒响了，但通知被拦下了。",
                     fontSize = 12.sp,
+                    color = colors.error,
                 )
-                if (slot.lastFireResult == ReminderScheduler.FIRE_NOTIFY_FAILED) {
-                    Text(
-                        text = "上次提醒响了，但通知被拦下了。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                if (slot.lastError.isNotBlank()) {
-                    Text(
-                        text = slot.lastError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        fontSize = 11.sp,
-                    )
-                }
-                if (view.needsRepair) {
-                    TextButton(onClick = { onToggle(true) }) { Text("重试") }
-                }
             }
-            Switch(checked = view.enabled, onCheckedChange = onToggle)
+            if (slot.lastError.isNotBlank()) {
+                Text(
+                    text = slot.lastError,
+                    fontSize = 11.sp,
+                    color = colors.error,
+                )
+            }
+            if (view.needsRepair) {
+                TextButton(
+                    text = "重试",
+                    onClick = { onToggle(true) },
+                    minWidth = 0.dp,
+                    minHeight = 32.dp,
+                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun StepButton(
+    text: String,
+    colors: TextButtonColors,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        text = text,
+        onClick = onClick,
+        minWidth = 44.dp,
+        minHeight = 34.dp,
+        colors = colors,
+        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+    )
 }
 
 /** 页面状态：一次性读完，避免在 Composable 里做 IO */
