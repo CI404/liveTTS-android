@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.livetts.android.chat.ChatScreen
 import com.livetts.android.nativellama.LlamaNative
 import com.livetts.android.reminder.ReminderScreen
 import com.livetts.android.reminder.ReminderScheduler
@@ -49,6 +50,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  *  - **A7**：加了「跑 TTS 设备自检（出声）」按钮，按
  *    `docs/tts/kotlin/INTEGRATION.md` §3 的顺序在设备上跑四步并逐行显示结果，
  *    使「算子覆盖 / 数值一致 / 音频非静音」三道门禁不接调试器也能观察。
+ *  - **A8**：加了「对话」入口，进入 `chat/ChatScreen.kt`（llama.cpp 流式出词）。
+ *    首页只多一个状态位和一个入口，原生探针 / 提醒 / TTS 三块一行未改。
  *
  * 两处刻意为之的写法：
  *  1. 自检按钮不用 `enabled=` 参数，而是在 `onRunSelfTest` 内部用
@@ -62,6 +65,9 @@ class MainActivity : ComponentActivity() {
     /** 提醒页是否可见。用 Compose 状态，这样点通知进来的 onNewIntent 也能直接切页 */
     private val showReminder = mutableStateOf(false)
 
+    /** 对话页是否可见（A8：llama.cpp 流式出词） */
+    private val showChat = mutableStateOf(false)
+
     /** TTS 自检的输出行；由后台线程追加，主线程重组 */
     private val selfTestLines = mutableStateOf<List<String>>(emptyList())
     private val selfTestRunning = mutableStateOf(false)
@@ -73,12 +79,15 @@ class MainActivity : ComponentActivity() {
         report.forEach { Log.i(TAG, it) }
         setContent {
             LivettsTheme {
-                if (showReminder.value) {
+                if (showChat.value) {
+                    ChatScreen(onBack = { showChat.value = false })
+                } else if (showReminder.value) {
                     ReminderScreen(onBack = { showReminder.value = false })
                 } else {
                     ShellScreen(
                         report = report,
                         onOpenReminder = { showReminder.value = true },
+                        onOpenChat = { showChat.value = true },
                         selfTestLines = selfTestLines.value,
                         selfTestRunning = selfTestRunning.value,
                         onRunSelfTest = { runTtsSelfTest() },
@@ -172,6 +181,7 @@ class MainActivity : ComponentActivity() {
 private fun ShellScreen(
     report: List<String>,
     onOpenReminder: () -> Unit,
+    onOpenChat: () -> Unit,
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
@@ -209,6 +219,22 @@ private fun ShellScreen(
                     title = "角色提醒",
                     summary = "由系统闹钟拉起通知，进程被杀也不影响",
                     onClick = onOpenReminder,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+            }
+
+            SmallTitle("对话")
+            Card {
+                BasicComponent(
+                    title = "本地对话（流式出词）",
+                    summary = "llama.cpp 端侧推理，显示 prefill / decode / 首字 / RSS",
+                    onClick = onOpenChat,
                     endActions = {
                         Icon(
                             imageVector = MiuixIcons.Basic.ArrowRight,

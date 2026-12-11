@@ -1,47 +1,721 @@
 // JNI surface of libllama_jni.so.
 //
-// P1 scope: only build / backend introspection, so that the shell APK can prove
-// the NDK toolchain, the llama.cpp static link and the Java/Kotlin bridge all
-// work. Model loading, prompt eval and token streaming belong to the LLM layer;
-// when they are added, keep them in this file and in LlamaNative.kt so that the
-// app keeps exactly one native library and one accessor class.
+// One library, one accessor class (LlamaNative.kt). Everything the LLM layer
+// needs lives here: model load, ChatML prompt assembly, streaming decode,
+// per-run statistics and an RSS probe.
+//
+// ---------------------------------------------------------------------------
+// Streaming design: Kotlin polls, native never calls back into the JVM.
+//
+//   nativeGenerate(...) is a *blocking* call that runs the whole decode loop.
+//   The Kotlin side runs it on a worker thread; a second thread polls
+//   nativePartial() and repaints. This is the same shape as the HarmonyOS
+//   build (napi_init.cpp used getPartial() polling) and it is deliberately
+//   the simplest reliable option:
+//
+//     * no JNI callback machinery: no AttachCurrentThread on a native worker,
+//       no global JNIEnv, no risk of calling into a recycled Activity,
+//     * no cross-thread exception handling (a Java exception thrown inside a
+//       native-called callback would be pending on the still-attached thread),
+//     * the only shared state is a std::string under a mutex, so a poll that
+//       lands between tokens can never corrupt the context,
+//     * stop/cancel is a flag, not a lock: nativeStop() only flips an atomic.
+//
+//   Polling costs are negligible at 25/60 ms because each poll copies at most
+//   a few hundred bytes of UTF-8.
+//
+// ---------------------------------------------------------------------------
+// Inherited parameters (docs/assets/PARAMS_INHERIT.md), do not "tune" these:
+//   n_ctx=2048, n_batch=128, n_ubatch=256, n_outputs_max=1, n_threads=4,
+//   flash_attn=ENABLED, KV=Q8_0 with a 3-level fallback (Q8_0 -> F16 -> plain),
+//   use_extra_bufts = (model < 1.7 GB), overridable by "<model>.repack.txt",
+//   sampler = penalties(last_n=96, repeat=1.3) -> top_k 40 -> top_p 0.9 ->
+//   temp 0.75 -> dist, sampler reset on every run, MAX_TOKENS=30.
 
 #include <jni.h>
 
+#include <android/log.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "llama.h"
 
 namespace {
 
-std::once_flag g_backend_once;
+constexpr const char * kTag = "LlamaJni";
 
-void ensure_backend() {
-    std::call_once(g_backend_once, []() { llama_backend_init(); });
+constexpr int kDefaultCtx      = 2048;
+constexpr int kDefaultThreads  = 4;
+constexpr int kDefaultMaxTokens = 128;
+
+// Qwen3.5's own chat_template (enable_thinking=false branch) emits exactly
+// this after "<|im_start|>assistant\n". Without it the 2B model spends its
+// whole 30-token budget inside <think> and never reaches the "|||" separator.
+// Keep it a separate constant so the A/B is a one-line change, and so the
+// ChatML bytes above stay byte-identical to the spec in
+// docs/assets/PERSONA_PORT.md section 2.4.
+constexpr const char * kAssistantPrefix = "<think>\n\n</think>\n\n";
+
+std::once_flag g_backend_once;
+std::mutex     g_log_mtx;
+std::string    g_last_log;
+
+void LogI(const char * fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    __android_log_vprint(ANDROID_LOG_INFO, kTag, fmt, ap);
+    va_end(ap);
 }
 
-jstring to_jstring(JNIEnv * env, const std::string & text) {
-    return env->NewStringUTF(text.c_str());
+// llama.cpp writes its own progress/errors to the log callback. Forward them
+// to logcat (stderr of a native library does NOT reach logcat on Android) and
+// keep the tail so a failed load can report the real reason to Kotlin.
+void CaptureLog(ggml_log_level level, const char * text, void * /*user_data*/) {
+    if (text == nullptr) {
+        return;
+    }
+    std::string line(text);
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+        line.pop_back();
+    }
+    if (line.empty()) {
+        return;
+    }
+    const int prio = (level == GGML_LOG_LEVEL_ERROR) ? ANDROID_LOG_ERROR
+                   : (level == GGML_LOG_LEVEL_WARN)  ? ANDROID_LOG_WARN
+                                                     : ANDROID_LOG_INFO;
+    __android_log_write(prio, kTag, line.c_str());
+    std::lock_guard<std::mutex> lk(g_log_mtx);
+    if (g_last_log.size() < 8192) {
+        g_last_log += line;
+        g_last_log += '\n';
+    }
+}
+
+std::string TakeLastLog() {
+    std::lock_guard<std::mutex> lk(g_log_mtx);
+    std::string out = g_last_log;
+    g_last_log.clear();
+    return out;
+}
+
+void ClearLastLog() {
+    std::lock_guard<std::mutex> lk(g_log_mtx);
+    g_last_log.clear();
+}
+
+void EnsureBackend() {
+    std::call_once(g_backend_once, []() {
+        llama_backend_init();
+        llama_log_set(CaptureLog, nullptr);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// String marshalling.
+//
+// NewStringUTF interprets its input as *modified* UTF-8: a 4-byte sequence is
+// not valid input there. Japanese/Chinese are 3-byte and would survive, but
+// model output can contain emoji, so decode to UTF-16 and call NewString.
+// ---------------------------------------------------------------------------
+jstring ToJString(JNIEnv * env, const std::string & s) {
+    std::vector<jchar> u16;
+    u16.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        uint32_t cp = 0xFFFD;
+        size_t len = 1;
+        if (c < 0x80) {
+            cp = c;
+        } else if ((c & 0xE0) == 0xC0) {
+            cp = c & 0x1F;
+            len = 2;
+        } else if ((c & 0xF0) == 0xE0) {
+            cp = c & 0x0F;
+            len = 3;
+        } else if ((c & 0xF8) == 0xF0) {
+            cp = c & 0x07;
+            len = 4;
+        } else {
+            cp = 0xFFFD;
+        }
+        if (len > 1) {
+            if (i + len > s.size()) {
+                cp = 0xFFFD;
+                len = 1;
+            } else {
+                for (size_t k = 1; k < len; ++k) {
+                    const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+                    if ((cc & 0xC0) != 0x80) {
+                        cp = 0xFFFD;
+                        len = 1;
+                        break;
+                    }
+                    cp = (cp << 6) | (cc & 0x3F);
+                }
+            }
+        }
+        i += len;
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            cp = 0xFFFD;
+        }
+        if (cp >= 0x10000) {
+            cp -= 0x10000;
+            u16.push_back(static_cast<jchar>(0xD800 + (cp >> 10)));
+            u16.push_back(static_cast<jchar>(0xDC00 + (cp & 0x3FF)));
+        } else {
+            u16.push_back(static_cast<jchar>(cp));
+        }
+    }
+    return env->NewString(u16.data(), static_cast<jsize>(u16.size()));
+}
+
+std::string FromJString(JNIEnv * env, jstring js) {
+    if (js == nullptr) {
+        return {};
+    }
+    const char * raw = env->GetStringUTFChars(js, nullptr);
+    if (raw == nullptr) {
+        return {};
+    }
+    std::string out(raw);
+    env->ReleaseStringUTFChars(js, raw);
+    return out;
+}
+
+// /proc/self/status VmRSS in MB. Same probe as the HarmonyOS build so the
+// numbers are comparable; Debug.MemoryInfo uses a different accounting.
+long RssMb() {
+    FILE * f = fopen("/proc/self/status", "r");
+    if (f == nullptr) {
+        return -1;
+    }
+    char line[256];
+    long kb = -1;
+    while (fgets(line, sizeof(line), f) != nullptr) {
+        if (std::strncmp(line, "VmRSS:", 6) == 0) {
+            long v = 0;
+            if (sscanf(line + 6, "%ld", &v) == 1) {
+                kb = v;
+            }
+            break;
+        }
+    }
+    fclose(f);
+    return kb < 0 ? -1 : (kb / 1024);
+}
+
+// ---------------------------------------------------------------------------
+// One session per process, matching "one library, one class".
+//   run_mtx   : serialises init / free / generate (generate is blocking and
+//               must never overlap another generate or a free).
+//   pub_mtx   : guards the streaming buffer + stats, held only for a memcpy.
+// ---------------------------------------------------------------------------
+struct Session {
+    llama_model *       model = nullptr;
+    llama_context *     ctx   = nullptr;
+    const llama_vocab * vocab = nullptr;
+    llama_sampler *     smpl  = nullptr;
+    llama_batch_ext *   batch = nullptr;
+
+    std::mutex run_mtx;
+    std::mutex pub_mtx;
+
+    std::string partial;        // text generated so far
+    bool        partialDone = true;
+    bool        busy        = false;
+    std::string stats;          // last run, human readable
+
+    std::atomic<bool> stop { false };
+
+    int  nCtx     = kDefaultCtx;
+    int  nThreads = kDefaultThreads;
+    bool repack   = false;
+    long modelBytes = 0;
+    std::string modelPath;
+    std::string modelInfo;
+};
+
+Session g_session;
+
+void FreeLocked() {
+    if (g_session.batch != nullptr) {
+        llama_batch_ext_free(g_session.batch);
+        g_session.batch = nullptr;
+    }
+    if (g_session.smpl != nullptr) {
+        llama_sampler_free(g_session.smpl);
+        g_session.smpl = nullptr;
+    }
+    if (g_session.ctx != nullptr) {
+        llama_free(g_session.ctx);
+        g_session.ctx = nullptr;
+    }
+    if (g_session.model != nullptr) {
+        llama_model_free(g_session.model);
+        g_session.model = nullptr;
+    }
+    g_session.vocab = nullptr;
+    g_session.modelInfo.clear();
+    g_session.modelPath.clear();
+    g_session.modelBytes = 0;
+    std::lock_guard<std::mutex> lk(g_session.pub_mtx);
+    g_session.partial.clear();
+    g_session.partialDone = true;
+    g_session.busy = false;
+}
+
+// Fill a batch with `n` tokens starting at position `pos0`, asking for logits
+// on the last one only (n_outputs_max = 1).
+void SetBatchTokens(llama_batch_ext * batch, const llama_token * tokens, int32_t n, llama_pos pos0) {
+    llama_batch_ext_clear(batch);
+    for (int32_t i = 0; i < n; ++i) {
+        const int32_t idx = llama_batch_ext_add_token(batch, 0, tokens[i]);
+        const llama_pos pos = pos0 + i;
+        llama_batch_ext_set_pos(batch, idx, &pos);
+    }
+    llama_batch_ext_set_output_logits(batch, n - 1, true);
+}
+
+// ---- early stop: the bilingual answer is complete (see napi_init.cpp) ----
+// Only UTF-8 bytes are scanned; the full-width punctuation byte patterns are
+// fixed: U+3002 = E3 80 82, U+FF01 = EF BC 81, U+FF1F = EF BC 9F.
+bool HasSentenceEnd(const std::string & s, size_t from) {
+    for (size_t i = from; i < s.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == '!' || c == '?') {
+            return true;
+        }
+        if (c == 0xE3 && i + 2 < s.size() &&
+            static_cast<unsigned char>(s[i + 1]) == 0x80 &&
+            static_cast<unsigned char>(s[i + 2]) == 0x82) {
+            return true;
+        }
+        if (c == 0xEF && i + 2 < s.size() &&
+            static_cast<unsigned char>(s[i + 1]) == 0xBC &&
+            (static_cast<unsigned char>(s[i + 2]) == 0x81 ||
+             static_cast<unsigned char>(s[i + 2]) == 0x9F)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ShouldStopBilingual(const std::string & out) {
+    const size_t sep = out.find("|||");
+    if (sep == std::string::npos || sep == 0) {
+        return false;
+    }
+    return HasSentenceEnd(out, sep + 3);
+}
+
+// ChatML, byte for byte:
+//   <|im_start|>system\n{sys}<|im_end|>\n
+//   <|im_start|>user\n{user}<|im_end|>\n
+//   <|im_start|>assistant\n<assistant prefix>
+std::string BuildPrompt(const std::string & system, const std::string & user) {
+    std::string p;
+    p.reserve(system.size() + user.size() + 96);
+    p += "<|im_start|>system\n";
+    p += system;
+    p += "<|im_end|>\n";
+    p += "<|im_start|>user\n";
+    p += user;
+    p += "<|im_end|>\n";
+    p += "<|im_start|>assistant\n";
+    p += kAssistantPrefix;
+    return p;
 }
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// nativeInit(modelPath, nCtx, nThreads) -> "" on success, else human readable
+// ---------------------------------------------------------------------------
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
+        JNIEnv * env, jobject /* thiz */, jstring jpath, jint jctx, jint jthreads) {
+    EnsureBackend();
+
+    const std::string path = FromJString(env, jpath);
+    std::lock_guard<std::mutex> lk(g_session.run_mtx);
+    FreeLocked();
+    ClearLastLog();
+
+    // ---- readable? ----
+    FILE * f = fopen(path.c_str(), "rb");
+    if (f == nullptr) {
+        return ToJString(env, "模型文件打不开（unreadable）: " + path +
+                              "\n检查文件是否存在、是否在应用自己的外部目录下。");
+    }
+    long sz = -1;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        sz = ftell(f);
+    }
+    fclose(f);
+    if (sz <= 0) {
+        return ToJString(env, "模型文件长度为 0 或不可读: " + path);
+    }
+    g_session.modelBytes = sz;
+
+    // ---- model params: inherited, including the repack rule ----
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;   // CPU only: no usable GPU backend on Android today
+
+    // use_extra_bufts repacks Q4_K/Q6_K weights into a *second* copy
+    // (malloc, ~= the GGUF size). Q3_K gains nothing from it. Auto rule from
+    // the HarmonyOS build: small models (< 1.7 GB) get it, big ones do not.
+    // Override file is "<full model path>.repack.txt" containing on/off.
+    constexpr long kRepackMaxBytes = 1700L * 1024 * 1024;
+    bool allowRepack = (sz > 0 && sz < kRepackMaxBytes);
+    {
+        const std::string flagPath = path + ".repack.txt";
+        char ov[16] = { 0 };
+        FILE * rf = fopen(flagPath.c_str(), "r");
+        if (rf != nullptr) {
+            if (fgets(ov, sizeof(ov), rf) != nullptr) {
+                const std::string o(ov);
+                if (o.find("off") != std::string::npos) {
+                    allowRepack = false;
+                } else if (o.find("on") != std::string::npos) {
+                    allowRepack = true;
+                }
+            }
+            fclose(rf);
+        }
+    }
+    mp.use_extra_bufts = allowRepack;
+
+    const int nCtx = (jctx > 0) ? static_cast<int>(jctx) : kDefaultCtx;
+    int nThreads = (jthreads > 0) ? static_cast<int>(jthreads) : kDefaultThreads;
+    if (nThreads > 8) {
+        nThreads = 8;
+    }
+
+    LogI("init: model=%s size=%.1fMB n_ctx=%d n_threads=%d n_batch=128 n_ubatch=256 "
+         "n_outputs_max=1 flash_attn=on kv=Q8_0 repack=%s",
+         path.c_str(), sz / 1048576.0, nCtx, nThreads, allowRepack ? "on" : "off");
+
+    const long rssBefore = RssMb();
+    llama_model * model = llama_model_load_from_file(path.c_str(), mp);
+    if (model == nullptr) {
+        const std::string tail = TakeLastLog();
+        LogI("init FAILED: model load");
+        return ToJString(env, "llama_model_load_from_file 失败（不是 GGUF 或与当前 llama.cpp 不兼容）\n" + tail);
+    }
+    {
+        char descBuf[256] = { 0 };
+        llama_model_desc(model, descBuf, sizeof(descBuf));
+        LogI("model loaded: rss=%ldMB (+%ldMB) desc=%s", RssMb(), RssMb() - rssBefore, descBuf);
+    }
+
+    // ---- context params: inherited, with the 3-level KV fallback ----
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx          = nCtx;
+    cp.n_batch        = 128;
+    cp.n_ubatch       = 256;
+    cp.n_outputs_max  = 1;
+    cp.n_threads      = nThreads;
+    cp.n_threads_batch = nThreads;
+    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    cp.type_k = GGML_TYPE_Q8_0;
+    cp.type_v = GGML_TYPE_Q8_0;
+
+    llama_context * ctx = llama_init_from_model(model, cp);
+    const char * kvLevel = "Q8_0";
+    if (ctx == nullptr) {
+        // Some backends refuse quantised KV: fall back to F16, keeping FA on.
+        cp.type_k = GGML_TYPE_F16;
+        cp.type_v = GGML_TYPE_F16;
+        ctx = llama_init_from_model(model, cp);
+        kvLevel = "F16";
+    }
+    if (ctx == nullptr) {
+        // Last resort: whatever the defaults are. Usability beats speed.
+        llama_context_params plain = llama_context_default_params();
+        plain.n_ctx           = nCtx;
+        plain.n_batch         = 128;
+        plain.n_ubatch        = 256;
+        plain.n_outputs_max   = 1;
+        plain.n_threads       = nThreads;
+        plain.n_threads_batch = nThreads;
+        ctx = llama_init_from_model(model, plain);
+        kvLevel = "default";
+    }
+    if (ctx == nullptr) {
+        const std::string tail = TakeLastLog();
+        llama_model_free(model);
+        LogI("init FAILED: context");
+        return ToJString(env, "llama_init_from_model 失败（连默认参数也不行）\n" + tail);
+    }
+
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const int32_t nVocab = llama_vocab_n_tokens(vocab);
+
+    auto sp = llama_sampler_chain_default_params();
+    llama_sampler * smpl = llama_sampler_chain_init(sp);
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(nVocab, 96, 1.3f, 0.0f, 0.0f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.75f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+
+    llama_batch_ext * batch = llama_batch_ext_init(ctx);
+    if (batch == nullptr) {
+        llama_sampler_free(smpl);
+        llama_free(ctx);
+        llama_model_free(model);
+        return ToJString(env, "llama_batch_ext_init 失败");
+    }
+
+    g_session.model   = model;
+    g_session.ctx     = ctx;
+    g_session.vocab   = vocab;
+    g_session.smpl    = smpl;
+    g_session.batch   = batch;
+    g_session.nCtx    = nCtx;
+    g_session.nThreads = nThreads;
+    g_session.repack  = allowRepack;
+    g_session.modelPath = path;
+
+    char desc[256] = { 0 };
+    llama_model_desc(model, desc, sizeof(desc));
+    const uint64_t nParams = llama_model_n_params(model);
+    char info[512];
+    snprintf(info, sizeof(info), "%s | params=%.2fB | file=%.0fMB | kv=%s | repack=%s | threads=%d",
+             desc, nParams / 1e9, sz / 1048576.0, kvLevel, allowRepack ? "on" : "off", nThreads);
+    g_session.modelInfo = info;
+
+    {
+        std::lock_guard<std::mutex> lk2(g_session.pub_mtx);
+        g_session.partialDone = true;
+        g_session.stats = "loaded";
+    }
+    LogI("context ready: kv=%s rss=%ldMB", kvLevel, RssMb());
+    LogI("model info: %s", info);
+    return ToJString(env, "");
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_livetts_android_nativellama_LlamaNative_nativeFree(JNIEnv * /* env */, jobject /* thiz */) {
+    std::lock_guard<std::mutex> lk(g_session.run_mtx);
+    if (g_session.ctx != nullptr) {
+        LogI("free: rss before=%ldMB", RssMb());
+    }
+    FreeLocked();
+}
+
+// ---------------------------------------------------------------------------
+// nativeGenerate(system, user, maxTokens) -> "" on success, else error text.
+// Blocking; must be called from a worker thread.
+// ---------------------------------------------------------------------------
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_livetts_android_nativellama_LlamaNative_nativeGenerate(
+        JNIEnv * env, jobject /* thiz */, jstring jsystem, jstring juser, jint jmax) {
+    const std::string system = FromJString(env, jsystem);
+    const std::string user   = FromJString(env, juser);
+
+    // Inherited clamp: a missing / insane argument falls back to 64.
+    int maxTokens = static_cast<int>(jmax);
+    if (maxTokens <= 0 || maxTokens > 128) {
+        maxTokens = 64;
+    }
+
+    std::lock_guard<std::mutex> lk(g_session.run_mtx);
+    if (g_session.ctx == nullptr) {
+        return ToJString(env, "模型未加载，先调用 nativeInit");
+    }
+
+    {
+        std::lock_guard<std::mutex> lk2(g_session.pub_mtx);
+        if (g_session.busy) {
+            return ToJString(env, "上一次生成还没结束（nativeGenerate 不许并发）");
+        }
+        g_session.busy = true;
+        g_session.partial.clear();
+        g_session.partialDone = false;
+    }
+    g_session.stop.store(false);
+
+    struct BusyGuard {
+        ~BusyGuard() {
+            std::lock_guard<std::mutex> lk(g_session.pub_mtx);
+            g_session.busy = false;
+            g_session.partialDone = true;
+        }
+    } busyGuard;
+
+    const std::string prompt = BuildPrompt(system, user);
+
+    // ---- tokenize (add_special + parse_special, same as the HarmonyOS build) ----
+    const int nPrompt = -llama_tokenize(g_session.vocab, prompt.c_str(),
+                                        static_cast<int32_t>(prompt.size()),
+                                        nullptr, 0, true, true);
+    if (nPrompt <= 0) {
+        return ToJString(env, "tokenize 失败（prompt 为空？）");
+    }
+    std::vector<llama_token> tokens(static_cast<size_t>(nPrompt));
+    if (llama_tokenize(g_session.vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
+                       tokens.data(), nPrompt, true, true) < 0) {
+        return ToJString(env, "tokenize 失败（第二次调用返回负值）");
+    }
+    LogI("generate: promptTokens=%d maxTokens=%d chars=%zu", nPrompt, maxTokens, prompt.size());
+
+    // Full prefill every turn. Qwen3.5 is a hybrid M-RoPE model whose recurrent
+    // state cannot be truncated, so the warm-snapshot optimisation from the
+    // HarmonyOS build is intentionally not ported yet; a 50-token prompt costs
+    // one prefill and keeps this first Android cut obviously correct.
+    llama_memory_clear(llama_get_memory(g_session.ctx), true);
+    llama_sampler_reset(g_session.smpl);
+
+    SetBatchTokens(g_session.batch, tokens.data(), nPrompt, 0);
+    int32_t nTokens = nPrompt;
+
+    std::string output;
+    int  nGenerated = 0;
+    int64_t prefillUs = 0;
+    int64_t decodeUs  = 0;
+    int64_t firstUs   = 0;
+    bool    earlyStop = false;
+    const int64_t tAll0 = ggml_time_us();
+
+    // n_ctx and the loop bound are the same variable on purpose: the HarmonyOS
+    // build had "< 2048" hard-coded next to cp.n_ctx = 2048 and warned that the
+    // two must never drift. Here they cannot.
+    for (int nPos = 0; nPos + nTokens < g_session.nCtx && nGenerated < maxTokens; ) {
+        const int64_t tStep0 = ggml_time_us();
+        ClearLastLog();
+        if (llama_process(g_session.ctx, LLAMA_PROCESS_TYPE_DECODE, g_session.batch) != 0) {
+            const std::string tail = TakeLastLog();
+            return ToJString(env, "llama_process 失败\n" + tail);
+        }
+        nPos += nTokens;
+        const int64_t tStep1 = ggml_time_us();
+        if (nGenerated == 0) {
+            prefillUs = tStep1 - tAll0;   // includes the prefill of the prompt
+        } else {
+            const int64_t dt = tStep1 - tStep0;
+            // Guard against a non-monotonic clock: a negative accumulator used
+            // to print astronomical values in the HarmonyOS build.
+            if (dt > 0 && dt < 60000000LL) {
+                decodeUs += dt;
+            }
+        }
+
+        const llama_token tok = llama_sampler_sample(g_session.smpl, g_session.ctx, -1);
+        if (llama_vocab_is_eog(g_session.vocab, tok)) {
+            break;
+        }
+        char buf[256];
+        const int np = llama_token_to_piece(g_session.vocab, tok, buf, sizeof(buf), 0, true);
+        if (np > 0) {
+            output.append(buf, static_cast<size_t>(np));
+            if (firstUs == 0) {
+                firstUs = ggml_time_us() - tAll0;
+            }
+            // Publish "1|text": a polling reader sees every token boundary.
+            // The reader never blocks the decoder for longer than a memcpy.
+            std::lock_guard<std::mutex> lk2(g_session.pub_mtx);
+            g_session.partial = output;
+        }
+        ++nGenerated;
+
+        // Stop once the bilingual answer is complete: everything after the
+        // first sentence of the Chinese half is discarded by the reply parser,
+        // so dropping it changes no output byte (see napi_init.cpp).
+        if (ShouldStopBilingual(output)) {
+            earlyStop = true;
+            break;
+        }
+        if (g_session.stop.load()) {
+            break;
+        }
+
+        SetBatchTokens(g_session.batch, &tok, 1, nPos);
+        nTokens = 1;
+    }
+
+    {
+        const int64_t totalUs = ggml_time_us() - tAll0;
+        const long long decodePerTok = (nGenerated > 1)
+                ? static_cast<long long>(decodeUs / 1000 / (nGenerated - 1)) : 0;
+        char sbuf[320];
+        snprintf(sbuf, sizeof(sbuf),
+                 "prefill=%lldms decode=%lldms/token first=%lldms n=%d prompt=%d total=%lldms rss=%ldMB early=%d",
+                 static_cast<long long>(prefillUs / 1000), decodePerTok,
+                 static_cast<long long>(firstUs / 1000), nGenerated, nPrompt,
+                 static_cast<long long>(totalUs / 1000), RssMb(), earlyStop ? 1 : 0);
+        std::lock_guard<std::mutex> lk2(g_session.pub_mtx);
+        g_session.stats = sbuf;
+        g_session.partial = output;
+    }
+    LogI("generate done: %s", g_session.stats.c_str());
+    LogI("generate raw output: <<<%s>>>", output.c_str());
+    return ToJString(env, "");
+}
+
+// Streaming read: "<done>|<text>", done=1 while generating, 0 when finished.
+// The 0=done convention is inherited on purpose: downstream code depends on it.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_livetts_android_nativellama_LlamaNative_nativePartial(JNIEnv * env, jobject /* thiz */) {
+    std::string snapshot;
+    bool done = true;
+    {
+        std::lock_guard<std::mutex> lk(g_session.pub_mtx);
+        snapshot = g_session.partial;
+        done = g_session.partialDone;
+    }
+    return ToJString(env, std::string(done ? "0|" : "1|") + snapshot);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_livetts_android_nativellama_LlamaNative_nativeStats(JNIEnv * env, jobject /* thiz */) {
+    std::lock_guard<std::mutex> lk(g_session.pub_mtx);
+    return ToJString(env, g_session.stats);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_livetts_android_nativellama_LlamaNative_nativeStop(JNIEnv * /* env */, jobject /* thiz */) {
+    g_session.stop.store(true);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_livetts_android_nativellama_LlamaNative_nativeRssMb(JNIEnv * /* env */, jobject /* thiz */) {
+    return static_cast<jint>(RssMb());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_livetts_android_nativellama_LlamaNative_nativeModelInfo(JNIEnv * env, jobject /* thiz */) {
+    std::lock_guard<std::mutex> lk(g_session.run_mtx);
+    return ToJString(env, g_session.modelInfo);
+}
+
+// ---------------------------------------------------------------------------
+// Build / backend introspection (kept from the skeleton, unchanged behaviour).
+// ---------------------------------------------------------------------------
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_livetts_android_nativellama_LlamaNative_nativeGetVersion(JNIEnv * env, jobject /* thiz */) {
     const char * version = llama_version();
-    return to_jstring(env, version != nullptr ? std::string(version) : std::string("unknown"));
+    return ToJString(env, version != nullptr ? std::string(version) : std::string("unknown"));
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_livetts_android_nativellama_LlamaNative_nativeGetSystemInfo(JNIEnv * env, jobject /* thiz */) {
     std::string info;
     try {
-        ensure_backend();
+        EnsureBackend();
         const char * raw = llama_print_system_info();
         info = raw != nullptr ? std::string(raw) : std::string("unavailable");
     } catch (...) {
         info = "unavailable (exception while probing backends)";
     }
-    return to_jstring(env, info);
+    return ToJString(env, info);
 }

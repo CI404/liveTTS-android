@@ -47,7 +47,9 @@ add_subdirectory("${LLAMA_CPP_SRC}" "${CMAKE_BINARY_DIR}/llama.cpp")
 add_library(llama_jni SHARED llama_jni.cpp)
 
 target_include_directories(llama_jni PRIVATE "${LLAMA_CPP_SRC}/include")
-target_link_libraries(llama_jni PRIVATE llama)
+# log (liblog) is required by __android_log_print: llama.cpp's own log lines
+# have to reach logcat, otherwise a failed load in the field is invisible.
+target_link_libraries(llama_jni PRIVATE llama log)
 target_compile_features(llama_jni PRIVATE cxx_std_17)
 
 set_target_properties(llama_jni PROPERTIES
