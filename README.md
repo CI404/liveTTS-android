@@ -5,6 +5,8 @@
 
 属于 [**liveTTS**](https://github.com/CI404/liveTTS) 项目的一部分（总览仓库里有完整索引）。
 
+> **想直接装上用？** → [Releases](https://github.com/CI404/liveTTS-android/releases/latest) 下载 `full` 包（约 220 MB，装完打开就有立绘、会说话）。
+
 这是 liveTTS 的 **Android 端**实现。仓库里只有代码与文档 ——
 **角色素材、Live2D SDK、模型权重都不在仓库里**，需要你自己准备（见下）。
 
