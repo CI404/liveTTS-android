@@ -60,3 +60,10 @@ desktop.ini
 *.tmp
 *.bak
 *.log
+
+# ---- 发布产物与签名密钥（绝不入库）----
+releases/
+dist/
+*.jks
+*.keystore
+PASSWORD.txt
