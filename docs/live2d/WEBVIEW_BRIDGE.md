@@ -33,13 +33,13 @@
 
 | 路径 | 行数 | 作用 |
 |---|---|---|
-| `app/src/main/java/com/livetts/android/live2d/Live2DView.kt` | 434 | Compose `AndroidView` 包 WebView；设置、桥、就绪握手、超时、生命周期、加载层、取景参数 |
-| `app/src/main/java/com/livetts/android/live2d/Live2DController.kt` | 251 | Kotlin 门面：`say` / `setMouth` / `setMood` / `playMotion` / `reloadModel` / `applyViewHint` / 探针 |
-| `app/src/main/java/com/livetts/android/live2d/Live2DTestActivity.kt` | 361 | 自测页（面板按钮 + `--es scenario` 脚本 + 结果写文件） |
-| `app/src/main/assets/live2d/index.html` | 37 | Android 薄入口页：脚本路径指回 `../web/`，修 canvas 合成，插探针 |
-| `app/src/main/assets/live2d/probe.js` | 346 | 只读诊断探针（帧计数 / 参数回读 / 渲染快照 / DOM 状态 / hint） |
+| `app/src/main/java/com/livetts/android/live2d/Live2DView.kt` | 489 | Compose `AndroidView` 包 WebView；设置、桥、就绪握手、超时、生命周期、加载层、取景参数 |
+| `app/src/main/java/com/livetts/android/live2d/Live2DController.kt` | 283 | Kotlin 门面：`say` / `setMouth` / `setMood` / `playMotion` / `reloadModel` / `applyViewHint` / 探针 |
+| `app/src/main/java/com/livetts/android/live2d/Live2DTestActivity.kt` | 416 | 自测页（面板按钮 + `--es scenario` 脚本 + 结果写文件） |
+| `app/src/main/assets/live2d/index.html` | 41 | Android 薄入口页：脚本路径指回 `../web/`，修 canvas 合成，插探针 |
+| `app/src/main/assets/live2d/probe.js` | 465 | 只读诊断探针（帧计数 / 参数回读 / 渲染快照 / DOM 状态 / hint） |
 | `docs/live2d/WEBVIEW_BRIDGE.md` | 本文件 | 设计、坑、实测数据、复现命令 |
-| `docs/live2d/screenshots/*.png` | 15 张 | 证据图（见各节引用） |
+| `docs/live2d/screenshots/*.png` | 25 张 | 证据图（见各节引用） |
 
 修改（只有一处，且已在提交 ca18667 里）：
 
@@ -175,6 +175,8 @@ loading 文案**，所以加载层由 Compose 画（`11_loading_overlay.png`）�
 | `setScale(n)` / `reset()` | 同名 | 0.4..4.0 |
 | `reloadModel(url, hint, cb)` | `reloadModel` | 唯一有返回值（true/false）的入口 |
 | `applyViewHint(hint, cb)` | `reloadModel(LIVE2D_MODEL_URL, hint)` | 运行时切取景（会重载模型） |
+| `setRenderPaused(paused, cb)` | `window.vits.setRenderPaused`（优先）→ `__probe.setRenderPaused`（兜底） | 暂停/恢复渲染（`ticker.stop/start`），幂等；暂停保留最后一帧 |
+| `setTargetFps(fps, cb)` | `window.vits.setTargetFps` → `__probe.setTargetFps` | 运行时改渲染帧率上限（1..120，默认 30） |
 | `reloadBuiltinModel(cb)` | 两条语句 | 清 `LIVE2D_MODEL_URL_OVERRIDE` 再重载 |
 
 约定（都在 `Live2DController` 里实现）：
@@ -403,6 +405,90 @@ extract: opaqueSamples=239225, bbox=(0,11)-(1120,1690)
 
 ---
 
+### 6.10 渲染节流（30fps 上限 + 暂停渲染）
+
+**为什么必须做**：角色页常驻全屏 Live2D 时，WebView 渲染进程全速跑（真机 98-120fps）会跟
+llama.cpp / TTS 抢 CPU —— lead 实测同一台小米 15/4B：decode 从 111-130 ms/token 掉到
+**178 ms/token**，1.672 s 的音频播了 **3674 ms**（AudioTrack 饿死）。
+
+实现（两层）：
+
+1. **帧率上限**：`PIXI` 的 `Ticker.maxFPS`（v6 内置节流：`elapsed < 1000/maxFPS` 时直接
+   return，跳过模型更新 + 渲染）。`Live2DView(targetFps = 30)` 通过页面 URL `?fps=30` 在
+   `PIXI.Application` 构造后立刻设置；运行时 `setTargetFps()`。
+2. **暂停渲染**：`ticker.stop()` / `ticker.start()`（PIXI 的 stop 会取消 rAF），幂等。
+   暂停期间画面保留最后一帧（Chromium 合成层保留上一帧），恢复后口型/表情继续。
+
+接口归属（2026-12-12）：正式接口挂在 **`window.vits.setRenderPaused` / `setTargetFps`**
+（Kotlin 侧同名的 `Live2DController` 方法），`window.__probe.*` 与 `__probe.app` 是
+**诊断/兜底通道**（A12 的编排层依赖它，删改前先问）。
+
+实测（真机，app 进程 `top -b -n 2 -d 1`，同一台小米 15）：
+
+| 状态 | 探针 fps | app 进程 CPU% |
+|---|---|---|
+| `--ei fps 120` | 98.3 | **106%** |
+| 默认 30fps | 29.3-30.2 | **45%** |
+| `setRenderPaused(true)` | 0（frames 冻结） | **6%** |
+
+暂停的帧计数证据（`scenario pause`，`frames` 是 `beforeModelUpdate` 次数）：
+
+```
+before-pause  frames=1    tickerRunning=true    paused=false
+PAUSE -> {frames:10, maxFPS:30, ok:true, paused:true, running:false}
+paused-early  frames=10   （5.5 s 后）
+paused        frames=10   tickerRunning=false  params 冻结在 0.657/-0.546/0.97
+RESUME -> {frames:10, maxFPS:30, ok:true, paused:false, running:true}
+resumed       frames=68   （约 2 s 后 = 29 fps，恢复渲染）
+```
+
+暂停时画面保留（截图 `16_paused_keeps_frame.png`：模型正常、面板显示
+`PAUSE -> {paused:true, running:false}`，没有黑屏）。
+
+**30fps 下口型仍然正常**（真机 `scenario all`）：
+
+```
+TRACE[mouth-sweep] n=6 lip={max:1, samples:63} vals=724=0.0 876=0.2 1234=0.45 1579=0.7 1933=1.0 2254=0.0
+TRACE[envelope]   n=36 lip={max:0.987} vals=9512=0.5 9551=0.891 9577=0.987 9611=0.891 9644=0.5 9676=0.283 ...
+```
+
+**端到端（真机，4B，30fps 默认）**：
+
+| 指标 | 120fps（lead 基线） | 30fps（本次） |
+|---|---|---|
+| decode | 178 ms/token | **134 ms/token** |
+| TTS 播放 | 1.672 s 音频播了 3674 ms | **0.708 s 音频播了 694 ms**（≈实时，playWall 730 ms） |
+
+> 这一轮 4B 的 prefill 是 14.6 s（warm=build，A9 的 warm 快照没命中），不影响 decode/播放两项对比。
+> 「暂停期间 decode 是否回到 111 ms」需要编排层在生成时真的暂停（A12 正在接），本次没测到；
+> 但 CPU 从 106% → 45% → 6% 已经说明抢 CPU 的源头被掐掉了。
+
+### 6.11 气泡位置（用户反馈「对话框太上面」）
+
+资产 `style.css:12` 的 `.bubble { top: 8% }` 是桌面/横屏的设计，手机竖屏 full 取景下贴在屏幕
+最上面。覆盖层 `index.html` 用 `#bubble { top: 58%; }` 覆盖（只改 top，`.bubble.hidden` 的
+`translateY(-6px)` 淡出动画保持原样）。
+
+**实现坑**：把 `#stage` 改成 `position: fixed` 之后，实测 `document.documentElement/body` 的
+盒高是 0（`__probe.info().bubble` 里 `htmlH:0 bodyH:0`），于是 `top: 54%` 会解析成 0px ——
+气泡又贴回屏幕顶上。所以 JS 用 `window.innerHeight` 算成 **px** 再写 `style.top`
+（`probe.js` 的 `layoutBubble()`，监听 resize，`?bubble=` / `setBubbleTop()` 可调）。
+
+三个候选（模拟器 1080x2400，read_image 已看过）：
+
+| 候选 | 截图 | 观感 |
+|---|---|---|
+| 54% | `bubble_54.png` | 气泡顶边压住下巴，蝴蝶结只被压到顶边；离脸最近 |
+| **58%（默认）** | `bubble_58.png`、`bubble_default_58.png` | 气泡顶边刚好在下巴下方，不压脸；覆盖领口与蝴蝶结上半 |
+| 64% | `bubble_64.png` | 离脸更远，覆盖蝴蝶结更多，像"飘在胸前" |
+
+**推荐 58%**：不压脸（54% 会切到下巴）、比 64% 更贴近角色（读起来像对她说的）、长文本
+（40 个汉字，`bubble_58_long.png`）气泡高 165 px，从 58% 长到 77.6%，离底部输入区（约 88%）
+还有余量、不会顶出屏幕。一行的改法：`probe.js` 的 `bubblePct` 与 `index.html` 的
+`#bubble { top: ... }` 同一个数。
+
+---
+
 ## 7. 已知限制
 
 1. **模拟器性能不代表真机**：SwiftShader 下 14-15 fps，贴图上传慢；真机 117-120 fps。
@@ -421,6 +507,10 @@ extract: opaqueSamples=239225, bbox=(0,11)-(1120,1690)
 6. 只做竖屏取景验证；横屏/分屏未测（资产的 `layout()` 有 1.5 s 轮询兜底，理论上可用）。
 7. `hint=full` 在 1080x2400 上角色完整但两侧长发贴边；需要更多留白时用 `setScale(0.9)`。
 8. 正式 App 接入时建议删掉 `AndroidManifest.xml` 里的 `Live2DTestActivity`（exported=true 的测试入口）。
+9. **`window.__probe.*` 与 `__probe.app` 是诊断/兜底通道**：A12 的编排层在正式接口缺席时会退回
+   `__probe.app.ticker.stop()/start()`，删/改名前先确认没人依赖（2026-12-12 已发生过一次）。
+10. 气泡默认 `58%` 是按 1080x2400 竖屏调的；更矮/更宽的屏幕如果要重调，改
+    `probe.js` 的 `bubblePct` 与 `index.html` 的 `#bubble { top }` 两处（同一个数）。
 
 ---
 
@@ -433,9 +523,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-apk.ps1
 # 装包（真机 53abbb42 / 模拟器 emulator-5554）
 adb -s 53abbb42 install -r -d app\build\outputs\apk\debug\app-debug.apk
 
-# 自测页：--es scenario mouth|lip|mood|say|diag|reload|shot|all|dom|snap|capture|webglprobe|canvasbg
-#         --es hint full|bust
+# 自测页：--es scenario mouth|lip|mood|say|diag|reload|pause|shot|bubble|all|dom|snap|capture|webglprobe|canvasbg
+#         --es hint full|bust   --ei fps 30   --es bubble 54|58|64   --ez long true
 adb -s 53abbb42 shell am start -n com.livetts.android/.live2d.Live2DTestActivity --es scenario all --es hint full
+
+# 渲染节流的临时控制（debuggable 构建里的动态广播；A12 正式接线后就不需要了）
+adb -s 53abbb42 shell am broadcast -a com.livetts.android.DEBUG_RENDER_PAUSE --ez paused true
+adb -s 53abbb42 shell am broadcast -a com.livetts.android.DEBUG_RENDER_FPS --ei fps 120
 
 # 看日志（结果也会写进应用私有目录，logcat 被清也能取回）
 adb -s 53abbb42 logcat -s LivettsLive2D

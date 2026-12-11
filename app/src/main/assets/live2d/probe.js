@@ -252,16 +252,40 @@
   setTimeout(wrapVits, 0);
 
   /**
-   * 气泡纵向位置（占视口高度百分比）。资产 style.css 的 `.bubble { top: 8% }` 是给桌面/横屏的，
-   * 手机竖屏 full 取景下会贴在屏幕最上面、离角色很远。产品默认值写在 index.html 的内联 CSS
-   * （`#bubble { top: 54%; }`）；这个函数只给自测页做候选值对比用（诊断通道）。
+   * 气泡纵向位置（占视口高度百分比，默认 54）。
+   *
+   * 为什么用 px 而不是 CSS 百分比：这页把 `#stage` 改成 `position: fixed` 之后，实测
+   * `document.documentElement/body` 的盒高是 0（htmlH/bodyH=0，见 __probe.info().bubble），
+   * 于是 `.bubble { top: 54% }` 会解析成 0px —— 气泡又贴回屏幕顶上。用 `window.innerHeight`
+   * 算成 px 再写 `style.top` 就与包含块高度无关，稳定。
+   * 产品默认值写在 index.html 的 CSS 里（no-JS 兜底），JS 这里再按窗口高度落到 px。
    */
+  var bubblePct = 58;
+  try {
+    var bm = /[?&]bubble=(\d{1,2})/.exec(window.location.search || '');
+    if (bm) {
+      var bp = parseInt(bm[1], 10);
+      if (bp >= 0 && bp <= 90) { bubblePct = bp; }
+    }
+  } catch (e) { /* 忽略 */ }
+
+  function layoutBubble() {
+    var el = document.getElementById('bubble');
+    if (!el) { return; }
+    el.style.top = Math.round((window.innerHeight || 800) * bubblePct / 100) + 'px';
+  }
+  P.layoutBubble = layoutBubble;
+  window.addEventListener('resize', layoutBubble);
+  setTimeout(layoutBubble, 0);
+  setTimeout(layoutBubble, 1200); // 视口尺寸在 WebView 首帧后可能才稳定
+
   P.setBubbleTop = function (pct) {
     var el = document.getElementById('bubble');
     if (!el) { return 'no-bubble'; }
     var v = parseFloat(pct);
     if (!(v >= 0 && v <= 90)) { v = 54; }
-    el.style.top = v + '%';
+    bubblePct = v;
+    layoutBubble();
     return el.style.top;
   };
 
@@ -358,6 +382,33 @@
       paused: P.paused,
       tickerRunning: !!(P.app && P.app.ticker && P.app.ticker._requestId),
       maxFpsActual: (P.app && P.app.ticker) ? P.app.ticker.maxFPS : -1,
+      bubble: (function () {
+        var el = document.getElementById('bubble');
+        if (!el) { return null; }
+        var cs = window.getComputedStyle(el);
+        var r = el.getBoundingClientRect();
+        return {
+          styleTop: el.style.top || '(none)',
+          computedTop: cs.top,
+          rectTop: Math.round(r.top),
+          rectHeight: Math.round(r.height),
+          viewportH: window.innerHeight,
+          position: cs.position,
+          display: cs.display,
+          offsetParent: el.offsetParent ? (el.offsetParent.tagName + '#' + (el.offsetParent.id || '')) : null,
+          bodyH: Math.round(document.body.getBoundingClientRect().height),
+          htmlH: Math.round(document.documentElement.getBoundingClientRect().height),
+          bodyPosition: window.getComputedStyle(document.body).position,
+          compatMode: document.compatMode,
+          sheets: Array.prototype.map.call(document.styleSheets, function (s) {
+            try {
+              return (s.href ? s.href.split('/').pop() : 'inline') + ':' + s.cssRules.length;
+            } catch (e) {
+              return (s.href ? s.href.split('/').pop() : 'inline') + ':blocked';
+            }
+          })
+        };
+      })(),
       lip: { min: P.lip.min, max: P.lip.max, samples: P.lip.samples, last: P.lip.last },
       params: P.params,
       paramCheck: P.paramCheck,

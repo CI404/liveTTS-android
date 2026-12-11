@@ -79,7 +79,7 @@ class Live2DTestActivity : ComponentActivity() {
     private var viewHint = "full"
     private var targetFps = 30
     private var renderPaused = false
-    private var bubbleTop = "54"
+    private var bubbleTop = "58"
     private var useLongText = false
     private val main = Handler(Looper.getMainLooper())
 
@@ -91,7 +91,7 @@ class Live2DTestActivity : ComponentActivity() {
         val fpsInt = intent?.getIntExtra(EXTRA_FPS, 0) ?: 0
         val fpsText = intent?.getStringExtra(EXTRA_FPS)?.trim()?.toIntOrNull() ?: 0
         targetFps = (if (fpsInt > 0) fpsInt else if (fpsText > 0) fpsText else 30).coerceIn(1, 120)
-        bubbleTop = intent?.getStringExtra(EXTRA_BUBBLE)?.trim()?.takeIf { it.isNotEmpty() } ?: "54"
+        bubbleTop = intent?.getStringExtra(EXTRA_BUBBLE)?.trim()?.takeIf { it.isNotEmpty() } ?: "58"
         useLongText = intent?.getBooleanExtra(EXTRA_LONG, false) == true
         log("=== Live2DTestActivity onCreate, scenario=${pendingScenario ?: "-"} hint=$viewHint fps=$targetFps bubble=$bubbleTop long=$useLongText ===")
         setContent {
