@@ -19,7 +19,7 @@
 | `persona/IntentRouter.kt` | 446 | 9 条意图正则 + `hasTimeWord` 3 条 + 台词模板 + `jaNum/jaMinute/jaHour` | `IntentRouter.ets:13-254` |
 | `persona/TtsText.kt` | 144 | `normalize` / `split`（40/硬切 80）/ 常量（30/40/80 对照） | `TtsText.ets:15-82` |
 | `persona/LineBank.kt` | 417 | 懒加载卡内 `lines.json` + 内置兜底台词 | `Index.ets:27-28,765-783` |
-| `test/.../persona/*Test.kt` | 6 个文件 113 用例 | 见 §4 | — |
+| `test/.../persona/*Test.kt` | 6 个文件 114 用例 | 见 §4 | — |
 | `test/.../persona/PersonaDeviceSelfTest.kt` | 174 | 真机/模拟器 `app_process` 自检入口（**不进 APK**） | — |
 
 ---
@@ -161,7 +161,7 @@ testImplementation("junit:junit:4.13.2")
 
 ## 4. 验证
 
-### 4.1 JVM 单测（113 用例，全绿）
+### 4.1 JVM 单测（114 用例，全绿）
 
 ```
 .\gradlew.bat testDebugUnitTest --console=plain    ->  BUILD SUCCESSFUL
@@ -170,9 +170,9 @@ IntentRouterTest        26   0 failed
 JaNumeralsTest          10   0 failed
 LineBankTest            16   0 failed
 PersonaPromptsTest      16   0 failed
-ReplyParserTest         34   0 failed
+ReplyParserTest         35   0 failed
 TtsTextTest             11   0 failed
-TOTAL                  113   0 failed, 0 skipped
+TOTAL                  114   0 failed, 0 skipped
 ```
 
 明细落盘：`docs/persona/evidence/a11-unittest-summary.txt`。
@@ -223,22 +223,32 @@ adb -s <serial> shell app_process -Djava.class.path=/data/local/tmp/a11/a11-pers
 
 ### 4.3 真实模型输出 → `ReplyParser`（模拟器 2B，端到端那一步）
 
-用 App 现有聊天页跑了一次真实生成（尚未接线，走的还是 chat 页自己的裸 prompt）：
+用 App 现有聊天页跑了两次真实生成（尚未接线，走的还是 chat 页自己的裸 prompt）：
 
 ```
+# 第一次（16:50）
 I LivettsChat: load result: err=none info=qwen35 2B Q4_K - Medium | params=1.88B | file=1222MB | kv=Q8_0 | repack=on | threads=4 | warm=on rss=1488MB
 I LivettsChat: send: おはよう
 I LivettsChat: generate done: err=none raw=<<<ふん、遅いわよ。|||哼，好慢啊。>>>
    stats=prefill=4170ms decode=94ms/token first=4173ms n=15 prompt=93 reuse=75 total=5510ms rss=1522MB early=1 warm=build
+
+# 第二次（16:53，进程重启后的独立一次）
+I LivettsChat: generate done: err=none raw=<<<ふん、遅いわよ。|||哼，好慢啊。(>>>
+   stats=prefill=3901ms decode=93ms/token first=3903ms n=15 prompt=93 reuse=75 total=5222ms rss=1657MB early=1 warm=build
 ```
 
-把这段**真实输出**写到 `/data/local/tmp/a11/persona-raw.txt` 后再跑自检，
-`ReplyParser.parse` 得到 `jp="ふん、遅いわよ。" zh="哼，好慢啊。"`，
-整体 `checks=43 failures=0 elapsed=136ms`：
+第二次的尾部多了一个**孤立的左括号** `(` —— 这正是解析层要挡的残留：
+`ReplyParser.parse` 拿到 `jp="ふん、遅いわよ。" zh="哼，好慢啊。"`（括号被首句截断挡掉），
+而 App 现在的 `splitBilingual` 会把它留在中文里（截图里能看到 `中：哼，好慢啊。(`）。
+这个真实样本已经补成回归用例 `ReplyParserTest.realModelTrailingBracketResidueIsDropped`。
+
+把真实输出写到 `/data/local/tmp/a11/persona-raw.txt` 后再跑自检：
+`checks=43 failures=0`（真机解析这一环在设备上也是过的）。
 
 - stdout：`docs/persona/evidence/a11-selftest-emulator-realmodel-stdout.txt`
 - 聊天页 logcat：`docs/persona/evidence/a11-chat-logcat-emulator.txt`
-- 聊天页截图（模型回「ふん、遅いわよ。|||哼，好慢啊。」）：`docs/persona/evidence/a11-chat-real-2b-emulator.png`
+- 聊天页截图（模型回「ふん、遅いわよ。|||哼，好慢啊。(」+ App 自己的日/中拆行）：
+  `docs/persona/evidence/a11-chat-real-2b-emulator.png`
 
 ### 4.4 装机
 

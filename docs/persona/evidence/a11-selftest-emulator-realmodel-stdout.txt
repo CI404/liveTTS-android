@@ -34,8 +34,8 @@ A11|
 A11|== ③ 普通寒暄 -> 交给 LLM，再用 ReplyParser 解析真实输出 ==
 A11|  input="你好呀，今天也要加油哦" intent=none（none = 正确，交 LLM）
 A11|  PASS  寒暄 -> NONE（才轮到 LLM）
-A11|  使用真实模型输出：17 字符
-A11|  raw="ふん、遅いわよ。|||哼，好慢啊。"
+A11|  使用真实模型输出：18 字符
+A11|  raw="ふん、遅いわよ。|||哼，好慢啊。("
 A11|    -> jp="ふん、遅いわよ。" zh="哼，好慢啊。" done=true
 A11|  PASS  解析出日语台词（raw 前 12 字：ふん、遅いわよ。|||哼）
 A11|  PASS  日语侧不含分隔符
@@ -66,7 +66,7 @@ A11|  PASS  有句末标点才算完整句
 A11|
 A11|== ④ 台词库（懒加载 + 内置兜底） ==
 A11|  [lines] [lines] loaded 10 lines from /data/local/tmp/a11/card
-A11|  卡片台词：10 条（0ms）source=card:/data/local/tmp/a11/card (10 lines)
+A11|  卡片台词：10 条（1ms）source=card:/data/local/tmp/a11/card (10 lines)
 A11|  第一条：key=hello text=こんにちは、指揮官。 zh=你好，指挥官。
 A11|  PASS  真卡读出 >=5 条台词
 A11|  PASS  第一条有日语文本
@@ -88,5 +88,5 @@ A11|  PASS  按句末标点切成 3 段
 A11|  normalize -> "ふん、 遅いわ。"
 A11|  PASS  全角空格/多余空白被压成半角单空格
 A11|
-A11|===== checks=43 failures=0 elapsed=136ms =====
+A11|===== checks=43 failures=0 elapsed=160ms =====
 A11|RESULT: OK
