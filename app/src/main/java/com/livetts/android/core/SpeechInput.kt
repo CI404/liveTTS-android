@@ -104,6 +104,29 @@ object SpeechInput {
     private const val KEY_ALLOW_ONLINE = "asr.allowOnline"
     private const val KEY_OFFLINE_ONLY = "asr.offlineOnly"
     private const val KEY_LANGUAGE = "asr.language"
+    private const val KEY_UNUSABLE = "asr.unusable"
+
+    /**
+     * 本机系统语音识别是否已被确认"不可用"（真机上语言包对第三方 App 拒绝：code=11/12/13）。
+     *
+     * 用户已决定改用手**键盘自带的语音输入**，所以这个标记只用于把按钮变成"引导"，
+     * **引擎代码保留**：换一台有可用端侧识别的设备，清掉这个标记就能继续用。
+     */
+    fun markedUnusable(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_UNUSABLE, false)
+
+    fun markUnusable(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_UNUSABLE, true).apply()
+        Log.i(TAG, "marked unusable: 本机系统语音识别对第三方 App 不可用（改走键盘麦克风引导）")
+    }
+
+    fun clearUnusable(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_UNUSABLE, false).apply()
+    }
+
 
     /** 识别语言：`zh`（默认）/ `ja` / `auto`。 */
     fun languageMode(context: Context): String =

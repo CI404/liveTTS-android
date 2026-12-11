@@ -44,7 +44,7 @@ fun Live2DSmoothnessRow(modifier: Modifier = Modifier) {
             fontSize = 15.sp,
         )
         Text(
-            text = "待机与说话时 $fps fps；生成回复期间自动暂停（画面不动，省 CPU）",
+            text = "待机与说话时 $fps fps；生成回复期间降到 20 fps（人物继续动，同时给推理让出 CPU）",
             color = Color(0xFF8A93A3),
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),

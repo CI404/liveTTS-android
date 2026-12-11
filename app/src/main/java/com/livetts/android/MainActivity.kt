@@ -136,6 +136,10 @@ enum class Screen(val parent: Screen?) {
  *  3. 模型/语音/口型全部走进程级单例（[LlmSession] / [ConversationController]），
  *     界面只读状态、只发命令 —— 切页不该有任何重载（门禁 A）。
  */
+
+/** 本机系统语音识别不可用时的引导（用户选"用键盘自带的语音输入"，零代码方案）。 */
+private const val KEYBOARD_MIC_HINT =
+    "这台手机的系统语音识别用不了；点输入框，用键盘上的麦克风键说话。"
 class MainActivity : ComponentActivity() {
 
     /** 当前界面（一级默认角色页） */
@@ -780,6 +784,10 @@ private fun CharacterOverlay(
     var listening by remember { mutableStateOf(false) }
     var speechHint by remember { mutableStateOf<String?>(null) }
     var micDenied by remember { mutableStateOf(false) }
+    // 当前设备（小米 HyperOS）没有第三方可用的识别服务 → 按钮置灰；引擎保留以便其它设备可用
+    var asrUnusable by remember {
+        mutableStateOf(SpeechInput.markedUnusable(context) || !speechAvailable)
+    }
     var showConsent by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -811,8 +819,20 @@ private fun CharacterOverlay(
 
             override fun onError(human: String, code: Int) {
                 listening = false
-                if (code == android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) micDenied = true
-                speechHint = human
+                if (code == android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    micDenied = true
+                } else if (code == android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                    code == android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                    code == 11
+                ) {
+                    // 端侧与云端都拒绝这台机器 → 记住并改走键盘麦克风引导
+                    SpeechInput.markUnusable(context)
+                    asrUnusable = true
+                    speechHint = KEYBOARD_MIC_HINT
+                    Log.w(TAG, "mic: system ASR unusable (code=$code: $human) -> keyboard guidance")
+                } else {
+                    speechHint = human
+                }
             }
 
             override fun onState(l: Boolean) {
@@ -844,13 +864,21 @@ private fun CharacterOverlay(
     }
 
     fun onMicTap() {
+        // 本机系统语音识别已确认不可用（真机 code=11/12/13）→ 不再尝试、不弹同意框，直接引导
+        if (SpeechInput.markedUnusable(context) || !speechAvailable) {
+            listening = false
+            speechHint = KEYBOARD_MIC_HINT
+            Log.i(TAG, "mic: guidance (system ASR unavailable on this device)")
+            return
+        }
         if (listening) {
             speechHint = "正在整理…"
             SpeechInput.stop()
             return
         }
         if (!speechAvailable) {
-            speechHint = "这台设备没有可用的语音识别服务（端侧与在线都不可用）"
+            // 用户决策：本机系统语音识别用不了 → 引导用户用键盘自带的麦克风键（零代码方案）
+            speechHint = KEYBOARD_MIC_HINT
             return
         }
         if (!SpeechInput.hasMicPermission(context)) {
@@ -992,7 +1020,7 @@ private fun CharacterOverlay(
                                 colors.surfaceVariant
                             },
                         )
-                        .clickable { onMicTap() },
+                        .clickable(enabled = !asrUnusable) { onMicTap() },
                     contentAlignment = Alignment.Center,
                 ) {
                     androidx.compose.foundation.Image(
@@ -1000,7 +1028,7 @@ private fun CharacterOverlay(
                         contentDescription = if (listening) "正在听" else "语音输入",
                         colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
                             when {
-                                !speechAvailable -> colors.onSurfaceVariantSummary.copy(alpha = 0.4f)
+                                asrUnusable -> colors.onSurfaceVariantSummary.copy(alpha = 0.3f)
                                 listening -> colors.primary
                                 micDenied -> colors.error.copy(alpha = 0.7f)
                                 else -> colors.onSurfaceVariantSummary
@@ -1362,6 +1390,14 @@ private fun SettingsScreen(
             SmallTitle("语音输入")
             Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!SpeechInput.isAvailable(context) || SpeechInput.markedUnusable(context)) {
+                        Text(
+                            text = "本机不支持系统语音识别；可用键盘上的麦克风键输入。" +
+                                "下面的选项是为有可用识别服务的设备准备的。",
+                            fontSize = 11.sp,
+                            color = colors.error,
+                        )
+                    }
                     // 识别语言：中文（默认）/ 日本語 / 自动
                     var asrLang by remember { mutableStateOf(SpeechInput.languageMode(context)) }
                     Text(
