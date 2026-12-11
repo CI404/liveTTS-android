@@ -42,6 +42,7 @@ object ReminderScheduler {
     const val EXTRA_SLOT_KEY = "livetts.slot_key"
     const val EXTRA_TITLE = "livetts.title"
     const val EXTRA_TEXT = "livetts.text"
+    const val EXTRA_SEQ = "livetts.oneshot_seq"
 
     private const val REQUEST_BASE_SLOT = 1000     // 槽位：1000 + id
     private const val REQUEST_BASE_ONESHOT = 2000  // 一次性：2000 + seq
@@ -353,6 +354,90 @@ object ReminderScheduler {
      * 超限返回 E_TOO_FAR / E_TOO_SOON 让调用方如实告诉用户，
      * **绝不静默截断** —— 截断等于用户以为设上了、时间被偷偷改过，是另一种假成功。
      */
+    /**
+     * 排一条一次性提醒**并记账**（用户报"设了看不到也取消不了"的修复）。
+     *
+     * 与 [scheduleOneShot] 的区别：分配单调递增的 seq、成功后写进 `reminders.json` 的
+     * `pending` 数组 —— 提醒页因此能列出并取消它，开机后也能重排。
+     */
+    fun scheduleOneShotRecorded(
+        context: Context,
+        triggerAtMillis: Long,
+        title: String,
+        text: String,
+        asAlarmClock: Boolean = false,
+    ): ScheduleResult {
+        val seq = ReminderStore.allocateSeq(context)
+        val requestCode = requestCodeForOneShot(seq)
+        val r = scheduleOneShot(
+            context, requestCode, triggerAtMillis, title, text,
+            asAlarmClock = asAlarmClock, seq = seq,
+        )
+        if (r is ScheduleResult.Ok) {
+            val err = ReminderStore.addPending(
+                context, PendingOneShot(seq, triggerAtMillis, title, text),
+            )
+            if (err != null) {
+                ReminderConfig.log("一次性提醒排上了但没记账：$err（界面看不到，重启会丢）")
+            } else {
+                ReminderConfig.log("一次性提醒已排定并记账：seq=$seq at=$triggerAtMillis \"$text\"")
+            }
+        }
+        return r
+    }
+
+    /** 取消一条一次性提醒（PendingIntent 用同一个 requestCode 撤销）并删除记账。 */
+    fun cancelOneShot(context: Context, entry: PendingOneShot): Boolean {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val req = requestCodeForOneShot(entry.seq)
+        return try {
+            val i = Intent(context, ReminderReceiver::class.java).apply {
+                action = ACTION_FIRE_ONESHOT
+                putExtra(EXTRA_TITLE, entry.title)
+                putExtra(EXTRA_TEXT, entry.text)
+                putExtra(EXTRA_SEQ, entry.seq)
+            }
+            val pi = PendingIntent.getBroadcast(
+                context, req, i,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val cancelled = pi != null
+            pi?.cancel()
+            am?.cancel(if (pi != null) pi else PendingIntent.getBroadcast(
+                context, req, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            ))
+            ReminderStore.removePending(context, entry.seq)
+            ReminderConfig.log(
+                "取消一次性提醒 seq=${entry.seq} at=${entry.at} pendingIntentExists=$cancelled",
+            )
+            true
+        } catch (t: Throwable) {
+            ReminderConfig.log("取消一次性提醒失败 seq=${entry.seq}: ${t.javaClass.simpleName} ${t.message}")
+            false
+        }
+    }
+
+    /** 开机/升级后重排未来的一次性提醒（保持同一个 seq，身份不变）。 */
+    fun rescheduleOneShot(context: Context, entry: PendingOneShot): Boolean {
+        val r = scheduleOneShot(
+            context,
+            requestCodeForOneShot(entry.seq),
+            entry.at,
+            entry.title,
+            entry.text,
+            seq = entry.seq,
+        )
+        return when (r) {
+            is ScheduleResult.Ok -> {
+                ReminderConfig.log("重排一次性提醒 seq=${entry.seq} at=${entry.at} 成功")
+                true
+            }
+            is ScheduleResult.Failed -> {
+                ReminderConfig.log("重排一次性提醒 seq=${entry.seq} 失败：${r.code} ${r.message}")
+                false
+            }
+        }
+    }
     fun scheduleOneShot(
         context: Context,
         requestCode: Int,
@@ -360,7 +445,9 @@ object ReminderScheduler {
         title: String,
         text: String,
         asAlarmClock: Boolean = false,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        /** 一次性序号（写进 Intent，触发时删 pending 条目）；-1 = 不记账的旧调用点 */
+        seq: Int = -1,
     ): ScheduleResult {
         if (triggerAtMillis - nowMillis > ReminderConfig.ONESHOT_MAX_AHEAD_MS) {
             return ScheduleResult.Failed(

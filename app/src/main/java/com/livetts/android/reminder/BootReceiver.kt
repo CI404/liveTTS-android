@@ -34,6 +34,15 @@ class BootReceiver : BroadcastReceiver() {
                     "重排完成：alive=${r.alive} repaired=${r.repaired} " +
                         "failed=${r.failed} missed=${r.missed} firstError=${r.firstError}"
                 )
+                // 一次性提醒在重启后会丢（AlarmManager 不持久化）→ 按 pending 重排未来条目；
+                // 已过期的留在列表里显示「已过期」，用户可手动取消
+                val loaded = ReminderStore.load(appContext)
+                val now = System.currentTimeMillis()
+                val future = loaded.pending.filter { it.at > now }
+                val expired = loaded.pending.size - future.size
+                var reOk = 0
+                for (p in future) if (ReminderScheduler.rescheduleOneShot(appContext, p)) reOk++
+                ReminderConfig.log("一次性提醒重排：future=${future.size} ok=$reOk expired=$expired")
             } catch (t: Throwable) {
                 ReminderConfig.log("重排异常：${t.javaClass.simpleName} ${t.message}")
             } finally {
