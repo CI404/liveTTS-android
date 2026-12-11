@@ -36,7 +36,7 @@
 | `app/src/main/java/com/livetts/android/live2d/Live2DView.kt` | 434 | Compose `AndroidView` 包 WebView；设置、桥、就绪握手、超时、生命周期、加载层、取景参数 |
 | `app/src/main/java/com/livetts/android/live2d/Live2DController.kt` | 251 | Kotlin 门面：`say` / `setMouth` / `setMood` / `playMotion` / `reloadModel` / `applyViewHint` / 探针 |
 | `app/src/main/java/com/livetts/android/live2d/Live2DTestActivity.kt` | 361 | 自测页（面板按钮 + `--es scenario` 脚本 + 结果写文件） |
-| `app/src/main/assets/live2d/index.html` | 45 | Android 薄入口页：脚本路径指回 `../web/`，修 canvas 合成，插探针 |
+| `app/src/main/assets/live2d/index.html` | 37 | Android 薄入口页：脚本路径指回 `../web/`，修 canvas 合成，插探针 |
 | `app/src/main/assets/live2d/probe.js` | 346 | 只读诊断探针（帧计数 / 参数回读 / 渲染快照 / DOM 状态 / hint） |
 | `docs/live2d/WEBVIEW_BRIDGE.md` | 本文件 | 设计、坑、实测数据、复现命令 |
 | `docs/live2d/screenshots/*.png` | 15 张 | 证据图（见各节引用） |
