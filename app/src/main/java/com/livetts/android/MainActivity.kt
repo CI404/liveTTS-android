@@ -49,6 +49,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.chat.ChatScreen
 import com.livetts.android.core.ConversationController
+import java.io.File
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import com.livetts.android.core.CardStore
 import com.livetts.android.core.Live2DSink
 import com.livetts.android.core.LlmSession
 import com.livetts.android.live2d.Live2DController
@@ -154,6 +158,9 @@ class MainActivity : ComponentActivity() {
         handleReminderIntent(intent)
         handleDebugIntent(intent)
         installReminderSayProvider()
+        // 启动时把上次选中的角色卡应用上（台词库 + 人格）；没有 active 卡就是内置
+        val restoredCard = CardStore.applyActive(this)
+        Log.i(TAG, "active card at boot: ${restoredCard?.id ?: "builtin"}")
         val report = probeBackend()
         report.forEach { Log.i(TAG, it) }
         setContent {
@@ -365,6 +372,40 @@ class MainActivity : ComponentActivity() {
             Log.i(TAG, "debug: switch model want=$want hit=${hit?.name}")
             if (hit != null) LlmSession.switchModel(this, hit.path)
         }
+        // 调试通道：导入/切换角色卡（自动化验收用）。
+        //   --es livetts.debug.cardimport hk416_full.lcard   （从 lcard-import/ 导入）
+        //   --es livetts.debug.card hk416                    （切换到已导入的卡）
+        //   --es livetts.debug.card builtin                  （切回内置）
+        val cardImport = intent?.getStringExtra(EXTRA_DEBUG_CARD_IMPORT)
+        if (!cardImport.isNullOrBlank()) {
+            val raw = cardImport.trim()
+            // 绝对路径直接导入（adb push 到 /data/local/tmp 的场景）；否则按 importDir 解析
+            val f = if (raw.startsWith("/")) File(raw) else File(CardStore.importDir(this), raw)
+            Log.i(TAG, "debug: card import ${f.absolutePath}")
+            Thread({
+                val r = CardStore.import(this, f)
+                Log.i(TAG, "debug: card import result -> ${describeImport(r)}")
+            }, "livetts-card-debug-import").start()
+        }
+        val cardWant = intent?.getStringExtra(EXTRA_DEBUG_CARD)
+        if (!cardWant.isNullOrBlank()) {
+            if (cardWant.trim().equals("builtin", ignoreCase = true)) {
+                CardStore.switchToBuiltin(this)
+                Log.i(TAG, "debug: card -> builtin, lines=${com.livetts.android.persona.LineBank.source()}")
+            } else {
+                val hit = CardStore.list(this).firstOrNull { it.id == cardWant.trim() }
+                if (hit == null) {
+                    Log.w(TAG, "debug: card not found: ${cardWant.trim()}")
+                } else {
+                    CardStore.switchTo(this, hit)
+                    Log.i(
+                        TAG,
+                        "debug: card -> ${hit.id}, lines=${com.livetts.android.persona.LineBank.source()}, " +
+                            "persona=${ConversationController.personaSource()}",
+                    )
+                }
+            }
+        }
         // A/B 用：`/no_think` 放哪。`--es livetts.debug.nothink both|user|system|none`
         val noThink = intent?.getStringExtra(EXTRA_DEBUG_NOTHINK)
         if (!noThink.isNullOrBlank()) {
@@ -389,6 +430,12 @@ class MainActivity : ComponentActivity() {
             Log.i(TAG, "debug: contextMode=$mode")
             ConversationController.setContextMode(mode)
         }
+    }
+
+    /** 调试用：把导入结果压成一行。 */
+    private fun describeImport(r: CardStore.ImportResult): String = when (r) {
+        is CardStore.ImportResult.Ok -> "OK id=${r.card.id} name=${r.card.name} entries=${r.entries} bytes=${r.bytes}"
+        is CardStore.ImportResult.Failed -> "FAILED ${r.message}"
     }
 
     private fun isDebuggable(): Boolean =
@@ -572,6 +619,8 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_CONTEXT = "livetts.debug.context"
         const val EXTRA_DEBUG_NOTHINK = "livetts.debug.nothink"
         const val EXTRA_DEBUG_MODEL = "livetts.debug.model"
+        const val EXTRA_DEBUG_CARD = "livetts.debug.card"
+        const val EXTRA_DEBUG_CARD_IMPORT = "livetts.debug.cardimport"
 
         /**
          * 提醒台词最多等 120 s。
@@ -750,6 +799,87 @@ private fun SettingsScreen(
     val context = LocalContext.current
     var status by remember { mutableStateOf(LlmSession.status) }
 
+    // ---------------- 角色卡（A12 Phase 1）----------------
+    var cards by remember { mutableStateOf(CardStore.list(context)) }
+    var cardStatus by remember { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    val cardHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    fun refreshCards() {
+        cards = CardStore.list(context)
+    }
+
+    fun finishImport(result: CardStore.ImportResult) {
+        when (result) {
+            is CardStore.ImportResult.Ok -> {
+                refreshCards()
+                cardStatus = "导入成功：${result.card.name}（${result.entries} 个条目，" +
+                    "${result.bytes / (1024 * 1024)} MB）。点卡片名字即可切换。"
+                Log.i(TAG, "card imported: id=${result.card.id} entries=${result.entries}")
+            }
+            is CardStore.ImportResult.Failed -> {
+                cardStatus = "导入失败：${result.message}"
+                Log.w(TAG, "card import failed: ${result.message}")
+            }
+        }
+    }
+
+    /** 后台解压（进度回调切主线程），导入完刷新列表。 */
+    fun startImport(file: File) {
+        if (importing) return
+        importing = true
+        cardStatus = "正在导入 ${file.name}…"
+        Thread({
+            val result = CardStore.import(context, file) { done, total ->
+                cardHandler.post { cardStatus = "解压中… $done/$total" }
+            }
+            cardHandler.post {
+                importing = false
+                finishImport(result)
+            }
+        }, "livetts-card-import").start()
+    }
+
+    fun importFromAppDir() {
+        val found = CardStore.scanImportSources(context)
+        if (found.isEmpty()) {
+            cardStatus = "没找到 .lcard。把卡放进：" + CardStore.importDir(context).absolutePath
+            return
+        }
+        startImport(found.last())
+    }
+
+    fun switchCard(card: CardStore.Card?) {
+        val applied = if (card == null) {
+            CardStore.switchToBuiltin(context); null
+        } else {
+            CardStore.switchTo(context, card)
+        }
+        refreshCards()
+        cardStatus = "已切到 ${applied?.name ?: "内置 HK416"}：台词库已换、人格已换。" +
+            "下一轮回答会先重建 warm 快照（真机约 30 s，模拟器约 10 s）。"
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null && !importing) {
+            importing = true
+            cardStatus = "正在读取所选文件…"
+            Thread({
+                val result = CardStore.importUri(
+                    context,
+                    open = { u -> context.contentResolver.openInputStream(u) },
+                    uri = uri,
+                )
+                cardHandler.post {
+                    importing = false
+                    finishImport(result)
+                }
+            }, "livetts-card-import-uri").start()
+        }
+    }
+
     DisposableEffect(Unit) {
         val off = LlmSession.addObserver { status = it }
         onDispose { off() }
@@ -800,6 +930,82 @@ private fun SettingsScreen(
             Card {
                 // A10 的"动画流畅度"（60/45/30fps，写 SharedPreferences，立刻生效不重建页面）
                 Live2DSmoothnessRow()
+            }
+
+            // ---------------- 角色卡 .lcard（A12 Phase 1）----------------
+            // 只换「台词库 + 人格」；Live2D 模型与卡内 TTS 不在 Phase 1（见 A12-NOTES）。
+            SmallTitle("角色卡")
+            Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val activeId = CardStore.activeId(context)
+                    val activeName = cards.firstOrNull { it.id == activeId }?.name ?: activeId
+                    Text(
+                        text = "当前：" + (activeName ?: "内置 HK416"),
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = ConversationController.personaSource(),
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                    if (cardStatus != null) {
+                        Text(
+                            text = cardStatus!!,
+                            fontSize = 12.sp,
+                            color = if (importing) colors.onSurfaceVariantSummary else colors.primary,
+                        )
+                    }
+                    if (cards.isEmpty()) {
+                        Text(
+                            text = "还没有导入角色卡。把 .lcard 放进\n" +
+                                "${CardStore.importDir(context).absolutePath}\n" +
+                                "后点下面「扫描并导入」，或用文件选择器导入。",
+                            fontSize = 11.sp,
+                            color = colors.onSurfaceVariantSummary,
+                        )
+                    }
+                    cards.forEach { card ->
+                        val isActive = card.id == activeId
+                        BasicComponent(
+                            title = card.name + if (isActive) " · 使用中" else "",
+                            summary = "id=${card.id}" +
+                                (card.subtitle.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
+                            onClick = { if (!isActive) switchCard(card) },
+                        )
+                    }
+                    BasicComponent(
+                        title = "内置 HK416",
+                        summary = if (activeId == null) "使用中（内置台词 + 内置人格）" else "切回内置人格/台词",
+                        onClick = { if (activeId != null) switchCard(null) },
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (!importing) {
+                                    runCatching {
+                                        importLauncher.launch(arrayOf("application/zip", "*/*"))
+                                    }.onFailure { cardStatus = "打不开文件选择器：${it.message}" }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColorsPrimary(),
+                        ) {
+                            Text(if (importing) "导入中…" else "导入 .lcard…", fontSize = 13.sp)
+                        }
+                        Button(
+                            onClick = { if (!importing) importFromAppDir() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("扫描并导入", fontSize = 13.sp)
+                        }
+                    }
+                    Text(
+                        text = "Phase 1：只换台词库 + 人格。角色形象仍为内置 HK416" +
+                            "（卡内 Live2D / MindSpore 语音暂不支持）。",
+                        fontSize = 10.sp,
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                }
             }
 
             SmallTitle("本地模型")

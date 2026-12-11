@@ -160,14 +160,55 @@ object ConversationController {
 
     val systemPrompt: String get() = systemPromptFor(noThinkMode)
 
+    /**
+     * 卡内人格（`.lcard` 的 `persona.txt`）。null = 内置 HK416 人格。
+     *
+     * 由 [CardStore.applyActive] 在切卡时写入。切换会**清空 system 缓存**：
+     * system 变了 → A9 的 warm 快照失效 → 下一次生成本应重建（真机 ~33 s / 模拟器 ~10 s）。
+     * UI 上必须提示"正在重建人格"（设置页的卡切换文案），不能让用户以为卡死。
+     */
+    @Volatile
+    private var cardPersona: String? = null
+
+    fun setCardPersona(text: String?) {
+        val next = text?.trim()?.takeIf { it.isNotEmpty() }
+        if (next == cardPersona) return
+        cardPersona = next
+        systemCache.clear()
+        Log.i(
+            TAG,
+            "card persona -> ${if (next == null) "builtin" else "${next.length} chars"}；" +
+                "system 缓存已清空，下一轮会重建 warm 快照",
+        )
+    }
+
+    /** 当前人格来源（设置页显示用）。 */
+    fun personaSource(): String = cardPersona?.let { "角色卡人格（${it.length} chars）" } ?: "内置 HK416 人格"
+
     private fun systemPromptFor(mode: NoThinkMode): String = systemCache.getOrPut(mode) {
+        val card = cardPersona
         val base = PersonaPrompts.DEFAULT_PROMPT
         val noThink = when (mode) {
             NoThinkMode.SYSTEM_ONLY, NoThinkMode.NONE -> ""
             else -> "\n" + PersonaPrompts.NO_THINK
         }
-        FORMAT_RULES + WEATHER_LEAD + PERSONA_BODY + noThink +
-            PersonaPrompts.fewshotTurns(base) + EXTRA_FEWSHOT_ACTION + EXTRA_FEWSHOT_ZH_INPUT
+        if (card != null) {
+            // 卡内人格：正文直接用它（去掉 /no_think 的变体按 mode 处理，且不重复追加）。
+            // fewshot 用卡内人格去选 → buildFewshot 判"非内置" → 中性示例（A11 的设计：
+            // 卡人格 + 傲娇示例会互相打架，实测模型会直接复读示例）。
+            val body = if (mode == NoThinkMode.SYSTEM_ONLY || mode == NoThinkMode.NONE) {
+                card.removeSuffix(PersonaPrompts.NO_THINK).trimEnd()
+            } else {
+                card
+            }
+            val withNoThink =
+                if (body.contains(PersonaPrompts.NO_THINK)) body else body + noThink
+            FORMAT_RULES + WEATHER_LEAD + withNoThink + "\n" +
+                PersonaPrompts.fewshotTurns(card) + EXTRA_FEWSHOT_ACTION + EXTRA_FEWSHOT_ZH_INPUT
+        } else {
+            FORMAT_RULES + WEATHER_LEAD + PERSONA_BODY + noThink +
+                PersonaPrompts.fewshotTurns(base) + EXTRA_FEWSHOT_ACTION + EXTRA_FEWSHOT_ZH_INPUT
+        }
     }
 
     /**
