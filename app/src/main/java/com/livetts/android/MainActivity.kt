@@ -349,6 +349,13 @@ class MainActivity : ComponentActivity() {
             Log.i(TAG, "debug: renderPauseEnabled=$enabled")
             ConversationController.setRenderPauseEnabled(enabled)
         }
+        // A/B 用：去掉 user 段末尾的 `/no_think`。`--es livetts.debug.nothink true`
+        val noThink = intent?.getStringExtra(EXTRA_DEBUG_NOTHINK)
+        if (!noThink.isNullOrBlank()) {
+            val remove = noThink.trim().equals("true", ignoreCase = true)
+            Log.i(TAG, "debug: noThinkSuffix=${!remove}")
+            ConversationController.setNoThinkSuffix(!remove)
+        }
         // A/B 用：user 段带多少情境。`--es livetts.debug.context full|time|none`
         val ctxMode = intent?.getStringExtra(EXTRA_DEBUG_CONTEXT)
         if (!ctxMode.isNullOrBlank()) {
@@ -541,6 +548,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_REMINDER_LINE = "livetts.debug.reminderline"
         const val EXTRA_DEBUG_NOPAUSE = "livetts.debug.nopause"
         const val EXTRA_DEBUG_CONTEXT = "livetts.debug.context"
+        const val EXTRA_DEBUG_NOTHINK = "livetts.debug.nothink"
 
         /**
          * 提醒台词最多等 120 s。

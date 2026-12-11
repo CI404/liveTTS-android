@@ -132,13 +132,14 @@ fun ChatScreen(onBack: () -> Unit) {
             override fun onPartial(text2: String) {
                 val parsed = ReplyParser.parse(text2, done = false)
                 if (parsed.isEmpty) return
-                main.post { streaming = if (parsed.zh.isNotEmpty()) parsed.zh + "\n" + parsed.jp else parsed.jp }
+                // 与角色页同一套兜底：日语槽没有假名时不要把它当中文副行显示
+                val (jp, zh) = ConversationController.normalizeBilingual(parsed.jp, parsed.zh)
+                main.post { streaming = if (zh.isNotEmpty()) zh + "\n" + jp else jp }
             }
 
             override fun onDone(result: LlmSession.GenerateResult) {
                 val parsed = ReplyParser.parse(result.raw, done = true)
-                val showZh = parsed.zh
-                val showJp = parsed.jp
+                val (showJp, showZh) = ConversationController.normalizeBilingual(parsed.jp, parsed.zh)
                 Log.i(TAG, "done: jp=\"$showJp\" zh=\"$showZh\" raw=<<<${result.raw}>>> stats=${result.stats}")
                 main.post {
                     turns = turns + ChatTurn("HK416", showZh.ifEmpty { showJp }, showJp)

@@ -195,6 +195,45 @@ object ConversationController {
         }
     }
 
+    /**
+     * user 段全文：`(情境)\n输入` + `/no_think`（默认）。
+     *
+     * 与 [PersonaPrompts.buildUser] 逐字节相同，唯一区别是 [noThinkSuffix] 可关掉 ——
+     * 那是 A/B 用的：native 拼的 `<think>\n\n</think>\n\n` 与 `/no_think` 可能重复，
+     * 需要实测哪个才是"让模型不胡思乱想"的必要条件（A11 记录过：删掉 `/no_think`
+     * 输出会崩成 `||| !`，所以默认必须保留）。
+     */
+    internal fun buildUserText(input: String, context: String): String {
+        val head = if (context.isEmpty()) "" else "($context)\n"
+        return if (noThinkSuffix) head + input + PersonaPrompts.NO_THINK else head + input
+    }
+
+    /** A/B：去掉 user 段末尾的 `/no_think`。 */
+    fun setNoThinkSuffix(enabled: Boolean) {
+        noThinkSuffix = enabled
+        Log.i(TAG, "noThinkSuffix=$enabled")
+    }
+
+    /**
+     * 双语兜底：**日语槽里没有假名 = 那不是日语**（真机 4B 实测的中文输入场景）。
+     *
+     * 判据直接用 A11 已经公开的 [ReplyParser.hasKana]（只认平假名/片假名区），
+     * 不在这里重写字符表 —— 与 `ReplyParser.parse` 内部判断"右侧是不是假名"用的是同一个函数。
+     *
+     * 规则（只影响显示与"要不要念"，不改 raw 输出）：
+     *  - jp 有假名 → 原样（正常双语）；
+     *  - jp 没有假名、zh 有内容 → 丢掉 jp（否则气泡副行会出现一行中文），主行用 zh；
+     *  - jp 没有假名、zh 为空 → 把 jp 当中文放主行（总比空气泡好）。
+     *
+     * 调用方据此决定要不要送 TTS：jp 为空就不念（TTS 对纯中文本来也只会产出空音频）。
+     */
+    fun normalizeBilingual(jp: String, zh: String): Pair<String, String> = when {
+        jp.isEmpty() -> jp to zh
+        ReplyParser.hasKana(jp) -> jp to zh
+        zh.isNotBlank() -> "" to zh
+        else -> "" to jp
+    }
+
     /** 小时段（与 [PersonaPrompts.buildContext] 的分段一致）。 */
     private fun timeOfDayJa(hour: Int): String = when {
         hour < 6 -> "深夜"
@@ -228,6 +267,13 @@ object ConversationController {
         renderPauseEnabled = enabled
         Log.i(TAG, "renderPauseEnabled=$enabled")
     }
+
+    /** A/B：user 段末尾是否带 `/no_think`（默认带；见 [buildUserText]）。 */
+    @Volatile
+    private var noThinkSuffix: Boolean = true
+
+    /** 每进程只打一次完整 prompt 字节串（取证用，见 runTurn）。 */
+    private var promptDumpLogged = false
 
     /**
      * 页面切换：不在角色页时暂停渲染。
@@ -384,8 +430,26 @@ object ConversationController {
                 "renderPause=$renderPauseEnabled contextMode=$contextMode",
         )
         val hm = buildUserContext()
-        val user = PersonaPrompts.buildUser(input, hm)
-        Log.i(TAG, "llm user part: contextChars=${hm.length} userChars=${user.length} mode=$contextMode")
+        val user = buildUserText(input, hm)
+        Log.i(
+            TAG,
+            "llm user part: contextChars=${hm.length} userChars=${user.length} " +
+                "mode=$contextMode noThink=$noThinkSuffix",
+        )
+        // 一次性打出**完整 prompt 的字节序列**（按 A9 的 native 模板重建）。
+        // native 侧也有一套（`prompt cost:` / `prompt bytes:`，见 llama_jni.cpp 的
+        // LogPromptCostOnce），但它只在 .so 重新编译后才在设备上；这里先在 Kotlin 侧
+        // 落一份可对账的证据，格式与 PORT §2.4 一致。
+        if (!promptDumpLogged) {
+            promptDumpLogged = true
+            val prompt = buildString {
+                append("<|im_start|>system\n").append(system).append("<|im_end|>\n")
+                append("<|im_start|>user\n").append(user).append("<|im_end|>\n")
+                append("<|im_start|>assistant\n").append(ASSISTANT_PREFIX)
+            }
+            Log.i(TAG, "prompt chars=${prompt.length} bytes=<<<" +
+                prompt.replace("\n", "\\n") + ">>>")
+        }
         Voice.resetTurn()
         val llmStart = SystemClock.elapsedRealtime()
         var firstSentenceMs = -1L
@@ -400,26 +464,27 @@ object ConversationController {
             override fun onPartial(text: String) {
                 val parsed = ReplyParser.parse(text, done = false)
                 if (parsed.isEmpty) return
+                val (jp, zh) = normalizeBilingual(parsed.jp, parsed.zh)
                 // 气泡节流：120 ms 或文本变化才推（WebView 的桥调用在主线程）
                 val now = SystemClock.elapsedRealtime()
-                val line = parsed.zh.ifEmpty { parsed.jp }
+                val line = zh.ifEmpty { jp }
                 if (line != lastBubbleText && (now - lastBubbleAt >= 120 || lastBubbleAt == 0L)) {
                     lastBubbleAt = now
                     lastBubbleText = line
-                    bubble(parsed.jp, parsed.zh)
+                    bubble(jp, zh)
                 }
                 // 首句完整且与上次不同 → 念（只念第一句，与 ReplyParser 的切句一致）。
                 // 括号没闭合时先不念：小模型常先吐「(ハッ！」这类动作描写，等右括号到了
                 // ReplyParser 才会把它剥掉（实测念出「(ハッ！」这种半截台词）。
                 if (unclosedBrackets(text) > 0) return
-                if (ReplyParser.isSentenceComplete(parsed.jp) && parsed.jp != spoken.get()) {
-                    spoken.set(parsed.jp)
+                if (ReplyParser.isSentenceComplete(jp) && jp != spoken.get()) {
+                    spoken.set(jp)
                     if (firstSentenceMs < 0) {
                         firstSentenceMs = SystemClock.elapsedRealtime() - llmStart
-                        Log.i(TAG, "first complete sentence in ${firstSentenceMs} ms: \"${parsed.jp}\"")
+                        Log.i(TAG, "first complete sentence in ${firstSentenceMs} ms: \"$jp\"")
                     }
                     setStage("正在说话…")
-                    Voice.speak(ctx, parsed.jp)
+                    Voice.speak(ctx, jp)
                 }
             }
 
@@ -431,19 +496,20 @@ object ConversationController {
                         if (result.error != null) setStage("生成失败：${result.error}")
                         return
                     }
+                    val (jp, zh) = normalizeBilingual(parsed.jp, parsed.zh)
                     // 收尾：还没念过的最后一句也要念（模型可能一直没吐句号）
-                    if (parsed.jp.isNotEmpty() && parsed.jp != spoken.get()) {
-                        spoken.set(parsed.jp)
+                    if (jp.isNotEmpty() && jp != spoken.get()) {
+                        spoken.set(jp)
                         if (firstSentenceMs < 0) {
                             firstSentenceMs = SystemClock.elapsedRealtime() - llmStart
                         }
-                        Voice.speak(ctx, parsed.jp)
+                        Voice.speak(ctx, jp)
                     }
                     // 收尾气泡：中文主行；zh 缺失时退回 jp（气泡主行不能是空的）
-                    bubble(parsed.jp, parsed.zh)
+                    bubble(jp, zh)
                     Log.i(
                         TAG,
-                        "reply parsed: jp=\"${parsed.jp}\" zh=\"${parsed.zh}\" err=${result.error} " +
+                        "reply parsed: jp=\"$jp\" zh=\"$zh\" err=${result.error} " +
                             "raw=<<<${result.raw}>>>",
                     )
                 } finally {
@@ -584,6 +650,12 @@ object ConversationController {
     }
 
     private const val TURN_TIMEOUT_MS = 300_000L
+
+    /**
+     * native 拼的 assistant 前缀（`llama_jni.cpp` 的 `kAssistantPrefix`，默认 think=full）。
+     * 只用于在 Kotlin 侧还原"完整 prompt 长什么样"的取证日志；真正的拼装永远在 native。
+     */
+    private const val ASSISTANT_PREFIX = "<think>\n\n</think>\n\n"
 
     /**
      * system prompt 开头那行**固定**的天气说明。
