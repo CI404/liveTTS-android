@@ -62,7 +62,7 @@ enum class Live2DPhase { INIT, LOADING, READY, ERROR }
  * 用 Compose `AndroidView` 承载 Live2D 的 WebView。
  *
  * 页面：`file:///android_asset/live2d/index.html`（Android 侧薄入口页，脚本都指回 `assets/web/`）。
- * 资产：`assets/web/` 由 A1 的 `stageExternalAssets` 从**只读**的 `E:\liveTTS` 打进来。
+ * 资产：`assets/web/` 由 A1 的 `stageExternalAssets` 从**只读**的 `<assets-dir>` 打进来。
  *
  * 三条必须照做的时序（docs/assets/LIVE2D_BRIDGE.md §7）：
  *  1. `addJavascriptInterface(..., "vitsHost")` 必须在 `loadUrl` **之前**；

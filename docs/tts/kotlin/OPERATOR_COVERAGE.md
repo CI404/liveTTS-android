@@ -6,7 +6,7 @@
 > 本文把「需验证」拆成**三步可执行判定**，并给出当前已完成的静态证据、
 > 失败时的症状分类，以及四种兜底方案的取舍。
 >
-> 所有命令都可以在 `E:\liveTTS-Android` 目录下直接跑，不需要 Gradle，不需要改工程。
+> 所有命令都可以在 `<repo>` 目录下直接跑，不需要 Gradle，不需要改工程。
 
 ---
 
@@ -42,7 +42,7 @@
 ```powershell
 # 1) 下载 AAR（只需一次，59.3 MB）
 $url = 'https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.32.0/onnxruntime-android-1.32.0.aar'
-$aar = 'E:\liveTTS-Android\probe\out\ort\onnxruntime-android-1.32.0.aar'
+$aar = '<repo>\probe\out\ort\onnxruntime-android-1.32.0.aar'
 Invoke-WebRequest -Uri $url -OutFile $aar
 
 # 2) 生成 38 算子 x 4 ABI 的命中表

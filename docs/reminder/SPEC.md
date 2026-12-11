@@ -1,9 +1,9 @@
 # 提醒功能规格（SPEC）
 
 > 状态：P0 交付物（A4），**第 2 版**
-> 权威来源：`E:\liveTTS\entry\src\main\ets\pages\ReminderEdit.ets`（1397 行）、
-> `E:\liveTTS\entry\src\main\ets\services\AssistantExt.ets`（提醒意图，约 430~830 行）、
-> `E:\liveTTS\KNOWLEDGE.md` §12.8 / §13.5。
+> 权威来源：`<assets-dir>\entry\src\main\ets\pages\ReminderEdit.ets`（1397 行）、
+> `<assets-dir>\entry\src\main\ets\services\AssistantExt.ets`（提醒意图，约 430~830 行）、
+> `<assets-dir>\KNOWLEDGE.md` §12.8 / §13.5。
 > 本文件只定义**产品语义**（用户看到什么、失败时说什么、什么算成功），不定义 Android 实现。
 > 实现方案见 `ANDROID_DESIGN.md`，可编译骨架见 `ReminderScheduler.kt.md`，验收见 `TEST_PLAN.md`。
 >

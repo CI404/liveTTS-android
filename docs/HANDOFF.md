@@ -1,24 +1,24 @@
 # 交接说明（给下一个人）
 
 > 最后更新：2026-12-12 04:30
-> 仓库：`E:\liveTTS-Android`　分支 `master`　62 个提交　工作区干净
+> 仓库：`<repo>`　分支 `master`　62 个提交　工作区干净
 
 ---
 
 ## 1. 三十秒上手
 
 ```powershell
-cd E:\liveTTS-Android
+cd <repo>
 
 # 构建（JAVA_HOME 必须指向工程内的 JDK 21，机器上其它 JDK 都是 25，Gradle 8.x 不认）
-$env:JAVA_HOME = 'E:\liveTTS-Android\jdk\jdk-21'
+$env:JAVA_HOME = '<repo>\jdk\jdk-21'
 cmd /c "gradlew.bat assembleDebug"
 
 # 产物
 app\build\outputs\apk\debug\app-debug.apk     # 约 231 MB
 
-# 装到真机（小米 15，adb serial 53abbb42）
-adb -s 53abbb42 install -r app\build\outputs\apk\debug\app-debug.apk
+# 装到真机（小米 15，adb serial <device>）
+adb -s <device> install -r app\build\outputs\apk\debug\app-debug.apk
 
 # 单元测试（286 用例，必须全绿）
 cmd /c "gradlew.bat test"
@@ -31,7 +31,7 @@ cmd /c "gradlew.bat test"
 ## 2. 真机现状（用户的小米 15）
 
 ```
-型号   Xiaomi 24129PN74G / HyperOS V816 / Android 16 (SDK 36) / arm64-v8a / 11.4 GB RAM
+型号   Xiaomi <device-model> / HyperOS V816 / Android 16 (SDK 36) / arm64-v8a / 11.4 GB RAM
 模型   qwen3.5-2b-q4km.gguf       1,280,835,840 B   ← 默认（最快）
        qwen3.5-4b-ud-q3kxl.gguf 2,436,420,768 B   ← 设置里可一键切
 缓存   qwen3.5-2b-q4km.gguf.warm.bin  21.9 MB      ← 冷启动免建快照
@@ -56,7 +56,7 @@ cmd /c "gradlew.bat test"
 | 用 PowerShell 的 `>` 抓二进制 | 会写成 UTF-16，WAV/PNG 直接坏 |
 | 用 `adb shell input text` 而不先禁输入法 | 拼音/英文输入法会吞掉注入的按键，输入框始终为空 |
 
-需要测"首次安装 / 没有模型"这类破坏性场景 → **用模拟器 `emulator-5554`**。
+需要测"首次安装 / 没有模型"这类破坏性场景 → **用模拟器 `<emulator>`**。
 
 ---
 
@@ -78,17 +78,17 @@ cmd /c "gradlew.bat test"
 
 ```bash
 # 1) 冷启动应走磁盘快照（2B 约 1.8s 加载，首轮 prefill ~1.3s）
-adb -s 53abbb42 logcat -c
-adb -s 53abbb42 shell 'am start -n com.livetts.android/.MainActivity --es livetts.debug.chat "你好"'
-sleep 12 && adb -s 53abbb42 logcat -d -s LlamaJni:* -s LivettsWire:*
+adb -s <device> logcat -c
+adb -s <device> shell 'am start -n com.livetts.android/.MainActivity --es livetts.debug.chat "你好"'
+sleep 12 && adb -s <device> logcat -d -s LlamaJni:* -s LivettsWire:*
 # 期望：warm=snapshot reuse=263 / prefill≈1300ms / decode≈50ms/token / 有 raw output
 
 # 2) 长按应「先ん？再现场生成」（两次长按要拿到不同回复）
-adb -s 53abbb42 shell 'input swipe 600 1150 600 1150 800'
+adb -s <device> shell 'input swipe 600 1150 600 1150 800'
 
 # 3) 提醒应真的注册到系统
-adb -s 53abbb42 shell 'am start -n com.livetts.android/.MainActivity --es livetts.debug.chat "明天早上八点叫我"'
-adb -s 53abbb42 shell 'dumpsys alarm | grep REMINDER_FIRE_ONESHOT'
+adb -s <device> shell 'am start -n com.livetts.android/.MainActivity --es livetts.debug.chat "明天早上八点叫我"'
+adb -s <device> shell 'dumpsys alarm | grep REMINDER_FIRE_ONESHOT'
 ```
 
 调试通道只在 debuggable 构建生效：

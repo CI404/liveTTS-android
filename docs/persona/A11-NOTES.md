@@ -2,8 +2,8 @@
 
 > 规格来源：`docs/assets/PERSONA_PORT.md`（下称 PORT）、`docs/reminder/SPEC.md` §4、
 > `docs/assets/LCARD_SPEC.md` §9。
-> 只读参考：`E:\liveTTS\entry\src\main\ets\services\{PersonaEngine,IntentRouter,TtsText,AssistantExt}.ets`、
-> `E:\liveTTS\_cards\hk416_full.lcard` 内 `lines.json`。
+> 只读参考：`<assets-dir>\entry\src\main\ets\services\{PersonaEngine,IntentRouter,TtsText,AssistantExt}.ets`、
+> `<assets-dir>\_cards\hk416_full.lcard` 内 `lines.json`。
 >
 > 这一层是纯 Kotlin（**不 import `android.*`**），所以：JVM 单测能跑、真机/模拟器上
 > 能脱离 App 直接用 `app_process` 验证（见 §5）。
@@ -204,12 +204,12 @@ adb -s <serial> shell app_process -Djava.class.path=/data/local/tmp/a11/a11-pers
     /system/bin com.livetts.android.persona.PersonaDeviceSelfTestKt
 ```
 
-结果（模拟器 `emulator-5554`，Android 13 / x86_64）：
+结果（模拟器 `<emulator>`，Android 13 / x86_64）：
 `checks=40 failures=0 elapsed=129ms`，stdout 见
 `docs/persona/evidence/a11-selftest-emulator-stdout.txt`，同时用 `log -t A11` 灌进 logcat，
 见 `docs/persona/evidence/a11-logcat-emulator.txt`。
 
-同一条命令在真机 `53abbb42`（24129PN74G / Android 16 / aarch64）上也跑过：
+同一条命令在真机 `<device>`（<device-model> / Android 16 / aarch64）上也跑过：
 `checks=40 failures=0 elapsed=9ms`（该次执行发生在 lead 叫停真机操作之前，
 之后没有再动真机）。
 
@@ -255,8 +255,8 @@ I LivettsChat: generate done: err=none raw=<<<ふん、遅いわよ。|||哼，�
 `app-debug.apk`（242,581,090 B）安装到模拟器成功，`lastUpdateTime` 与安装时刻一致，
 首页截图 `docs/persona/evidence/a11-app-home-emulator.png`。
 
-> 真机 `53abbb42` 的装包/截图按 lead 要求**暂缓**（A9 正在跑 warm 快照对照实验）；
-> 一条命令即可补：`adb -s 53abbb42 install -r app\build\outputs\apk\debug\app-debug.apk`
+> 真机 `<device>` 的装包/截图按 lead 要求**暂缓**（A9 正在跑 warm 快照对照实验）；
+> 一条命令即可补：`adb -s <device> install -r app\build\outputs\apk\debug\app-debug.apk`
 > 然后 `dumpsys package com.livetts.android | grep lastUpdateTime` 对时间。
 
 ---

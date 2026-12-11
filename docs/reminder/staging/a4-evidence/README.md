@@ -1,7 +1,7 @@
 # A4 集成与 T0 冒烟证据
 
 > 采集时间：2026-12-11 22:5x（Asia/Shanghai）／设备时钟 GMT 14:4x-14:5x
-> 环境：emulator-5554，Android 13（API 33），x86_64
+> 环境：<emulator>，Android 13（API 33），x86_64
 > 构建：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-apk.ps1`
 > APK：`app\build\outputs\apk\debug\app-debug.apk`，150,230,736 B（143.27 MB）
 

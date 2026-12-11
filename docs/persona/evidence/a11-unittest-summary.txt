@@ -14,5 +14,5 @@ A11 人格层 JVM 单测结果
   TOTAL                    tests=114  failures=0 skipped=0
 
 设备侧自检（app_process，不进 APK、不碰 App 进程）:
-  emulator-5554  Android 13 x86_64  : checks=40 failures=0（内置样例）/ checks=43 failures=0（真实 2B 输出）
-  53abbb42       Android 16 aarch64 : checks=40 failures=0 elapsed=9ms（执行于 lead 叫停真机之前）
+  <emulator>  Android 13 x86_64  : checks=40 failures=0（内置样例）/ checks=43 failures=0（真实 2B 输出）
+  <device>       Android 16 aarch64 : checks=40 failures=0 elapsed=9ms（执行于 lead 叫停真机之前）

@@ -1,6 +1,6 @@
 # 资产清单与复用映射（ASSET_MAP）
 
-> 全部数据来自 2026-12-11 对 `E:\liveTTS` 的实测清点（`Get-ChildItem` + zip 内条目读取）。
+> 全部数据来自 2026-12-11 对 `<assets-dir>` 的实测清点（`Get-ChildItem` + zip 内条目读取）。
 > 原则：**GB 级资产不复制**，Android 工程用 Gradle `sourceSets` 直接指向源目录。
 
 ---
@@ -11,7 +11,7 @@
 
 | 项 | 初版写的 | **实际** |
 |---|---|---|
-| **Live2D 前端权威源码** | 「`E:\liveTTS\web` 原样放进 assets」| ❌ **`web\app.js` 是 324 行旧版**（没有 `reloadModel/modelGen/setMouth/setMood/sayBi`）。权威是 **`E:\liveTTS\entry\src\main\resources\rawfile\web\`**（`app.js` **686 行**）。两个目录里的 `model_data.js` / `lib/**` / `live2d/hk416/**` / `index.html` 逐字节相同，**只有 `app.js`（和 `style.css`）不同** → Android 应**整目录取 `rawfile\web`** |
+| **Live2D 前端权威源码** | 「`<assets-dir>\web` 原样放进 assets」| ❌ **`web\app.js` 是 324 行旧版**（没有 `reloadModel/modelGen/setMouth/setMood/sayBi`）。权威是 **`<assets-dir>\entry\src\main\resources\rawfile\web\`**（`app.js` **686 行**）。两个目录里的 `model_data.js` / `lib/**` / `live2d/hk416/**` / `index.html` 逐字节相同，**只有 `app.js`（和 `style.css`）不同** → Android 应**整目录取 `rawfile\web`** |
 | **卡内语音管线** | 「`encp`/`dp` 可选，缺省走另一路径」| ❌ 卡内是 **`text2dur.ms` + `mel2wav.ms` 两段式**；`vits\onnx\hk416\`（encp+dp+mel2wav）是**另一套三段管线**，张量名/输入个数都不同。**与卡内模型对应的 ONNX 在 `vits\onnx\v2\`** |
 | **卡片协议版本** | 暗示 v2 语义 | ❌ 本次选定的 `hk416_full.lcard` 是 **v1**（`contents.live2d` + `contents.vits`，27 个条目）|
 
@@ -41,9 +41,9 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 
 | 文件 | 大小 | 用途 |
 |---|---|---|
-| `E:\liveTTS\models\persona\qwen3.5-4b-ud-q3kxl.gguf` | 2,324 MB（2,436,420,768 B）| **默认**，已验收 |
-| `E:\liveTTS\models\persona\qwen3-4b-q4km.gguf` | 2,382 MB | 保底（语气套路化但格式最稳）|
-| `E:\liveTTS\models\persona\qwen3.5-2b-q4km.gguf` | 1,222 MB | 仅作对照/低配 |
+| `<assets-dir>\models\persona\qwen3.5-4b-ud-q3kxl.gguf` | 2,324 MB（2,436,420,768 B）| **默认**，已验收 |
+| `<assets-dir>\models\persona\qwen3-4b-q4km.gguf` | 2,382 MB | 保底（语气套路化但格式最稳）|
+| `<assets-dir>\models\persona\qwen3.5-2b-q4km.gguf` | 1,222 MB | 仅作对照/低配 |
 
 **已淘汰，不复用**：`gemma4-e2b-q3km`、`qwen3-1.7b-q4km`、`qwen3.5-2b-q4_0`、`gemma4-e2b-mtp`。
 
@@ -78,7 +78,7 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 
 ## 3. Live2D（WebView 复用，几乎零改动）
 
-**权威源码目录是 `E:\liveTTS\entry\src\main\resources\rawfile\web\`（686 行 app.js）**，
+**权威源码目录是 `<assets-dir>\entry\src\main\resources\rawfile\web\`（686 行 app.js）**，
 不是项目根的 `web\`（那里面 app.js 是 324 行旧版）。两组资源里除 `app.js` / `style.css` 外逐字节相同。
 
 `rawfile\web\`（约 16.6 MB）是完整的浏览器端渲染层：
@@ -97,7 +97,7 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 
 ## 4. 角色卡（`.lcard`，协议复用）
 
-`E:\liveTTS\_cards\`：
+`<assets-dir>\_cards\`：
 
 | 文件 | 大小 | 说明 |
 |---|---|---|
@@ -136,7 +136,7 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 | `entry\src\main\cpp\napi_init.cpp` | ~1150 | **高**：llama.cpp 参数、warm 快照、流式回调、RSS 探针 |
 | `entry\src\main\resources\rawfile\web\app.js` | ~660 | **高**：JS 桥协议、modelGen 防叠加、口型驱动 |
 
-**知识来源**：`E:\liveTTS\KNOWLEDGE.md`（尤其 §1「已经做过的事」）与 `HANDOFF.md`。
+**知识来源**：`<assets-dir>\KNOWLEDGE.md`（尤其 §1「已经做过的事」）与 `HANDOFF.md`。
 
 ## 6. 不可复用 / 需重建
 
@@ -151,7 +151,7 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 ## 7. 目录布局（Android 工程内）
 
 ```
-E:\liveTTS-Android\
+<repo>\
 ├── app\                      Android 模块（Kotlin）
 │   └── src\main\
 │       ├── java\com\livetts\android\
@@ -165,8 +165,8 @@ E:\liveTTS-Android\
 **大资产挂载**（不复制）：
 ```groovy
 android.sourceSets.main.assets.srcDirs += [
-  "E:/liveTTS/web",                      // Live2D
-  "E:/liveTTS/vits/onnx/hk416",          // ONNX 语音
+  "<assets-dir>/web",                      // Live2D
+  "<assets-dir>/vits/onnx/hk416",          // ONNX 语音
 ]
 // GGUF 走外部路径，不入 assets（2.4 GB 会撑爆 APK），
 // 由 App 首次启动时从「下载目录 / 用户选择」导入到 app filesDir

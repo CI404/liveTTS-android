@@ -178,7 +178,7 @@ app/src/main/assets/templates/empty-card/
 ## 4. 提交前自检（复制粘贴就能跑）
 
 ```powershell
-Set-Location 'E:\liveTTS-Android'
+Set-Location '<repo>'
 
 # 1) 三个必查黑名单
 git ls-files | Select-String -Pattern 'live2dcubismcore|cubism4|model_data\.js'
@@ -239,7 +239,7 @@ git status --ignored --short | Select-String '^!!'
 **方案 A（最推荐，成本最低）：删掉 `.git`，重新初始化**
 
 ```powershell
-Set-Location 'E:\liveTTS-Android'
+Set-Location '<repo>'
 # 1) 先把 .gitignore 改好（见 §2），关键是把 jdk/ 与 tools/ 挡掉
 # 2) 确认工作区里没有该入库的东西被误删后，重建仓库
 Remove-Item -Recurse -Force .git
@@ -279,7 +279,7 @@ git filter-repo --path jdk --path tools --invert-paths
 - 仓库里**没有** `gradlew.bat`、`gradlew`、`gradle/wrapper/`、`gradle.properties`（2026-12-11 复核仍不存在），
   而 `scripts\build-apk.ps1` 需要 `$RepoRoot\gradlew.bat`。
 - 也就是说**现在 clone 下来是构建不了的**。A1 需要补 wrapper（`gradle wrapper --gradle-version 8.11.1`），
-  并把 `gradle.properties` 里的 JDK/SDK 路径改成"从环境变量或本地文件读"，**不能写死本机的 `C:\Users\CI404\...`**。
+  并把 `gradle.properties` 里的 JDK/SDK 路径改成"从环境变量或本地文件读"，**不能写死本机的 `<home>\...`**。
 - README 里不能假设这些已经存在（见 `README_DRAFT.md` §4 的"若脚本名有变请参考 scripts/"措辞）。
 
 

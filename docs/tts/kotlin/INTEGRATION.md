@@ -15,7 +15,7 @@
   这不是 A2 本轮该碰的。
 - 合并窗口内，`app/build.gradle.kts` 和 `AndroidManifest.xml` 可能被 A4 改过。
   A2 给的是**片段**，不是补丁，合并时按当前文件内容手工落位。
-- 模拟器：`emulator-5554`，Android 13 / API 33 / `x86_64`（实测 `adb shell getprop ro.product.cpu.abi`
+- 模拟器：`<emulator>`，Android 13 / API 33 / `x86_64`（实测 `adb shell getprop ro.product.cpu.abi`
   = `x86_64`），与 AAR 的 x86_64 `.so` 对应。
 
 ### 0.1 staging 文件清单（6 个）
@@ -168,9 +168,9 @@ Thread {
 
 ```powershell
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
-& $adb -s emulator-5554 logcat -c
+& $adb -s <emulator> logcat -c
 # ... 启动 App ...
-& $adb -s emulator-5554 logcat -s LivettsTts
+& $adb -s <emulator> logcat -s LivettsTts
 ```
 
 预期（数值来自 PC ORT 1.32.0 + `v2_io.npz` 的 67-id 输入）：

@@ -5,7 +5,7 @@
 >
 > 来源分两类，**列里明确标注**：
 > - `代码`：直接可查的常量/赋值，给 `文件:行号`；
-> - `实测`：只在 `E:\liveTTS\KNOWLEDGE.md` 里有记录，给 `KNOWLEDGE.md:行号`。
+> - `实测`：只在 `<assets-dir>\KNOWLEDGE.md` 里有记录，给 `KNOWLEDGE.md:行号`。
 >
 > 行号口径：2026-12-11 工作副本（`napi_init.cpp` 1148 行、`VitsEngine.ets` 697 行、
 > `Index.ets` 2383 行、`PersonaEngine.ets` 651 行、`TtsText.ets` 129 行）。

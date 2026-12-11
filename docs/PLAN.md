@@ -9,7 +9,7 @@
 
 ## 1. 从 HarmonyOS 版本继承的硬结论（不要重新试）
 
-这些是在 `E:\liveTTS` 上花了大量时间验证出来的，直接继承：
+这些是在 `<assets-dir>` 上花了大量时间验证出来的，直接继承：
 
 | 结论 | 数值/证据 |
 |---|---|
@@ -114,7 +114,7 @@
 1. **Live2D 走 WebView 复用现有 `web/`**，不重写渲染
 2. **LLM 走 llama.cpp JNI**（同一份 GGUF，NDK 交叉编译 arm64-v8a）
 3. **TTS 走 ONNX Runtime**（复用 `vits/onnx/`），不引入 MindSpore Lite
-4. **大资产不复制**：Gradle `sourceSets` 直接指向 `E:\liveTTS` 下的目录
+4. **大资产不复制**：Gradle `sourceSets` 直接指向 `<assets-dir>` 下的目录
 
 ## 4. 阶段与门禁
 
@@ -131,10 +131,10 @@
 
 | ID | 名称 | 写作用域 | 交付 |
 |---|---|---|---|
-| **A1** | 工程骨架与构建链 | `E:\liveTTS-Android\app\`、`native\`、`scripts\` | NDK/CMake 装好；llama.cpp 编出 `libllama.so`；空壳 APK 构建通过 |
-| **A2** | TTS 管线规格与参考实现 | `E:\liveTTS-Android\docs\tts\`、`E:\liveTTS-Android\probe\` | PC 上 Python 跑通 encp→dp→mel2wav 出 WAV；给出 Kotlin 实现规格（张量名/形状/参数）|
-| **A3** | 资产与协议规格 | `E:\liveTTS-Android\docs\assets\` | `.lcard` 解析规格、`web/` 复用方式、G2P 词典格式、prompt/意图路由移植清单 |
-| **A4** | 提醒/闹钟方案与骨架 | `E:\liveTTS-Android\docs\reminder\`、`E:\liveTTS-Android\app\`（仅 `reminder/` 包） | Android 精确闹钟方案（含国产 ROM 存活对策）+ 可编译的 Kotlin 骨架 |
+| **A1** | 工程骨架与构建链 | `<repo>\app\`、`native\`、`scripts\` | NDK/CMake 装好；llama.cpp 编出 `libllama.so`；空壳 APK 构建通过 |
+| **A2** | TTS 管线规格与参考实现 | `<repo>\docs\tts\`、`<repo>\probe\` | PC 上 Python 跑通 encp→dp→mel2wav 出 WAV；给出 Kotlin 实现规格（张量名/形状/参数）|
+| **A3** | 资产与协议规格 | `<repo>\docs\assets\` | `.lcard` 解析规格、`web/` 复用方式、G2P 词典格式、prompt/意图路由移植清单 |
+| **A4** | 提醒/闹钟方案与骨架 | `<repo>\docs\reminder\`、`<repo>\app\`（仅 `reminder/` 包） | Android 精确闹钟方案（含国产 ROM 存活对策）+ 可编译的 Kotlin 骨架 |
 
 **后续（P2+）**：`llm-layer`、`tts-layer`、`live2d-layer`、`integration` 四个子项目，依赖 P1 的构建产物。
 
@@ -153,15 +153,15 @@
 **多个子智能体共享同一个文件系统**，所以「分支隔离」在物理上不存在 —— `git switch` 会当场换掉所有人的工作区。
 
 已实际发生过一次事故：
-- A6 在 `E:\liveTTS-Android` 里 `git switch -c feat/miuix-ui`
+- A6 在 `<repo>` 里 `git switch -c feat/miuix-ui`
 - lead 在同一目录执行 `git add -A && git commit` → 提交**落到了 A6 的临时分支上**
 - A6 随后切回 master 并删分支 → 那次提交变成 dangling，A2 的产出差点从 master 上消失
 - 最后靠 `git restore --source=<dangling> --worktree -- docs/tts/kotlin` 才捞回来
 
 **规则（对后续所有 agent 生效）**：
 
-1. **禁止在主工程 `E:\liveTTS-Android` 执行 `git switch` / `git checkout <branch>` / `git reset --hard` / 删除分支**
-2. **需要并行实验时，复制目录**：`robocopy E:\liveTTS-Android E:\liveTTS-Android-<topic> /E /XD .git build .gradle`
+1. **禁止在主工程 `<repo>` 执行 `git switch` / `git checkout <branch>` / `git reset --hard` / 删除分支**
+2. **需要并行实验时，复制目录**：`robocopy <repo> <repo>-<topic> /E /XD .git build .gradle`
    在副本里 `git init` 自成一体，主线不受影响
 3. **主线提交前先 `git status` 确认只含自己作用域的文件**；发现别人的改动混进来，用 `git add <自己的路径>` 而不是 `git add -A`
 4. **lead 提交时同样遵守第 3 条**（本次事故就是 lead 用 `-A` 造成的）
@@ -191,6 +191,6 @@
 
 ## 7. 与 HarmonyOS 项目的关系
 
-- **只读引用**：`E:\liveTTS` 作为资产与知识来源，**不修改**
+- **只读引用**：`<assets-dir>` 作为资产与知识来源，**不修改**
 - 复用方式：`sourceSets` 指向外部目录（模型/Live2D/卡片），**不复制 GB 级文件**
-- 结论继承：`E:\liveTTS\KNOWLEDGE.md` §1「已经做过的事」= 本项目的「不要重试清单」
+- 结论继承：`<assets-dir>\KNOWLEDGE.md` §1「已经做过的事」= 本项目的「不要重试清单」

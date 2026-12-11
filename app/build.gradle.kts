@@ -12,14 +12,14 @@ plugins {
 // They are staged from the read-only HarmonyOS project into the APK at build
 // time. Layout inside the APK (and therefore android_asset URLs) is:
 //   assets/web/...            <- entry/src/main/resources/rawfile/web
-//   assets/vits/onnx/...      <- E:/liveTTS/vits/onnx/v2 (two .onnx files only)
+//   assets/vits/onnx/...      <- <assets-dir>/vits/onnx/v2 (two .onnx files only)
 //   assets/vits/meta.json     <- entry/.../rawfile/models/hk416/meta.json
 //   assets/vits/tts/*.json    <- entry/.../rawfile/models/hk416/tts (G2P dictionaries)
 //
-// NOTE the Live2D source is the *rawfile* copy, not E:/liveTTS/web.
+// NOTE the Live2D source is the *rawfile* copy, not <assets-dir>/web.
 // Both trees carry identical model_data.js / lib / live2d data, but only
 // rawfile/web/app.js (26.5 KB) has the complete JS bridge
-// (reloadModel / modelGen / setMouth / setMood / sayBi). E:/liveTTS/web/app.js
+// (reloadModel / modelGen / setMouth / setMood / sayBi). <assets-dir>/web/app.js
 // is a stale 10.5 KB build whose bridge entry points silently do nothing.
 // stageExternalAssets fails the build if the small file is picked up again.
 //
@@ -37,13 +37,13 @@ val stagedAssetsDir = layout.buildDirectory.dir("stagedAssets")
 // Resolution order:
 //   1. -PlivettsSourceRoot=...            (explicit)
 //   2. LIVETTS_SRC environment variable   (CI / other machines)
-//   3. E:/liveTTS if it exists            (this developer machine)
+//   3. <assets-dir> if it exists            (this developer machine)
 //   4. ""                                 (nothing -> shell APK, build still works)
 // A fresh clone must never fail because the HarmonyOS project is absent.
 val resolvedSourceRoot: String =
     providers.gradleProperty("livettsSourceRoot").orNull
         ?: System.getenv("LIVETTS_SRC")
-        ?: "E:/liveTTS".takeIf { File(it).isDirectory }
+        ?: "<assets-dir>".takeIf { File(it).isDirectory }
         ?: ""
 
 val webSrcDir: File? =
@@ -57,14 +57,14 @@ val onnxSrcDir: File? =
 // vits/meta.json, vits/tts/accent_dict.json, vits/tts/kana_phoneme.json).
 //
 // Source chosen after checking every candidate on 2026-12-11:
-//   - E:/liveTTS/entry/src/main/resources/rawfile/models/hk416/  <- USED
+//   - <assets-dir>/entry/src/main/resources/rawfile/models/hk416/  <- USED
 //     the very tree the HarmonyOS build consumes; sizes/SHA256 match the values
 //     A2 recorded in docs/tts/kotlin/GRADLE_SNIPPET.md section 4.1:
 //       meta.json            960 B  D187EA8E...A39AA
 //       accent_dict.json  13,713 B  3901C195...C7D
 //       kana_phoneme.json  9,371 B  BC536CF0...BC
-//   - E:/liveTTS/vits/ holds only onnx/v2 + registry.json (no dictionaries)
-//   - E:/liveTTS/_cards/hk416_full.lcard is a 118 MB ZIP container (PK header),
+//   - <assets-dir>/vits/ holds only onnx/v2 + registry.json (no dictionaries)
+//   - <assets-dir>/_cards/hk416_full.lcard is a 118 MB ZIP container (PK header),
 //     not a directory, so it cannot be used as a Gradle `from` source.
 val cardModelsDir: File? =
     resolvedSourceRoot.takeIf { it.isNotEmpty() }
@@ -81,7 +81,7 @@ val externalAssetsEnabled: Boolean = externalAssetsRequested && (hasWebAssets ||
 if (externalAssetsRequested && !externalAssetsEnabled) {
     logger.lifecycle(
         "livetts: external character assets not found (no livettsSourceRoot / LIVETTS_SRC, " +
-            "and E:/liveTTS is absent). Building a shell APK without assets/web or assets/vits. " +
+            "and <assets-dir> is absent). Building a shell APK without assets/web or assets/vits. " +
             "Set -PlivettsSourceRoot=<path-to-liveTTS> to include them."
     )
 }
@@ -143,10 +143,10 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
         if (!hasWebAssets) {
             return@doLast
         }
-        // Guard: the stale E:/liveTTS/web/app.js is a silent-failure trap.
+        // Guard: the stale <assets-dir>/web/app.js is a silent-failure trap.
         // Threshold note: the complete bridge is web/app.js at 26.5 KB
         // (611 lines, has reloadModel/modelGen/setMouth/setMood/sayBi); the
-        // stale copy in E:/liveTTS/web is 10.5 KB (316 lines). 20 KB sits
+        // stale copy in <assets-dir>/web is 10.5 KB (316 lines). 20 KB sits
         // between the two, with enough margin for future edits of either.
         val appJs = stagedAssetsDir.get().dir("web/app.js").asFile
         if (!appJs.isFile) {
@@ -156,7 +156,7 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
             throw GradleException(
                 "web/app.js is only ${appJs.length()} bytes; the complete JS bridge is about 26500 bytes " +
                     "while the stale copy is about 10750. Point livettsSourceRoot at " +
-                    "entry/src/main/resources/rawfile/web, not at E:/liveTTS/web."
+                    "entry/src/main/resources/rawfile/web, not at <assets-dir>/web."
             )
         }
         logger.lifecycle("staged web/app.js = ${appJs.length()} bytes (expected ~26500)")
