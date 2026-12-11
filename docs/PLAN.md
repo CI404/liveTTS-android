@@ -167,6 +167,26 @@
 4. **lead 提交时同样遵守第 3 条**（本次事故就是 lead 用 `-A` 造成的）
 5. 副本实验完成后，交付**精确到行的 diff**，由 lead 在主工程手工合并
 
+### 6.1.1 共享设备规则（2026-12-12 实战补充）
+
+多个 agent 共用**同一台真机/模拟器**时，除了工作区，设备也是竞争资源：
+
+1. **禁止在共用设备上执行 `adb logcat -c`** —— 会清掉别人正在取证的缓冲。
+   正确姿势：每轮跑完立刻 `adb logcat -d` 落到主机侧独立文件（`scripts/artifacts/...`）。
+2. **设备要分时独占**：跑连续实验（性能对照、时序验证）的 agent 需要 5~10 分钟不被打断。
+   由 lead 明确划时段，其他 agent 转模拟器或只跑不需要设备的测试（JVM 单测、`app_process` 自检）。
+3. **禁止"试探性装包"** —— 一次 `adb install -r` 就能把别人的实验打断并换掉 APK。
+   装包前先 `adb shell dumpsys package <pkg> | Select-String lastUpdateTime`，确认是自己的构建。
+4. **界面坐标会变**：发一条消息后输入框上移，硬编码坐标必然点空。
+   每次用 `uiautomator dump` 现查（按文字/tag 找，再算 bounds 中心）。
+5. **输入文字前必须先禁用输入法**：
+   `adb shell ime disable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME`
+   否则 `adb shell input text` 被输入法（含中文拼音模式）吞掉，输入框始终为空 —— 今晚因此浪费了多轮。
+6. **拉二进制文件不能用 PowerShell 的 `>`**（会写成 UTF-16 破坏 WAV/PNG），
+   必须 `cmd /c "adb ... exec-out ... > file"`。
+
+---
+
 ---
 
 ## 7. 与 HarmonyOS 项目的关系

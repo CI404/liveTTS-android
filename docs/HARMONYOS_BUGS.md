@@ -29,7 +29,17 @@
 
 ## P1 · 功能实际不工作（界面显示成功但没效果）
 
-### BUG-02 · 口型与表情驱动从未生效
+### BUG-02 · 口型与表情驱动从未生效 —— ✅ **已修复（2026-12-11 23:56，鸿蒙侧）**
+
+> **修复确认**：`rawfile/web/app.js` 已于 2026-12-11 23:56:24 更新，从 686 行变 744 行，
+> 口型/表情改为在 `internalModel.on('beforeModelUpdate')` 里写入（`app.js:294-295`、`:614`），
+> 即 `LIVE2D_BRIDGE.md` §6.7 推荐的正确做法。`app.ticker.add` 已不存在。
+> Android 侧打包的 `assets/web/app.js` 已是该版本（含 `beforeModelUpdate`=True、含 `app.ticker.add`=False），
+> **Android 不需要再打补丁，也不需要自建覆盖机制。**
+> 真机实测（A10）：`ParamMouthOpenY` 阶梯 0.0→0.2→0.45→0.7→1.0→0.0 正常，
+> `setMood("shy")` 后 `ParamBrowRAngle` 0.85→0.5、`ParamMouthForm` -1→0.3 并能自动回落。
+>
+> 以下为修复前的原始记录，保留作为背景。
 
 - **位置**：`entry/src/main/resources/rawfile/web/app.js:677-685`
 - **现状**：
