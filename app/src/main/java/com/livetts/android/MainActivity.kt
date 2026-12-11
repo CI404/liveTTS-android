@@ -170,6 +170,13 @@ class MainActivity : ComponentActivity() {
         handleReminderIntent(intent)
         handleDebugIntent(intent)
         installReminderSayProvider()
+        // 生成期间保持动画（用户反馈"思考中人物定住"）：默认 20fps 降帧，可在设置里改回暂停
+        run {
+            val keep = getSharedPreferences("live2d_render", MODE_PRIVATE)
+                .getBoolean("gen_keep_anim", true)
+            ConversationController.setKeepAnimatingDuringGeneration(keep)
+            Log.i(TAG, "gen keep animating at boot: $keep")
+        }
         // 启动时把上次选中的角色卡应用上（台词库 + 人格）；没有 active 卡就是内置
         val restoredCard = CardStore.applyActive(this)
         Log.i(TAG, "active card at boot: ${restoredCard?.id ?: "builtin"}")
@@ -1312,8 +1319,40 @@ private fun SettingsScreen(
 
             SmallTitle("角色形象")
             Card {
-                // A10 的"动画流畅度"（60/45/30fps，写 SharedPreferences，立刻生效不重建页面）
-                Live2DSmoothnessRow()
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // A10 的"动画流畅度"（60/45/30fps，写 SharedPreferences，立刻生效不重建页面）
+                    Live2DSmoothnessRow()
+                    val genPrefs = context.getSharedPreferences("live2d_render", android.content.Context.MODE_PRIVATE)
+                    var keepGenAnim by remember { mutableStateOf(genPrefs.getBoolean("gen_keep_anim", true)) }
+                    Text("生成回复时", fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            text = "保持动画（20fps）",
+                            onClick = {
+                                keepGenAnim = true
+                                genPrefs.edit().putBoolean("gen_keep_anim", true).apply()
+                                ConversationController.setKeepAnimatingDuringGeneration(true)
+                            },
+                        )
+                        TextButton(
+                            text = "暂停动画（最快）",
+                            onClick = {
+                                keepGenAnim = false
+                                genPrefs.edit().putBoolean("gen_keep_anim", false).apply()
+                                ConversationController.setKeepAnimatingDuringGeneration(false)
+                            },
+                        )
+                    }
+                    Text(
+                        text = if (keepGenAnim) {
+                            "当前：保持动画 —— 生成期间角色降到约 20fps，人物一直在动"
+                        } else {
+                            "当前：暂停动画 —— 生成期间画面定住，省 CPU、decode 更快"
+                        },
+                        fontSize = 10.sp,
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                }
             }
 
 

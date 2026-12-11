@@ -328,8 +328,8 @@ object SpeechInput {
         locale: Locale,
         callbacks: Callbacks,
         path: String,
+        alreadyFellBack: Boolean = false,
     ) {
-        // 每次重建，避免上一次的 ERROR_RECOGNIZER_BUSY / 状态残留
         runCatching { recognizer?.destroy() }
         cb = callbacks
         recognizer = r
@@ -351,6 +351,30 @@ object SpeechInput {
 
             override fun onError(error: Int) {
                 val human = humanError(error)
+                // 端侧失败（语言包未就绪/不支持）→ 已同意在线识别则**自动回退云端重试一次**。
+                // 不触发回退：NO_MATCH / SPEECH_TIMEOUT（那是"没听清"，换引擎也没用）、
+                // 权限、BUSY —— 这些如实报给用户。
+                val fallbackCodes = setOf(
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
+                    SpeechRecognizer.ERROR_SERVER,
+                    SpeechRecognizer.ERROR_AUDIO,
+                )
+                if (path == "onDevice" && !alreadyFellBack && error in fallbackCodes &&
+                    !offlineOnly(context) && allowOnline(context)
+                ) {
+                    Log.i(TAG, "[fallback] onDevice->cloud (code=$error: $human)")
+                    done()
+                    val cloud = try {
+                        SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "[fallback] create cloud recognizer failed", t)
+                        cb?.onError("端侧识别不可用，在线识别也启动失败：${t.message}", error)
+                        return
+                    }
+                    begin(context, cloud, locale, callbacks, path = "cloud", alreadyFellBack = true)
+                    return
+                }
                 Log.w(TAG, "[$path] onError code=$error -> $human")
                 done()
                 cb?.onError(human, error)
