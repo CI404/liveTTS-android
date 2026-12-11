@@ -6,6 +6,7 @@ import android.os.Looper
 import android.util.Log
 import com.livetts.android.nativellama.LlamaNative
 import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -213,8 +214,37 @@ object LlmSession {
     }
 
     /** 一个可选的模型文件（设置页的"模型选择"列表项）。 */
-    data class ModelChoice(val name: String, val path: String, val sizeMb: Long) {
+    data class ModelChoice(
+        val name: String,
+        val path: String,
+        val sizeMb: Long,
+        /**
+         * 文件本身的问题（null = 看起来是完整 GGUF）。
+         * 只做**廉价**检查：太小 / magic 不是 GGUF —— 加载时 native 还会再校验一次。
+         */
+        val problem: String? = null,
+    ) {
         val label: String get() = "$name  ${sizeMb} MB"
+    }
+
+    /**
+     * 列出一个文件"像不像完整 GGUF"（廉价检查，只读头 4 字节 + 大小下限）。
+     * 返回 null = 正常；否则返回给用户看的原因。
+     */
+    private fun ggufProblem(f: File): String? {
+        val mb = f.length() / (1024L * 1024L)
+        if (f.length() < 1024L * 1024L) return "文件太小（$mb MB），可能没下载完"
+        return try {
+            val magic = ByteArray(4)
+            FileInputStream(f).use { it.read(magic) }
+            if (String(magic, Charsets.US_ASCII) != "GGUF") {
+                "不是 GGUF 模型文件（文件头不对）"
+            } else {
+                null
+            }
+        } catch (t: Throwable) {
+            "读取失败：${t.message}"
+        }
     }
 
     /**
@@ -238,7 +268,12 @@ object LlmSession {
             Log.i(TAG, "listModels ${dir.absolutePath}: ${files.size} gguf -> " +
                 files.joinToString { it.name })
             for (f in files) {
-                out[f.absolutePath] = ModelChoice(f.name, f.absolutePath, f.length() / (1024L * 1024L))
+                out[f.absolutePath] = ModelChoice(
+                    f.name,
+                    f.absolutePath,
+                    f.length() / (1024L * 1024L),
+                    ggufProblem(f),
+                )
             }
         }
         return out.values.sortedByDescending { it.sizeMb }
@@ -402,10 +437,22 @@ object LlmSession {
             )
             tried += "${dir.absolutePath}  (isDir=${dir.isDirectory}, gguf=${gguf.size})"
             if (gguf.isNotEmpty()) {
-                // 同目录混放 2B/4B 时取最大的：能装的机器直接用大的
-                val best = gguf.maxByOrNull { it.length() }!!
-                triedDirs = tried
-                Log.i(TAG, "model picked: ${best.absolutePath} (${best.length()} B) of ${gguf.size}")
+                // 只从**看起来是完整 GGUF** 的文件里挑：坏文件（没下完/不是模型）不能
+                // 因为"最小"就被优先选中（否则首次启动会撞到半截文件，报"加载失败"）。
+                val valid = gguf.filter { ggufProblem(it) == null }
+                val pool = if (valid.isNotEmpty()) valid else gguf
+                val best = if (valid.isNotEmpty()) {
+                    // 用户决策"先快"：无偏好时取最小的可达 gguf
+                    pool.minByOrNull { it.length() }!!
+                } else {
+                    // 全都不像 GGUF：仍然挑一个交给 native，让它给出真实错误（如实暴露）
+                    pool.maxByOrNull { it.length() }!!
+                }
+                Log.i(
+                    TAG,
+                    "model picked (smallest=fastest default): ${best.absolutePath} " +
+                        "(${best.length()} B) of ${gguf.size}, valid=${valid.size}",
+                )
                 return best
             }
         }

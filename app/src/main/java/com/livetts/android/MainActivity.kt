@@ -10,6 +10,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import java.util.Locale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import android.Manifest
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +62,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import com.livetts.android.core.CardStore
 import com.livetts.android.core.Live2DSink
 import com.livetts.android.core.LlmSession
+import com.livetts.android.core.SpeechInput
 import com.livetts.android.live2d.Live2DController
 import com.livetts.android.live2d.Live2DPhase
 import com.livetts.android.live2d.Live2DSmoothnessRow
@@ -391,6 +398,17 @@ class MainActivity : ComponentActivity() {
             ConversationController.setRenderPauseEnabled(enabled)
         }
         // A/B 用：去掉 user 段末尾的 `/no_think`。`--es livetts.debug.nothink true`
+        // 调试通道：强制"端侧不可用"（验收在线同意框 / 仅离线提示）
+        if (intent?.getBooleanExtra(EXTRA_DEBUG_NOONDEV, false) == true) {
+            com.livetts.android.core.SpeechInput.debugForceCloud = true
+            Log.i(TAG, "debug: SpeechInput.debugForceCloud=true")
+        }
+        // 调试通道：强制语音识别语言（验收端侧/云端支持的语言）
+        intent?.getStringExtra(EXTRA_DEBUG_ASR_LOC)?.let { v ->
+            val loc = if (v.startsWith("ja")) java.util.Locale.JAPANESE else java.util.Locale.SIMPLIFIED_CHINESE
+            com.livetts.android.core.SpeechInput.debugLocale = loc
+            Log.i(TAG, "debug: SpeechInput.debugLocale=$loc")
+        }
         // 调试通道：切换模型。`--es livetts.debug.model 2b`（子串匹配文件名）
         val modelWant = intent?.getStringExtra(EXTRA_DEBUG_MODEL)
         if (!modelWant.isNullOrBlank()) {
@@ -702,6 +720,8 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_CARD_FETCH = "livetts.debug.cardfetch"
         const val EXTRA_DEBUG_EVAL = "livetts.debug.eval"
         const val EXTRA_DEBUG_MOUTH = "livetts.debug.mouth"
+        const val EXTRA_DEBUG_NOONDEV = "livetts.debug.noondev"
+        const val EXTRA_DEBUG_ASR_LOC = "livetts.debug.asr"
 
         /**
          * 提醒台词最多等 120 s。
@@ -742,7 +762,101 @@ private fun CharacterOverlay(
     onSubmit: (String) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
+
+    // ---------------- 语音输入（端侧识别，A12 最后一棒）----------------
+    // 设计：**点按开始 / 再点结束**（不用长按）。角色页长按已经是"互动"，再用长按会冲突。
+    val speechAvailable = remember { SpeechInput.isAvailable(context) }
+    var speechProbed by remember { mutableStateOf(SpeechInput.cachedLanguages()) }
+    var listening by remember { mutableStateOf(false) }
+    var speechHint by remember { mutableStateOf<String?>(null) }
+    var micDenied by remember { mutableStateOf(false) }
+    var showConsent by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (speechAvailable) {
+            SpeechInput.probeLanguages(context) { langs ->
+                speechProbed = langs
+                Log.i(TAG, "speech languages: ${langs.map { it.toLanguageTag() }}")
+            }
+        } else {
+            Log.w(TAG, "speech: on-device recognition unavailable (isOnDeviceRecognitionAvailable=false)")
+        }
+    }
+    DisposableEffect(Unit) { onDispose { SpeechInput.destroy() } }
+
+    val speechCb = remember {
+        object : SpeechInput.Callbacks {
+            override fun onPartial(text: String) {
+                if (!listening) listening = true
+                draft = text
+            }
+
+            override fun onResult(text: String) {
+                listening = false
+                draft = ""
+                speechHint = "已识别：$text"
+                // 说完即发：用户点一次麦克风、说一句、再点一下结束，最自然的交互
+                onSubmit(text)
+            }
+
+            override fun onError(human: String, code: Int) {
+                listening = false
+                if (code == android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) micDenied = true
+                speechHint = human
+            }
+
+            override fun onState(l: Boolean) {
+                listening = l
+            }
+
+            override fun onNeedConsent() {
+                listening = false
+                // 端侧不可用且用户没同意过：弹同意框（语音会发送到 Google 的语音服务）
+                showConsent = true
+            }
+        }
+    }
+
+    val micPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        micDenied = !granted
+        if (granted) {
+            speechHint = "正在听…（再点麦克风结束）"
+            SpeechInput.start(
+                context,
+                SpeechInput.debugLocale ?: speechProbed.firstOrNull() ?: Locale.SIMPLIFIED_CHINESE,
+                speechCb,
+            )
+        } else {
+            speechHint = "需要麦克风权限：系统设置 → 应用 → 权限 → 麦克风"
+        }
+    }
+
+    fun onMicTap() {
+        if (listening) {
+            speechHint = "正在整理…"
+            SpeechInput.stop()
+            return
+        }
+        if (!speechAvailable) {
+            speechHint = "这台设备没有可用的语音识别服务（端侧与在线都不可用）"
+            return
+        }
+        if (!SpeechInput.hasMicPermission(context)) {
+            speechHint = "正在申请麦克风权限…"
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        speechHint = "正在听…（再点麦克风结束）"
+        SpeechInput.start(
+            context,
+            SpeechInput.debugLocale ?: speechProbed.firstOrNull() ?: Locale.SIMPLIFIED_CHINESE,
+            speechCb,
+        )
+    }
 
     // 发送：清空输入框 → 交给 ConversationController（不等待、不阻塞）
     fun sendText() {
@@ -845,10 +959,49 @@ private fun CharacterOverlay(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (speechHint != null) {
+                Text(
+                    text = speechHint!!,
+                    fontSize = 11.sp,
+                    color = if (listening) colors.primary else colors.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().height(INPUT_HEIGHT),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // 语音输入：三态 —— 空闲 / 正在听（高亮 + 文字提示）/ 不可用（置灰）
+                Box(
+                    modifier = Modifier
+                        .size(INPUT_HEIGHT)
+                        .clip(CircleShape)
+                        .background(
+                            if (listening) {
+                                colors.primary.copy(alpha = 0.18f)
+                            } else {
+                                colors.surfaceVariant
+                            },
+                        )
+                        .clickable { onMicTap() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = painterResource(android.R.drawable.ic_btn_speak_now),
+                        contentDescription = if (listening) "正在听" else "语音输入",
+                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
+                            when {
+                                !speechAvailable -> colors.onSurfaceVariantSummary.copy(alpha = 0.4f)
+                                listening -> colors.primary
+                                micDenied -> colors.error.copy(alpha = 0.7f)
+                                else -> colors.onSurfaceVariantSummary
+                            },
+                        ),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -893,8 +1046,47 @@ private fun CharacterOverlay(
                 }
             }
         }
+        }
+
+        // 在线识别同意框（端侧不可用时才出现；文案必须明写"发送到 Google"）
+        if (showConsent) {
+            androidx.compose.ui.window.Dialog(onDismissRequest = { showConsent = false }) {
+                Card(insideMargin = PaddingValues(20.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "使用在线语音识别？",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "本机不支持离线中文/日语识别。要使用在线识别吗？" +
+                                "你的语音会被发送到 Google 的语音服务。",
+                            fontSize = 13.sp,
+                            color = colors.onSurfaceVariantSummary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                text = "取消",
+                                onClick = {
+                                    showConsent = false
+                                    speechHint = null
+                                },
+                            )
+                            TextButton(
+                                text = "使用在线识别",
+                                onClick = {
+                                    showConsent = false
+                                    // 记住同意（SharedPreferences: asr.allowOnline）
+                                    SpeechInput.setAllowOnline(context, true)
+                                    onMicTap()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
-}
 
 // =====================================================================
 // 二级：设置页（原首页的卡片全部搬到这里）
@@ -920,6 +1112,16 @@ private fun SettingsScreen(
     val colors = MiuixTheme.colorScheme
     val context = LocalContext.current
     var status by remember { mutableStateOf(LlmSession.status) }
+
+    // ---------------- 本地模型：可重扫（用户/推送在 App 运行期间放进去的模型） ----------------
+    var models by remember { mutableStateOf(LlmSession.listModels(context)) }
+    var modelMsg by remember { mutableStateOf<String?>(null) }
+    // 进设置页自动重扫一次：成本极低（只读目录），但能立刻发现"刚 push 进去的模型"
+    LaunchedEffect(Unit) {
+        models = LlmSession.listModels(context)
+        if (models.isNotEmpty()) Log.i(TAG, "settings: rescan found ${models.size} model(s)")
+    }
+
 
     // ---------------- 角色卡 ----------------
     var cards by remember { mutableStateOf(CardStore.list(context)) }
@@ -1114,6 +1316,44 @@ private fun SettingsScreen(
                 Live2DSmoothnessRow()
             }
 
+
+            // ---------------- 语音输入（在线/离线策略，可选）----------------
+            var offlineOnly by remember { mutableStateOf(SpeechInput.offlineOnly(context)) }
+            SmallTitle("语音输入")
+            Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (offlineOnly) {
+                            "识别方式：仅离线（端侧不可用时直接提示，永不联网）"
+                        } else {
+                            "识别方式：自动（端侧优先，云端需要你同意）"
+                        },
+                        fontSize = 13.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            text = "自动",
+                            onClick = {
+                                offlineOnly = false
+                                SpeechInput.setOfflineOnly(context, false)
+                            },
+                        )
+                        TextButton(
+                            text = "仅离线",
+                            onClick = {
+                                offlineOnly = true
+                                SpeechInput.setOfflineOnly(context, true)
+                            },
+                        )
+                    }
+                    Text(
+                        text = "在线识别会把你的语音发送到 Google 的语音服务；" +
+                            "选「仅离线」则永不走云端识别。不点麦克风时不发起任何网络请求。",
+                        fontSize = 10.sp,
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                }
+            }
             // ---------------- 角色卡 .lcard ----------------
             // 导入即切换：Live2D 形象 + 台词库 + 人格（卡内 .ms 语音暂不支持）
             SmallTitle("角色卡")
@@ -1244,34 +1484,87 @@ private fun SettingsScreen(
                     // 没法选小的（省内存/更快）。列表来自 LlmSession.listModels()（四路径扫描），
                     // 点击切换走 LlmSession.switchModel()（先生成检查 → free → load → 失败回滚），
                     // 选择写进 SharedPreferences，下次启动沿用。
-                    val models = remember(status.state, status.modelPath) {
-                        LlmSession.listModels(context)
-                    }
+                    // 列表来自 LlmSession.listModels()（四路径扫描，任意时刻可重扫）：
+                    // 进设置页自动扫一次 + 「重新扫描」按钮，用户/推送在 App 运行期间放进去的模型
+                    // 不用重启就能看到（用户报过"模型找不到了"）。
                     if (models.isNotEmpty()) {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Text(
-                            text = "可选模型（点击切换）",
-                            fontSize = 12.sp,
-                            color = colors.onSurfaceVariantSummary,
-                        )
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text(
+                                text = "可选模型（点击加载 / 切换）",
+                                fontSize = 12.sp,
+                                color = colors.onSurfaceVariantSummary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                text = "重新扫描",
+                                onClick = {
+                                    models = LlmSession.listModels(context)
+                                    modelMsg = "扫描完成：${models.size} 个模型"
+                                    Log.i(TAG, "model rescan: ${models.map { it.name }}")
+                                },
+                                minWidth = 0.dp,
+                                minHeight = 28.dp,
+                                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            )
+                        }
+                        // 默认策略（用户决策"先快"）：无偏好时取最小的；最小的那个标「推荐：更快」
+                        // 推荐标记只给"能用的"模型：坏文件不参与（否则 broken.gguf 会被推荐）
+                        val fastestPath = models.filter { it.problem == null }
+                            .minByOrNull { it.sizeMb }?.path
                         models.forEach { model ->
                             val selected = model.path == status.modelPath
+                            val isFastest = model.path == fastestPath
+                            val summary = buildString {
+                                append("${model.sizeMb} MB")
+                                when {
+                                    selected -> append(" · 使用中")
+                                    else -> append(" · 点击加载")
+                                }
+                                if (isFastest) append(" · 推荐：更快（默认）")
+                                else if (!selected) append(" · 质量更好但更慢")
+                                if (model.problem != null) append(" · ⚠ ${model.problem}")
+                            }
                             BasicComponent(
                                 title = model.name,
-                                summary = "${model.sizeMb} MB" + if (selected) " · 使用中" else "",
+                                summary = summary,
                                 onClick = {
-                                    if (!selected) {
-                                        val accepted = LlmSession.switchModel(context, model.path)
-                                        Log.i(
-                                            TAG,
-                                            "model switch requested: ${model.name} accepted=$accepted",
-                                        )
+                                    if (selected) return@BasicComponent
+                                    val p = model.problem
+                                    if (p != null) {
+                                        // 坏文件必须说清楚是"文件不完整"，不能装作找不到
+                                        modelMsg = "这个模型文件不完整（${model.sizeMb} MB）：$p"
+                                        Log.w(TAG, "model rejected: ${model.name} $p")
+                                        return@BasicComponent
                                     }
+                                    val accepted = LlmSession.switchModel(context, model.path)
+                                    modelMsg = if (accepted) {
+                                        "正在加载 ${model.name}…"
+                                    } else {
+                                        "切换被拒绝（生成中或另一个加载在跑），稍后再试"
+                                    }
+                                    Log.i(
+                                        TAG,
+                                        "model switch requested: ${model.name} accepted=$accepted",
+                                    )
                                 },
                             )
                         }
+                    } else {
+                        Text(
+                            text = "没有找到模型文件。点「重新扫描」可以重试；" +
+                                "把 .gguf 放进 models/ 后不用重启。",
+                            fontSize = 11.sp,
+                            color = colors.onSurfaceVariantSummary,
+                        )
                     }
-
+                    if (modelMsg != null) {
+                        Text(
+                            text = modelMsg!!,
+                            fontSize = 11.sp,
+                            color = colors.primary,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { LlmSession.ensureLoaded(context, force = true) },
