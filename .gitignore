@@ -1,13 +1,9 @@
-# ============================================================
+﻿# ============================================================
 # liveTTS-Android .gitignore
 #
-# 原则：仓库只放「源码 + 文档 + 配置」。
-# 下列内容一律不入库 —— 它们要么可复现下载，要么含第三方权利，
-# 要么体积超 GitHub 单文件 100 MiB 硬上限（超了 push 会直接失败）。
-# 详见 docs/release/REPO_CONTENTS.md。
-# ============================================================
+# 鍘熷垯锛氫粨搴撳彧鏀俱€屾簮鐮?+ 鏂囨。 + 閰嶇疆銆嶃€?# 涓嬪垪鍐呭涓€寰嬩笉鍏ュ簱 鈥斺€?瀹冧滑瑕佷箞鍙鐜颁笅杞斤紝瑕佷箞鍚涓夋柟鏉冨埄锛?# 瑕佷箞浣撶Н瓒?GitHub 鍗曟枃浠?100 MiB 纭笂闄愶紙瓒呬簡 push 浼氱洿鎺ュけ璐ワ級銆?# 璇﹁ docs/release/REPO_CONTENTS.md銆?# ============================================================
 
-# ---- 构建产物 ----
+# ---- 鏋勫缓浜х墿 ----
 build/
 .gradle/
 local.properties
@@ -23,7 +19,7 @@ local.properties
 captures/
 .cxx/
 
-# ---- 本机工具链（体积大、可官网重下，绝不入库）----
+# ---- 鏈満宸ュ叿閾撅紙浣撶Н澶с€佸彲瀹樼綉閲嶄笅锛岀粷涓嶅叆搴擄級----
 tools/
 jdk/
 *.zip
@@ -36,28 +32,27 @@ ndk/
 cmake/
 *.msi
 
-# ---- NDK / Gradle 下载缓存 ----
+# ---- NDK / Gradle 涓嬭浇缂撳瓨 ----
 .android/
 ndk-cache/
 gradle-dist/
 
-# ---- 大资产（用 Gradle sourceSets 挂载，不入库）----
+# ---- 澶ц祫浜э紙鐢?Gradle sourceSets 鎸傝浇锛屼笉鍏ュ簱锛?---
 assets-link/**
 app/src/main/assets/web/
 app/src/main/assets/onnx/
 app/src/main/assets/models/
 
-# ---- 第三方权利资产（不可分发）----
-# Live2D Cubism SDK（专有许可，禁止再分发）
+# ---- 绗笁鏂规潈鍒╄祫浜э紙涓嶅彲鍒嗗彂锛?---
+# Live2D Cubism SDK锛堜笓鏈夎鍙紝绂佹鍐嶅垎鍙戯級
 live2dcubismcore.min.js
 cubism4.min.js
-# 《少女前线》HK416 派生资产（Live2D 模型 / 语音 / 卡包）
-model_data.js
+# 銆婂皯濂冲墠绾裤€婬K416 娲剧敓璧勪骇锛圠ive2D 妯″瀷 / 璇煶 / 鍗″寘锛?model_data.js
 *.lcard
 *.moc3
 *.ms
 
-# ---- 模型权重（GB 级，用户自备）----
+# ---- 妯″瀷鏉冮噸锛圙B 绾э紝鐢ㄦ埛鑷锛?---
 *.gguf
 *.onnx
 *.bin
@@ -68,18 +63,22 @@ model_data.js
 .DS_Store
 .vscode/
 
-# ---- 子项目临时区 ----
+# ---- 瀛愰」鐩复鏃跺尯 ----
 probe/.venv/
 probe/.pylibs/
 probe/out/
 native/llama.cpp/
 
-# ---- 日志与临时 ----
+# ---- 鏃ュ織涓庝复鏃?----
 *.log
 scripts/logs/
 *.tmp
 *.bak
 
-# UI dump 中间产物（调试用，不入库）
-docs/ui/*.xml
+# UI dump 涓棿浜х墿锛堣皟璇曠敤锛屼笉鍏ュ簱锛?docs/ui/*.xml
 docs/ui/shots/*.xml
+
+# 发布签名密钥（只在本机备份，绝不入库）
+keystore/
+*.jks
+PASSWORD.txt

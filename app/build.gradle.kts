@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 import java.io.File
 
 plugins {
@@ -171,8 +172,8 @@ android {
         applicationId = "com.livetts.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "1.0.0"
 
         // arm64-v8a = real hardware, x86_64 = emulator (current gate).
         ndk {
@@ -196,12 +197,41 @@ android {
         }
     }
 
+
+    // ---- 发布签名 ----
+    // 关键信息不进仓库：优先读 local.properties（git-ignored），其次读环境变量。
+    // 都没有时回退 debug 签名，保证「clone 下来就能构建 release」。
+    signingConfigs {
+        create("release") {
+            val props = Properties()
+            val lp = rootProject.file("local.properties")
+            if (lp.exists()) lp.inputStream().use { props.load(it) }
+            val ksPath = props.getProperty("release.keystore") ?: System.getenv("LIVETTS_KEYSTORE")
+            if (!ksPath.isNullOrBlank()) {
+                val f = rootProject.file(ksPath)
+                if (f.exists()) {
+                    storeFile = f
+                    storePassword = props.getProperty("release.storePassword") ?: System.getenv("LIVETTS_STOREPASS")
+                    keyAlias = props.getProperty("release.keyAlias") ?: "livetts"
+                    keyPassword = props.getProperty("release.keyPassword")
+                        ?: System.getenv("LIVETTS_KEYPASS")
+                        ?: storePassword
+                }
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
         }
         release {
             isMinifyEnabled = false
+            signingConfig = if (signingConfigs.getByName("release").storeFile != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -261,4 +291,10 @@ dependencies {
     // so it is covered by plain JVM unit tests under app/src/test. This is the only
     // dependency A11 adds and it never reaches the APK (testImplementation).
     testImplementation("junit:junit:4.13.2")
+}
+
+// release 构建的 lint 任务需要先完成资产同步，否则 Gradle 报隐式依赖错误。
+if (externalAssetsEnabled) {
+    tasks.matching { it.name.startsWith("lint") || it.name.contains("LintVital") }
+        .configureEach { dependsOn("stageExternalAssets") }
 }
