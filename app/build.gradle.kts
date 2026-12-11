@@ -11,7 +11,7 @@ plugins {
 // They are staged from the read-only HarmonyOS project into the APK at build
 // time. Layout inside the APK (and therefore android_asset URLs) is:
 //   assets/web/...            <- entry/src/main/resources/rawfile/web
-//   assets/vits/onnx/hk416/.. <- E:/liveTTS/vits/onnx/hk416 (ONNX TTS models)
+//   assets/vits/onnx/...      <- E:/liveTTS/vits/onnx/v2 (two .onnx files only)
 //
 // NOTE the Live2D source is the *rawfile* copy, not E:/liveTTS/web.
 // Both trees carry identical model_data.js / lib / live2d data, but only
@@ -21,40 +21,75 @@ plugins {
 // stageExternalAssets fails the build if the small file is picked up again.
 //
 // Canonical URL for the WebView: file:///android_asset/web/index.html
-// assets/index.html exists only as a redirect shim for callers that assume the
-// assets root.
 //
 // GGUF models are deliberately NOT mounted here: they are 2.4 GB and are
 // imported into filesDir at first run instead (see scripts/NOTES-A1.md).
 //
 // Flags:
-//   -PlivettsSourceRoot=E:/liveTTS   override the source tree
+//   -PlivettsSourceRoot=<path>       where the HarmonyOS project lives
 //   -PlivettsExternalAssets=false    build a lean shell APK without the above
 // ---------------------------------------------------------------------------
-val liveTtsSourceRoot: String = providers.gradleProperty("livettsSourceRoot").getOrElse("E:/liveTTS")
-val externalAssetsEnabled: Boolean =
-    providers.gradleProperty("livettsExternalAssets").getOrElse("true").toBoolean()
-
 val stagedAssetsDir = layout.buildDirectory.dir("stagedAssets")
+
+// Resolution order:
+//   1. -PlivettsSourceRoot=...            (explicit)
+//   2. LIVETTS_SRC environment variable   (CI / other machines)
+//   3. E:/liveTTS if it exists            (this developer machine)
+//   4. ""                                 (nothing -> shell APK, build still works)
+// A fresh clone must never fail because the HarmonyOS project is absent.
+val resolvedSourceRoot: String =
+    providers.gradleProperty("livettsSourceRoot").orNull
+        ?: System.getenv("LIVETTS_SRC")
+        ?: "E:/liveTTS".takeIf { java.io.File(it).isDirectory }
+        ?: ""
+
+val webSrcDir: java.io.File? =
+    resolvedSourceRoot.takeIf { it.isNotEmpty() }
+        ?.let { java.io.File(it, "entry/src/main/resources/rawfile/web") }
+val onnxSrcDir: java.io.File? =
+    resolvedSourceRoot.takeIf { it.isNotEmpty() }
+        ?.let { java.io.File(it, "vits/onnx/v2") }
+
+val hasWebAssets: Boolean = webSrcDir?.isDirectory == true
+val hasOnnxAssets: Boolean = onnxSrcDir?.isDirectory == true
+val externalAssetsRequested: Boolean =
+    providers.gradleProperty("livettsExternalAssets").getOrElse("true").toBoolean()
+val externalAssetsEnabled: Boolean = externalAssetsRequested && (hasWebAssets || hasOnnxAssets)
+
+if (externalAssetsRequested && !externalAssetsEnabled) {
+    logger.lifecycle(
+        "livetts: external character assets not found (no livettsSourceRoot / LIVETTS_SRC, " +
+            "and E:/liveTTS is absent). Building a shell APK without assets/web or assets/vits. " +
+            "Set -PlivettsSourceRoot=<path-to-liveTTS> to include them."
+    )
+}
 
 val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
     group = "livetts"
     description = "Stage web/ and ONNX TTS assets from the source project into build/stagedAssets."
-    from("$liveTtsSourceRoot/entry/src/main/resources/rawfile/web") { into("web") }
+
+    if (hasWebAssets) {
+        from(webSrcDir) { into("web") }
+    }
     // TTS: A2 proved the two-stage v2 exports (text2dur -> mel2wav) are bit
     // identical to the three-stage hk416 exports, with fewer ops. Only those two
     // files ship; v2/ also holds *_io.npz / *.bin test vectors which must not
     // end up in the APK. Both ONNX files are fp32 (verified: zero float16
     // initializers), the fp16 switch in the MindSpore build was runtime only.
-    from("$liveTtsSourceRoot/vits/onnx/v2") {
-        include("hk416.text2dur.onnx", "hk416.mel2wav.onnx")
-        into("vits/onnx")
+    if (hasOnnxAssets) {
+        from(onnxSrcDir) {
+            include("hk416.text2dur.onnx", "hk416.mel2wav.onnx")
+            into("vits/onnx")
+        }
     }
     into(stagedAssetsDir)
 
     doLast {
+        if (!hasWebAssets) {
+            return@doLast
+        }
         // Guard: the stale E:/liveTTS/web/app.js is a silent-failure trap.
-        // Threshold note: the complete broadcast is web/app.js at 26.5 KB
+        // Threshold note: the complete bridge is web/app.js at 26.5 KB
         // (611 lines, has reloadModel/modelGen/setMouth/setMood/sayBi); the
         // stale copy in E:/liveTTS/web is 10.5 KB (316 lines). 20 KB sits
         // between the two, with enough margin for future edits of either.
