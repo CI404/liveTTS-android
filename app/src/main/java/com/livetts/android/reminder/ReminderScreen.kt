@@ -147,6 +147,26 @@ fun ReminderScreen(onBack: () -> Unit) {
     }
 
     val colors = MiuixTheme.colorScheme
+    /**
+     * 「用当前人格生成台词」——**只在用户点按钮时**调一次生成。
+     *
+     * 三条纪律：
+     *  1. **后台线程**：`ReminderConfig.sayProvider` 是同步的，主线程调会 ANR
+     *     （provider 自己也会拒绝主线程调用并返回 null）；
+     *  2. **保存/响铃路径绝不调用它**（铁律 3：台词在设置时定稿，响铃时进程可能刚被拉起）；
+     *  3. 结果落到槽位 `content` 并 `commit()` 落盘；失败时填入内置默认台词并如实显示原因。
+     */
+    fun generateContentFor(slot: ReminderSlot) {
+        message = "正在用当前人格生成台词…"
+        Thread({
+            val pair = ReminderUi.generateContent(slot)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                commit(slot.copy(content = pair.first))
+                message = "已填入：${pair.first}（${pair.second}）"
+            }
+        }, "livetts-reminder-gen").start()
+    }
+
     val hasCapabilityWarning = !state.capability.exactAlarmOk || !state.capability.notifyOk
 
     Scaffold(
@@ -244,6 +264,7 @@ fun ReminderScreen(onBack: () -> Unit) {
                     slot = slot,
                     onShift = { minutes -> shiftTime(slot, minutes) },
                     onToggle = { on -> setEnabled(slot, on) },
+                    onGenerate = { generateContentFor(slot) },
                 )
             }
 
@@ -282,6 +303,7 @@ private fun SlotCard(
     slot: ReminderSlot,
     onShift: (Int) -> Unit,
     onToggle: (Boolean) -> Unit,
+    onGenerate: () -> Unit = {},
 ) {
     val context = LocalContext.current
     // 每次重组重新求值：开关显示的是系统真实状态（probe），不是 desired
@@ -345,6 +367,22 @@ private fun SlotCard(
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 color = colors.onBackgroundVariant,
+            )
+            // 当前台词（用户在这里能看到"她到点会说什么"）
+            if (slot.content.isNotBlank()) {
+                Text(
+                    text = "台词：" + slot.content.replace("|||", "｜"),
+                    fontSize = 11.sp,
+                    color = colors.onBackgroundVariant,
+                )
+            }
+            // 「用当前人格生成」：只在用户点它时才跑 LLM（铁律 3）
+            TextButton(
+                text = "用当前人格生成台词",
+                onClick = onGenerate,
+                minWidth = 0.dp,
+                minHeight = 32.dp,
+                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
             )
             if (slot.lastFireResult == ReminderScheduler.FIRE_NOTIFY_FAILED) {
                 Text(

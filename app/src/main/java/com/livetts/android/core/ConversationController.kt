@@ -13,6 +13,8 @@ import com.livetts.android.persona.PersonaLine
 import com.livetts.android.persona.PersonaPrompts
 import com.livetts.android.persona.ReplyParser
 import com.livetts.android.persona.TtsText
+import com.livetts.android.reminder.ReminderScheduler
+import com.livetts.android.reminder.ScheduleResult
 import com.livetts.android.tts.AudioOut
 import com.livetts.android.tts.SynthesisResult
 import com.livetts.android.tts.TtsConfig
@@ -468,24 +470,30 @@ object ConversationController {
                 "ja=\"${route.ja}\" zh=\"${route.zh}\"",
         )
         if (route.hit) {
-            bubble(route.ja, route.zh)
-            setStage("意图：${route.intent.id}")
-            if (route.intent != Intent.TIME && route.intent != Intent.DATE &&
-                route.intent != Intent.WEATHER
-            ) {
-                // 执行侧技能：这里只播占位台词，真正的执行交给注入方
-                Log.i(TAG, "skill handoff: ${route.intent.id} input=\"$input\"")
-                val hook = onSkill
-                if (hook == null) {
-                    Log.w(TAG, "no skill executor wired for ${route.intent.id}")
-                } else {
-                    main.post { runCatching { hook(route.intent, input) } }
+            var ja = route.ja
+            var zh = route.zh
+            // ---- 执行侧：闹钟 / 提醒（"她答应了就得做到"）----
+            // 用户说「明天早上八点叫我」，IntentRouter 只会返回占位台词「稍等」。
+            // 如果这层不执行，她说完"稍等"就什么都不发生 —— 比听不懂更糟（lead 验收项）。
+            when (route.intent) {
+                Intent.ALARM, Intent.REMINDER -> {
+                    val (ejp, ezh) = executeReminderSkill(ctx, input, route.intent == Intent.ALARM)
+                    ja = ejp
+                    zh = ezh
                 }
+                Intent.BATTERY, Intent.OPEN_APP -> {
+                    // 这两个还没有执行侧：如实记日志，台词仍是占位（不假成功）
+                    Log.w(TAG, "skill not implemented yet: ${route.intent.id} input=\"$input\"")
+                    onSkill?.let { hook -> main.post { runCatching { hook(route.intent, input) } } }
+                }
+                else -> Unit
             }
+            bubble(ja, zh)
+            setStage("意图：${route.intent.id}")
             Voice.resetTurn()
             resumeRenderingForSpeech()
             val speakStart = SystemClock.elapsedRealtime()
-            Voice.speak(ctx, route.ja)
+            Voice.speak(ctx, ja)
             Voice.awaitIdle(20_000)
             val speakMs = SystemClock.elapsedRealtime() - speakStart
             val total = SystemClock.elapsedRealtime() - t0
@@ -494,6 +502,7 @@ object ConversationController {
             Log.i(
                 TAG,
                 "[wire] turn done (intent): input=\"$input\" intent=${route.intent.id} " +
+                    "ja=\"$ja\" zh=\"$zh\" " +
                     "intentMs=$intentMs speakMs=$speakMs ${Voice.summaryText()} total=${total}ms",
             )
             return
@@ -745,6 +754,61 @@ object ConversationController {
     /** 停掉生成（不打断正在播的音频：TTS 队列会把这一句播完）。 */
     fun stop() {
         LlmSession.stop()
+    }
+
+    /** 一次性提醒的 requestCode 序号（2000+ 段，避免覆盖槽位通知）。 */
+    private val oneShotSeq = java.util.concurrent.atomic.AtomicInteger(
+        ((System.currentTimeMillis() / 1000L) % 900L).toInt(),
+    )
+
+    /**
+     * 执行侧：把「明天早上八点叫我」真正落到系统闹钟。
+     *
+     * 三条硬要求（lead 验收）：
+     *  1. **真的注册**：`ReminderScheduler.scheduleOneShot` → `AlarmManager.setExactAndAllowWhileIdle`
+     *     （ALARM 意图用 `setAlarmClock`，状态栏会出现闹钟图标）；
+     *  2. **成功后用真实结果替换占位台词**：`あしたのあさ、はちじにセットしたわ。|||明天 08:00 设好了。`
+     *     —— 日语侧全假名（G2P 会丢阿拉伯数字），中文侧可以用数字；
+     *  3. **失败如实说**：解析不出时间 → 问「几点？」；时间已过 / 超过 7 天 / 精确闹钟权限没给
+     *     → 把 `ScheduleResult.Failed.message` 原样放进中文气泡，**绝不说"好了"**。
+     *
+     * @return (日语台词, 中文台词)
+     */
+    private fun executeReminderSkill(
+        ctx: Context,
+        input: String,
+        alarmStyle: Boolean,
+    ): Pair<String, String> {
+        val parsed = TimeParser.parse(input)
+        if (parsed == null) {
+            Log.i(TAG, "skill ${if (alarmStyle) "alarm" else "reminder"}: no parseable time in \"$input\"")
+            return "何時にするの？" to "几点？"
+        }
+        val seq = oneShotSeq.getAndIncrement()
+        val requestCode = ReminderScheduler.requestCodeForOneShot(seq)
+        val text = "到时间啦（${parsed.labelZh}）"
+        val result = ReminderScheduler.scheduleOneShot(
+            context = ctx,
+            requestCode = requestCode,
+            triggerAtMillis = parsed.triggerAtMillis,
+            title = "角色提醒",
+            text = text,
+            asAlarmClock = alarmStyle,
+        )
+        return when (result) {
+            is ScheduleResult.Ok -> {
+                Log.i(
+                    TAG,
+                    "skill ${if (alarmStyle) "alarm" else "reminder"} OK: " +
+                        "${parsed.labelZh} at=${parsed.triggerAtMillis} requestCode=$requestCode",
+                )
+                "${parsed.labelJa}セットしたわ。" to "${parsed.labelZh} 设好了。"
+            }
+            is ScheduleResult.Failed -> {
+                Log.w(TAG, "skill failed: ${result.code} ${result.message}")
+                "ごめん、セットできなかったわ。" to "没设成：${result.message}"
+            }
+        }
     }
 
     /**
