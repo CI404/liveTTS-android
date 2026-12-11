@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Creates / starts / stops the shared test AVD used to verify the APK.
@@ -22,14 +22,19 @@ param(
     [ValidateSet('up', 'down', 'status', 'create')]
     [string]$Action = 'up',
     [string]$AvdName = 'livetts_test',
-    [string]$SystemImage = 'system-images;android-37.0;google_apis_playstore;x86_64',
+    [string]$SystemImage = 'system-images;android-33;default;x86_64',
     [string]$Device = 'medium_phone',
+    [string]$GpuMode = 'swiftshader',
+    [int]$MemoryMb = 3072,
     [switch]$Windowed,
     [int]$BootTimeoutSec = 300,
     [string]$SdkRoot = 'C:\Users\CI404\AppData\Local\Android\Sdk'
 )
 
-$ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 turns any native stderr line into a terminating error
+# when this is 'Stop', and both avdmanager and adb write warnings to stderr.
+# Every failure path below throws explicitly instead.
+$ErrorActionPreference = 'Continue'
 
 $Adb = Join-Path $SdkRoot 'platform-tools\adb.exe'
 $Emulator = Join-Path $SdkRoot 'emulator\emulator.exe'
@@ -87,7 +92,8 @@ switch ($Action) {
                 '-no-boot-anim',
                 '-no-snapshot',
                 '-no-audio',
-                '-gpu', 'swiftshader_indirect',
+                '-gpu', $GpuMode,
+                '-memory', "$MemoryMb",
                 '-netdelay', 'none',
                 '-netfast'
             )

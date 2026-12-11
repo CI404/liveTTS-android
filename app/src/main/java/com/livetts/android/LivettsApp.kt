@@ -1,0 +1,53 @@
+package com.livetts.android
+
+import android.app.Application
+import com.livetts.android.reminder.ReminderConfig
+import com.livetts.android.reminder.ReminderNotifier
+import com.livetts.android.reminder.ReminderScheduler
+
+/**
+ * App 入口。当前只有一个职责：把提醒模块接上。
+ *
+ * 为什么需要这个类（而不是把三行塞进 MainActivity）：
+ *  - 渠道要在**任何**界面之前建好 —— 应用被闹钟广播拉起时根本没有 Activity；
+ *  - "启动即修"要在进程起来时跑一次，而不是等用户点开某个页面。
+ *
+ * 注意一个已知副作用：应用被闹钟广播拉起时进程会先创建 Application，
+ * 于是每次触发都会顺带跑一次 rescheduleAll()。它幂等、3 个槽位的开销可忽略。
+ *
+ * 包名 com.livetts.android 与 MainActivity/R 同包，所以不需要 import。
+ */
+class LivettsApp : Application() {
+
+    override fun onCreate() {
+        super.onCreate()
+
+        // ---- 1) 注入提醒模块依赖 App 结构的两项 ----
+        ReminderConfig.smallIconRes = R.drawable.ic_stat_reminder
+        ReminderConfig.mainActivityClass = MainActivity::class.java
+
+        // ---- 2) 台词生成回调 ----
+        // TODO(a1): 等人格层（LlmBridge / PersonaEngine）就绪后，在这里借用首页那**一个**
+        //           实例：ReminderConfig.sayProvider = { kind -> personaHost?.trySay(kind) }
+        //           千万不要 new 一个新引擎 —— 一个 llama context 约 1.3 GB。
+        // 现在显式给 null = "不可用"（契约允许），界面会如实显示
+        // "人格引擎未加载，已填入内置默认台词"，不会骗用户。
+        ReminderConfig.sayProvider = { _ -> null }
+
+        // ---- 3) 渠道 + 启动自愈 ----
+        ReminderNotifier.ensureChannel(this)
+
+        val appContext = applicationContext
+        Thread {
+            try {
+                val r = ReminderScheduler.rescheduleAll(appContext)
+                ReminderConfig.log(
+                    "启动重排：alive=${r.alive} repaired=${r.repaired} " +
+                        "failed=${r.failed} missed=${r.missed} err=${r.firstError}"
+                )
+            } catch (t: Throwable) {
+                ReminderConfig.log("启动重排异常：${t.javaClass.simpleName} ${t.message}")
+            }
+        }.start()
+    }
+}

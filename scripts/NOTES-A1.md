@@ -166,20 +166,144 @@
 
 ### 4.1 `system-images\android-33` 是空目录
 
-- 本机真正可用的只有 `system-images\android-37.0\google_apis_playstore\x86_64`。
-- `Sdk\.temp\PackageOperation01\x86_64-33_r04.zip`（280 MB，**2026-11-21**）是历史废弃残留，
-  既没装完也不是正在下载。
-- 所以 AVD 用 `system-images;android-37.0;google_apis_playstore;x86_64`。要 API 33 需再下 ~1.2 GB。
+- 初次清点时本机只有 `system-images\android-37.0\google_apis_playstore\x86_64`，
+  `android-33` 目录存在但是空的。
+- `Sdk\.temp\PackageOperation01\x86_64-33_r04.zip`（280.6 MB，**2026-11-21**）是历史废弃残留，
+  既没装完也不是正在下载（r04 与线上当前的 r02 不是同一修订）。
 
-### 4.2 WHPX 可用
+### 4.2 API 37 (google_apis_playstore) 镜像在本机**跑不起来**：surfaceflinger 崩溃循环
+
+这是 A1 花时间最多的一坑，结论是**镜像问题，不是我们的代码问题**。
+
+- 现象：模拟器能起来，`sys.boot_completed=1`，但 `adb shell service check activity` 时有时无；
+  `am start` / `pm install` 随机报 `Can't find service: activity` / `package`。
+- 根因（`logcat -b crash`）：
+  ```
+  F DEBUG: Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma
+  F DEBUG: #03 /vendor/lib64/hw/mapper.ranchu.so  GoldfishMapper::readFromHost
+  F DEBUG: #09 /system/bin/surfaceflinger  RegionSamplingThread::threadMain()
+  F DEBUG: signal 6 (SIGABRT)
+  ```
+  surfaceflinger 被 launcher 的 region sampling 读回路径打崩 → system_server 重启 → 服务反复消失。
+- 已排除的变量（都**没用**）：
+  | 尝试 | 结果 |
+  |---|---|
+  | `-gpu swiftshader_indirect`（旧名，实为 legacy 别名） | 崩 |
+  | `-gpu swiftshader` | 崩（surfaceflinger pid 29941 → 32130） |
+  | `-gpu host`（本机有 RTX 5070 Ti + Intel iGPU） | 崩 |
+  | `-feature -GLDirectMem,-Vulkan` | 崩 |
+  | `-memory 3072` | 崩（不是内存问题，原来 2 GB 也不缺） |
+- 判断：`mapper.ranchu.so` 在**镜像内部**，新版 gfxstream 镜像的 DMA 读回路径有断言缺陷；
+  换 GPU 模式只换宿主渲染后端，换不掉 guest 里的 mapper。
+- 对策：**换镜像**。本机改用 `system-images;android-33;default;x86_64`（AOSP，无 Play / 无 nexuslauncher
+  的 region sampling）后**完全正常**：`service check activity` 连续两次 `found`、`logcat -b crash` 为空、
+  冷启动 1184 ms。若将来 API 33 也不够，下一站是 `aosp_atd`（专为 CI 无头测试做的镜像，连 launcher 都没有）。
+- 教训：**看到 `Can't find service: package/activity` 先 `logcat -b crash`**，别怀疑 APK。
+  我们用 `aapt dump badging` 独立验证过 APK 本身没问题：
+  `launchable-activity: name='com.livetts.android.MainActivity'`、`native-code: 'arm64-v8a' 'x86_64'`。
+
+### 4.2b 手装 system image 要自己造 `package.xml`
+
+- 直接解压 image zip 到 `Sdk\system-images\android-33\default\` 后，`sdkmanager --list_installed` 和
+  `avdmanager create avd -k` **都看不到它** —— SDK 靠每个包目录里的 `package.xml` 认包，zip 里只有
+  `source.properties`。
+- 做法：从已有的 `android-37.0\...\package.xml` 里截取 `<localPackage>` 之前的头部（含巨大的 license 块），
+  再拼一个 `localPackage path="system-images;android-33;default;x86_64"` 的块写进去即可。
+  写完 `sdkmanager --list_installed` 立刻能列出。参考本仓库当时用的一次性脚本逻辑（未入库）。
+
+### 4.2c 大 zip 用 `tar.exe` 解，别用 `Expand-Archive` / `ZipFile`
+
+- `System.IO.Compression.ZipFile::ExtractToDirectory` 解 system image 包直接抛
+  `本地文件头已损坏`（InvalidDataException）。
+- 根因：**PowerShell 5.1 跑在 .NET Framework 4.8 上**，对 ZIP64 / data descriptor 支持不全。
+  NDK 包和 Gradle 包能解开只是运气好。
+- 对策：`& C:\Windows\System32\tar.exe -xf <zip> -C <dest>`（bsdtar），662 MB 的包 4 秒解完。
+
+### 4.3 模拟器 `adb devices` 显示 `unauthorized`
+
+- 现象：刚起机时 `emulator-5554  unauthorized`，`adb shell` 全部被拒。
+- 对策：`adb kill-server` → `adb start-server`，等 5 秒即变 `device`。比删 `~/.android/adbkey` 温和。
+
+### 4.4 `swiftshader_indirect` 已经不进 `-help-gpu` 文档了
+
+`emulator -help-gpu` 现在只列 `auto / host / software / lavapipe / swiftshader / swangle`。
+老脚本里的 `swiftshader_indirect` 仍被接受但走 legacy 路径，**新环境直接用 `swiftshader`**。
+
+### 4.5 `system-images` 也别信 sdkmanager
+
+和第 1.1 条同病：`sdkmanager "system-images;android-33;default;x86_64"` 下到 193.6 MB 就**卡死不动**
+（`.temp\PackageOperation03\x86_64-33_r02.zip` 的 mtime 不再变化）。
+直连 `https://dl.google.com/android/repository/sys-img/android/x86_64-33_r02.zip`
+（662 MB，`694005732` bytes，sha1 `d4698590184a21fe1e8754284130ad3006b5fc79`）用
+`scripts\download-parallel.ps1 -Parts 8` 拿到 ~1.1 MB/s，稳。
+
+### 4.6 WHPX 可用
 
 `emulator-check accel` → `WHPX(10.0.26300) is installed and usable`。模拟器能硬件加速启动。
 
+### 4.7 门禁实测（通过）
+
+AVD `livetts_test` = Android 13 / **API 33** / `default` / `x86_64` / medium_phone，`-gpu swiftshader -memory 3072 -no-window`：
+
+| 步骤 | 结果 |
+|---|---|
+| 冷启模拟器 | **46 s** 到 `sys.boot_completed=1` |
+| `adb install`（142.86 MB 全量 APK） | **Success，1.4 s**（streamed install） |
+| 冷启动 Activity | `Status: ok, LaunchState: COLD, TotalTime: 1184` |
+| 进程 | `pidof com.livetts.android` = 2426 |
+
+`adb logcat -s LivettsShell`：
+```
+I LivettsShell: llama.cpp version = 1.1.0-dev
+I LivettsShell: jni library = libllama_jni.so
+I LivettsShell: abi = x86_64
+I LivettsShell: device = unknown Android SDK built for x86_64
+I LivettsShell: android = 13 (API 33)
+I LivettsShell: backend = CPU : SSE3 = 1 | SSSE3 = 1 | LLAMAFILE = 1 | REPACK = 1 |
+```
+
+截图（`adb shell screencap -p /sdcard/a1.png` + `adb pull`）存于
+`scripts\artifacts\a1-emulator-api33.png`，肉眼确认页面显示
+`liveTTS Android` / `llama.cpp version = 1.1.0-dev`。
+
+**注意**：截图必须用 `screencap -p /sdcard/x.png` 再 `adb pull`。
+在 PowerShell 里 `adb exec-out screencap -p > x.png` 会把二进制流弄坏（得到 0.1 KB 的坏文件）。
+
 ---
 
-## 5. 待补 / 后续注意
+## 5. 实测数据（2026-12-11，本机）
 
-- （构建完成后补：实际编译耗时、`.so` 体积、APK 体积、模拟器启动耗时）
+| 项 | 值 |
+|---|---|
+| NDK | `27.0.12077973` @ `C:\Users\CI404\AppData\Local\Android\Sdk\ndk\27.0.12077973`（2,252 MB / 7,935 files） |
+| CMake | `3.22.1` @ `Sdk\cmake\3.22.1`（ninja 1.10.2） |
+| JDK | Temurin **21.0.13.1+2** @ `E:\liveTTS-Android\jdk\jdk-21`（不用系统 JDK，不改 PATH） |
+| Gradle | 8.11.1（wrapper + 本地解压副本各一份） |
+| AGP / Kotlin | 8.9.1 / 2.1.10（Compose compiler 插件同版本） |
+| llvm 工具链 | NDK 自带 clang（r27 = clang 18） |
+
+### 5.1 `libllama_jni.so`
+
+| ABI | 未 strip | strip 后 | ELF Machine | 编译耗时 |
+|---|---|---|---|---|
+| `x86_64` | 55.17 MB (57,849,768 B) | **7.25 MB** (7,605,912 B) | Advanced Micro Devices X86-64 | 20.3 s |
+| `arm64-v8a` | 56.24 MB | **6.69 MB** (7,012,408 B) | AArch64 | 20.3 s |
+
+- 两个 ABI 都导出 2 个 JNI 符号，`llvm-nm -D` 验证过。
+- 编译这么快是因为 llama.cpp 的 `src/CMakeLists.txt` 开了 `UNITY_BUILD ON`（batch 16）。
+- **必须 strip**：Release 带完整调试信息，55 MB 的 `.so` 直接进 APK 会让安装包翻 3 倍。
+  脚本用 NDK 自带的 `llvm-strip --strip-unneeded`，未 strip 的副本留在
+  `build\native\<abi>\dist\<abi>\` 供 `ndk-stack` / `addr2line` 用。
+
+### 5.2 APK
+
+| 场景 | 体积 | 说明 |
+|---|---|---|
+| 瘦 APK（`-PlivettsExternalAssets=false`） | **22.93 MB**（24,043,313 B） | 两个 ABI 的 ff .so（7.0 + 7.6 MB）+ Compose |
+| 全量 APK（默认，含外部资产） | **142.86 MB**（149,798,056 B） | 上面 + `assets/web` 16.6 MB + `assets/vits/onnx` 115 MB |
+
+- 首次 `assembleDebug`：**4 分 34 秒**（含下载 Gradle 发行版、装 build-tools 35.0.0）
+- 有缓存后再跑（含资产暂存）：**9 秒**
 
 ---
 

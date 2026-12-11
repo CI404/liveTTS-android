@@ -57,6 +57,23 @@ function Write-Step([string]$Message) {
     Write-Host "==> $Message" -ForegroundColor Cyan
 }
 
+# PowerShell 5.1 raises NativeCommandError on the first stderr line of a native
+# program when $ErrorActionPreference is Stop (cmake writes "CMAKE_BUILD_TYPE=..."
+# to stderr, which would abort the build). Redirect through files instead of
+# using "2>&1 | Tee-Object".
+function Invoke-Native([string]$Exe, [string[]]$Arguments, [string]$LogFile) {
+    $outFile = "$LogFile.out"
+    $errFile = "$LogFile.err"
+    $proc = Start-Process -FilePath $Exe -ArgumentList $Arguments -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    $combined = @()
+    if (Test-Path -LiteralPath $outFile) { $combined += Get-Content -LiteralPath $outFile }
+    if (Test-Path -LiteralPath $errFile) { $combined += Get-Content -LiteralPath $errFile }
+    $combined | Set-Content -LiteralPath $LogFile -Encoding UTF8
+    Remove-Item -LiteralPath $outFile, $errFile -ErrorAction SilentlyContinue
+    return $proc.ExitCode
+}
+
 # ---------------------------------------------------------------- preflight
 Write-Step "preflight"
 Assert-File $CmakeExe 'cmake.exe'
@@ -110,8 +127,8 @@ foreach ($currentAbi in $abis) {
         '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
         "-DLLAMA_CPP_SRC=$LlamaSrc"
     )
-    & $CmakeExe @configureArgs 2>&1 | Tee-Object -FilePath $logFile | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    $configureExit = Invoke-Native -Exe $CmakeExe -Arguments $configureArgs -LogFile $logFile
+    if ($configureExit -ne 0) {
         Write-Host "configure failed, last log lines:" -ForegroundColor Red
         Get-Content -LiteralPath $logFile -Tail 40
         throw "cmake configure failed for $currentAbi"
@@ -121,9 +138,9 @@ foreach ($currentAbi in $abis) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $buildArgs = @('--build', $buildDir, '--target', 'llama_jni')
     if ($Jobs -gt 0) { $buildArgs += @('--parallel', "$Jobs") }
-    & $CmakeExe @buildArgs 2>&1 | Tee-Object -FilePath $logFile -Append | Out-Null
+    $buildExit = Invoke-Native -Exe $CmakeExe -Arguments $buildArgs -LogFile $logFile
     $sw.Stop()
-    if ($LASTEXITCODE -ne 0) {
+    if ($buildExit -ne 0) {
         Write-Host "build failed, last log lines:" -ForegroundColor Red
         Get-Content -LiteralPath $logFile -Tail 60
         throw "cmake build failed for $currentAbi"
@@ -136,9 +153,24 @@ foreach ($currentAbi in $abis) {
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
     Copy-Item -LiteralPath $builtSo -Destination $targetDir -Force
     $finalSo = Join-Path $targetDir 'libllama_jni.so'
+    $unstrippedBytes = (Get-Item -LiteralPath $finalSo).Length
+
+    # Ship a stripped copy: Release builds keep full debug info in the .so and
+    # the JNI wrapper does not need it. The unstripped file stays in the CMake
+    # output tree for addr2line / ndk-stack when a native crash is reported.
+    $stripExe = Join-Path $NdkRoot 'toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-strip.exe'
+    if (Test-Path -LiteralPath $stripExe) {
+        & $stripExe --strip-unneeded $finalSo
+        if ($LASTEXITCODE -ne 0) {
+            throw "llvm-strip failed for $currentAbi (exit $LASTEXITCODE)"
+        }
+    } else {
+        Write-Host "    !! llvm-strip not found, shipping unstripped .so" -ForegroundColor Yellow
+    }
 
     $sizeMb = [math]::Round((Get-Item -LiteralPath $finalSo).Length / 1MB, 2)
     $sizeBytes = (Get-Item -LiteralPath $finalSo).Length
+    $unstrippedMb = [math]::Round($unstrippedBytes / 1MB, 2)
 
     $machine = 'unknown'
     if (Test-Path -LiteralPath $ReadElf) {
@@ -147,13 +179,14 @@ foreach ($currentAbi in $abis) {
         if ($m) { $machine = ($m.Line -split ':', 2)[1].Trim() }
     }
 
-    Write-Host ("    -> {0}  {1} MB ({2} bytes)  [{3}]  {4:N1}s" -f `
-        $targetDir, $sizeMb, $sizeBytes, $machine, $sw.Elapsed.TotalSeconds) -ForegroundColor Green
+    Write-Host ("    -> {0}  stripped {1} MB ({2} bytes), unstripped {3} MB  [{4}]  {5:N1}s" -f `
+        $targetDir, $sizeMb, $sizeBytes, $unstrippedMb, $machine, $sw.Elapsed.TotalSeconds) -ForegroundColor Green
 
     $summary += [pscustomobject]@{
         Abi = $currentAbi
-        Bytes = $sizeBytes
-        Mb = $sizeMb
+        StrippedMb = $sizeMb
+        StrippedBytes = $sizeBytes
+        UnstrippedMb = $unstrippedMb
         Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
         Machine = $machine
         Path = $finalSo
@@ -161,7 +194,7 @@ foreach ($currentAbi in $abis) {
 }
 
 Write-Step "summary"
-$summary | Format-Table -AutoSize Abi, Mb, Bytes, Seconds, Machine | Out-Host
+$summary | Format-Table -AutoSize Abi, StrippedMb, StrippedBytes, UnstrippedMb, Seconds, Machine | Out-Host
 
 foreach ($row in $summary) {
     if (Test-Path -LiteralPath $ReadElf) {

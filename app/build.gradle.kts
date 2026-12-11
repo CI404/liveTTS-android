@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 
 plugins {
     id("com.android.application")
@@ -40,15 +41,15 @@ val stagedAssetsDir = layout.buildDirectory.dir("stagedAssets")
 val resolvedSourceRoot: String =
     providers.gradleProperty("livettsSourceRoot").orNull
         ?: System.getenv("LIVETTS_SRC")
-        ?: "E:/liveTTS".takeIf { java.io.File(it).isDirectory }
+        ?: "E:/liveTTS".takeIf { File(it).isDirectory }
         ?: ""
 
-val webSrcDir: java.io.File? =
+val webSrcDir: File? =
     resolvedSourceRoot.takeIf { it.isNotEmpty() }
-        ?.let { java.io.File(it, "entry/src/main/resources/rawfile/web") }
-val onnxSrcDir: java.io.File? =
+        ?.let { File(it, "entry/src/main/resources/rawfile/web") }
+val onnxSrcDir: File? =
     resolvedSourceRoot.takeIf { it.isNotEmpty() }
-        ?.let { java.io.File(it, "vits/onnx/v2") }
+        ?.let { File(it, "vits/onnx/v2") }
 
 val hasWebAssets: Boolean = webSrcDir?.isDirectory == true
 val hasOnnxAssets: Boolean = onnxSrcDir?.isDirectory == true
@@ -69,7 +70,7 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
     description = "Stage web/ and ONNX TTS assets from the source project into build/stagedAssets."
 
     if (hasWebAssets) {
-        from(webSrcDir) { into("web") }
+        from(webSrcDir!!) { into("web") }
     }
     // TTS: A2 proved the two-stage v2 exports (text2dur -> mel2wav) are bit
     // identical to the three-stage hk416 exports, with fewer ops. Only those two
@@ -77,7 +78,7 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
     // end up in the APK. Both ONNX files are fp32 (verified: zero float16
     // initializers), the fp16 switch in the MindSpore build was runtime only.
     if (hasOnnxAssets) {
-        from(onnxSrcDir) {
+        from(onnxSrcDir!!) {
             include("hk416.text2dur.onnx", "hk416.mel2wav.onnx")
             into("vits/onnx")
         }
