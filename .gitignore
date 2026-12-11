@@ -1,0 +1,62 @@
+# ---- 构建产物 ----
+build/
+.gradle/
+local.properties
+*.apk
+*.aab
+captures/
+.cxx/
+
+# ---- 本机工具链（体积大、可重下，绝不入库）----
+jdk/
+tools/
+*.zip
+*.7z
+*.tar.gz
+*.parts/
+ndk/
+
+# ---- 第三方权利资产（不可再分发）----
+# Live2D Cubism SDK（专有许可）
+live2dcubismcore.min.js
+cubism4.min.js
+model_data.js
+# 角色素材
+*.lcard
+*.moc3
+*.ms
+# 模型权重
+*.gguf
+*.onnx
+
+# ---- 运行时资产挂载点（由构建脚本从本地目录同步，不入库）----
+app/src/main/assets/web/
+app/src/main/assets/onnx/
+app/src/main/assets/vits/
+app/src/main/assets/models/
+assets-link/
+
+# ---- 预编译 JNI 例外：libllama_jni.so 入库，方便不装 NDK 也能构建 ----
+!app/src/main/jniLibs/**
+!app/src/main/jniLibs/**/*.so
+
+# ---- 本地实验区 ----
+probe/.venv/
+probe/.pylibs/
+probe/out/
+native/llama.cpp/
+scripts/logs/
+scripts/artifacts/
+
+# ---- IDE / OS ----
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+
+# ---- 临时 ----
+*.tmp
+*.bak
+*.log

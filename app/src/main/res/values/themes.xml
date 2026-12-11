@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Platform theme only: Compose draws the real UI, no AppCompat dependency.
+         A6: switched from the Light variant to the dark variant. The app is a
+         dark Miuix surface now (#0E1016), so a light platform theme left a light
+         status bar above a dark screen; this also kills the white launch flash
+         by painting windowBackground with the same colour as Miuix's background. -->
+    <style name="Theme.Livetts" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E1016</item>
+        <item name="android:statusBarColor">#0E1016</item>
+        <item name="android:navigationBarColor">#0E1016</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

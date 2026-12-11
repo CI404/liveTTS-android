@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!--
+  A10 Android 入口页（不是资产复制品）：
+  只做两件事 —— 把 5 个脚本的相对路径指到 APK 里的 assets/web/（A1 的 stageExternalAssets 打进去的
+  只读资产），并在 app.js 之前插入一个只读诊断探针 probe.js。
+
+  为什么需要这层：E:\liveTTS 是只读资产，不能改它的 index.html；而探针必须抢在 app.js 运行前
+  包住 PIXI.live2d.Live2DModel.from 才能拿到模型实例（app.js 把 model 关在 IIFE 闭包里）。
+  页面本身不含任何渲染逻辑，升级资产时一般不用动它；若资产改了文件名/目录，改这里的 6 条路径即可。
+
+  URL：file:///android_asset/live2d/index.html
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>liveTTS live2d</title>
+<link rel="stylesheet" href="../web/style.css">
+<style>
+  /* 底色与 App 背景一致（资产 style.css 本来就是这个值，这里写明防止被覆盖） */
+  html, body { background: #0E1016; }
+
+  /* ★ 关键修复：static 定位的 WebGL canvas 在 Android WebView 上不会把 GL 内容
+     合成到屏幕 —— DOM（气泡）正常显示，模型整块区域是底色。
+     真机 WebView 158（Adreno）与模拟器 WebView 101（SwiftShader）都能复现；
+     把 canvas 提升为独立合成层（position: fixed）后模型立刻可见。
+     证据：docs/live2d/screenshots/09_dom_before.png（改前全黑）
+          docs/live2d/screenshots/10_domfix.png（把 canvas 改成 fixed 后同一次运行里出图）
+     z-index 0 + 气泡/loading 用 2，保证文字在模型之上。 */
+  #stage { position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: 0; }
+  #bubble, #loading { z-index: 2; }
+
+  /* 气泡位置：用户要求「高于模型头顶」。
+     资产 style.css 的 `.bubble { top: 8% }` 贴屏幕最上沿、离角色很远，这里改成
+     气泡下沿停在模型头顶上方（长文本向上长、不压身体）。
+     注意：`#stage` 改成 fixed 后 html/body 盒高为 0，CSS 的 top/bottom 百分比都会解析成 0，
+     实际位置由 probe.js 用 `innerHeight - 气泡高度` 换算成 px 写 style.top；这里是 no-JS 兜底。
+     宽度收到 64vw（左右各 18% 安全边），避开右上角「对话 / 设置」按钮。 */
+  #bubble { top: 6.5%; bottom: auto; max-width: 64vw; }
+</style>
+<script src="../web/lib/live2dcubismcore.min.js"></script>
+<script src="../web/lib/pixi.min.js"></script>
+<script src="../web/lib/cubism4.min.js"></script>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="bubble" class="bubble hidden"><span id="bubble-text"></span></div>
+<div id="loading" class="loading">加载模型中…</div>
+<script src="../web/model_data.js"></script>
+<script src="./probe.js"></script>
+<script src="../web/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    提醒模块的界面文案。
+
+    说明：这份文件是给**界面层（Compose 页面）**用的。
+    Kotlin 里仍保留少量硬编码中文（通知标题、错误话术、日志），这是有意的：
+    那些字符串会出现在系统通知、横幅原文和 logcat 里，需要与文档、测试用例逐字对应，
+    挪成资源反而让人对不上。界面文案才需要多语言。
+
+    落地时复制到 app/src/main/res/values/strings_reminder.xml
+    （注意：**文件名不要带点**，staging 里叫 strings.additions.xml 只是为了避免
+      被误当成真的资源文件；aapt2 对 res/values 下的文件名有要求。）
+
+    所有资源名统一加 livetts_reminder_ 前缀，与现有 strings.xml 不会撞名，
+    所以可以整文件合并，不必手工挑行。
+-->
+<resources>
+
+    <!-- 通知渠道 -->
+    <string name="livetts_reminder_channel_name">角色提醒</string>
+    <string name="livetts_reminder_channel_desc">早安、晚间关怀与自定义提醒</string>
+
+    <!-- 通知标题：LiveTTS · 早安问候 -->
+    <string name="livetts_reminder_title_format">LiveTTS · %1$s</string>
+
+    <!-- 槽位标题（与 ReminderSlot.defaults() 里的 label 保持一致，改一处要改两处） -->
+    <string name="livetts_reminder_slot_morning">早安问候</string>
+    <string name="livetts_reminder_slot_evening">晚间关怀</string>
+    <string name="livetts_reminder_slot_custom">自定义提醒</string>
+
+    <!-- 角标三态 -->
+    <string name="livetts_reminder_badge_active">已生效</string>
+    <string name="livetts_reminder_badge_unregistered">未注册</string>
+    <string name="livetts_reminder_badge_off">已关闭</string>
+
+    <!-- 时间行副标 -->
+    <string name="livetts_reminder_next_trigger_format">下次触发 %1$s</string>
+    <string name="livetts_reminder_not_registered">尚未注册到系统</string>
+    <string name="livetts_reminder_off_note">未开启，不会响</string>
+    <string name="livetts_reminder_time_today">今天</string>
+    <string name="livetts_reminder_time_tomorrow">明天</string>
+
+    <!-- 权限 / 能力门横幅 -->
+    <string name="livetts_reminder_banner_exact_alarm">系统还没允许本应用设置精确闹钟，提醒暂时无法生效。</string>
+    <string name="livetts_reminder_banner_no_notify">通知被关掉了，到点不会有任何提示。</string>
+    <string name="livetts_reminder_banner_channel_off">「角色提醒」通知渠道被关闭了。</string>
+    <string name="livetts_reminder_action_open_settings">去开启</string>
+    <string name="livetts_reminder_action_open_notify_settings">去开启通知</string>
+    <string name="livetts_reminder_action_retry">重试</string>
+    <string name="livetts_reminder_action_resync">重新同步到系统</string>
+    <string name="livetts_reminder_action_disable_all">全部关闭</string>
+
+    <!-- 状态行 -->
+    <string name="livetts_reminder_status_missed_format">上次 %1$s 的提醒已错过（设备当时不在线）</string>
+    <string name="livetts_reminder_status_notify_failed">上次提醒响了，但通知被拦下了。</string>
+    <string name="livetts_reminder_status_synced">已和系统同步</string>
+    <string name="livetts_reminder_status_none">当前没有开启的提醒</string>
+
+    <!-- 闹钟模式（只有自定义槽位会出现） -->
+    <string name="livetts_reminder_alarm_clock_title">闹钟模式</string>
+    <string name="livetts_reminder_alarm_clock_hint_custom">开启后会像系统闹钟一样准点，并在状态栏显示闹钟图标、可打断勿扰</string>
+    <string name="livetts_reminder_alarm_clock_hint_greeting">问候类提醒不走闹钟模式：几点的问候晚几分钟都无伤，不值得占用状态栏闹钟图标</string>
+
+    <!-- 台词 -->
+    <string name="livetts_reminder_action_generate">生成内容</string>
+    <string name="livetts_reminder_action_use_default">用默认台词</string>
+    <string name="livetts_reminder_action_confirm">确定</string>
+    <string name="livetts_reminder_line_note_generated">已用当前人格生成</string>
+    <string name="livetts_reminder_line_note_default_no_engine">人格引擎未加载（App 刚启动或没有模型），已填入内置默认台词</string>
+    <string name="livetts_reminder_line_note_default_busy">人格引擎正忙或这轮生成失败，已填入内置默认台词</string>
+
+    <!-- 一次性提醒的拒绝话术（lead 决策 ①：7 天上限，明确挡住不静默截断） -->
+    <string name="livetts_reminder_oneshot_too_far">超过一周的提醒我记不住，说个近一点的时间吧。</string>
+    <string name="livetts_reminder_oneshot_too_soon">这个时间已经过去了。</string>
+    <string name="livetts_reminder_oneshot_failed">抱歉，这次没能设置成功。</string>
+
+</resources>

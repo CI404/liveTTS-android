@@ -1,0 +1,14 @@
+12-11 16:49:41.898 10288 10288 I LivettsChat: scan /storage/emulated/0/Android/data/com.livetts.android/files/models: exists=true canRead=true gguf=0
+12-11 16:49:41.899 10288 10288 I LivettsChat: scan /data/user/0/com.livetts.android/files/models: exists=true canRead=true gguf=1
+12-11 16:49:41.899 10288 10288 I LivettsChat: model picked: /data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf (1280835840 B), candidates=1
+12-11 16:49:49.659 10288 10288 I LivettsChat: load model: /data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf (1221 MB)
+12-11 16:49:52.347 10288 10379 I LivettsChat: load result: err=none info=qwen35 2B Q4_K - Medium | params=1.88B | file=1222MB | kv=Q8_0 | repack=on | threads=4 | warm=on rss=1488MB
+12-11 16:49:58.451 10288 10288 I LivettsChat: send: おはよう
+12-11 16:50:03.965 10288 10409 I LivettsChat: generate done: err=none raw=<<<ふん、遅いわよ。|||哼，好慢啊。>>> stats=prefill=4170ms decode=94ms/token first=4173ms n=15 prompt=93 reuse=75 total=5510ms rss=1522MB early=1 warm=build
+12-11 16:52:48.762 11233 11233 I LivettsChat: scan /storage/emulated/0/Android/data/com.livetts.android/files/models: exists=true canRead=true gguf=0
+12-11 16:52:48.762 11233 11233 I LivettsChat: scan /data/user/0/com.livetts.android/files/models: exists=true canRead=true gguf=1
+12-11 16:52:48.762 11233 11233 I LivettsChat: model picked: /data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf (1280835840 B), candidates=1
+12-11 16:52:56.877 11233 11233 I LivettsChat: load model: /data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf (1221 MB)
+12-11 16:53:00.570 11233 11406 I LivettsChat: load result: err=none info=qwen35 2B Q4_K - Medium | params=1.88B | file=1222MB | kv=Q8_0 | repack=on | threads=4 | warm=on rss=1624MB
+12-11 16:53:02.213 11233 11233 I LivettsChat: send: おはよう
+12-11 16:53:07.437 11233 11430 I LivettsChat: generate done: err=none raw=<<<ふん、遅いわよ。|||哼，好慢啊。(>>> stats=prefill=3901ms decode=93ms/token first=3903ms n=15 prompt=93 reuse=75 total=5222ms rss=1657MB early=1 warm=build

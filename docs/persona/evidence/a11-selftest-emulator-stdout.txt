@@ -1,0 +1,87 @@
+A11|===== A11 人格层 真机自检 =====
+A11| java=Dalvik 2.1.0
+A11| os=Linux arch=x86_64
+A11| android=13 sdk=33 model=Android SDK built for x86_64
+A11| args=
+A11|
+A11|== ① 问时间 -> 不进 LLM，直接出日语台词 ==
+A11|  input="现在几点" intent=time
+A11|  ja="今は午後のじゅうごじじゅういっぷんよ。"
+A11|  zh="现在是下午15点11分。"
+A11|  PASS  现在几点 -> TIME
+A11|  PASS  TIME 有现成台词
+A11|  PASS  TIME 日语侧不含阿拉伯数字（G2P 会丢掉数字）
+A11|  12:00 -> ja="今は午後のじゅうにじよ。"
+A11|  PASS  0 分不念「ゼロふん」
+A11|
+A11|== ② 设提醒意图 -> 分类命中，只回占位台词（执行交给接线） ==
+A11|  input="明天早上八点叫我" -> intent=alarm ja="ちょっとまってね。"
+A11|  input="明天早上八　点叫我" -> intent=alarm ja="ちょっとまってね。"
+A11|  input="定一个明天九点的" -> intent=alarm ja="ちょっとまってね。"
+A11|  input="提醒我喝水" -> intent=reminder ja="ちょっとまってね。"
+A11|  input="定个闹钟" -> intent=alarm ja="ちょっとまってね。"
+A11|  input="现在几点？提醒我喝水" -> intent=time ja="今は午後のじゅうごじじゅういっぷんよ。"
+A11|  input="你叫我什么" -> intent=none ja=""
+A11|  PASS  明天早上八点叫我 -> ALARM
+A11|  PASS  全角空格：明天早上八　点叫我 -> ALARM
+A11|  PASS  定一个明天九点的 -> ALARM
+A11|  PASS  提醒我喝水 -> REMINDER
+A11|  PASS  定个闹钟 -> ALARM
+A11|  PASS  TIME 优先于技能
+A11|  PASS  你叫我什么 -> NONE（不误判）
+A11|  PASS  hasTimeWord 认得「半　小时」（全角空格）
+A11|
+A11|== ③ 普通寒暄 -> 交给 LLM，再用 ReplyParser 解析真实输出 ==
+A11|  input="你好呀，今天也要加油哦" intent=none（none = 正确，交 LLM）
+A11|  PASS  寒暄 -> NONE（才轮到 LLM）
+A11|  没有 /data/local/tmp/a11/persona-raw.txt，用内置样例
+A11|  raw="ふん、遅いわよ。|||哼，好慢啊。"
+A11|    -> jp="ふん、遅いわよ。" zh="哼，好慢啊。" done=true
+A11|  PASS  解析出日语台词（raw 前 12 字：ふん、遅いわよ。|||哼）
+A11|  PASS  日语侧不含分隔符
+A11|  PASS  日语侧不含模板 token
+A11|  raw="おはよう。元気？|||早上好。你好吗？"
+A11|    -> jp="おはよう。" zh="早上好。" done=true
+A11|  PASS  解析出日语台词（raw 前 12 字：おはよう。元気？|||早）
+A11|  PASS  日语侧不含分隔符
+A11|  PASS  日语侧不含模板 token
+A11|  raw="</tool_call> <think>べつに。</think>|||没什么。"
+A11|    -> jp="べつに。" zh="没什么。" done=true
+A11|  PASS  解析出日语台词（raw 前 12 字：</tool_call>）
+A11|  PASS  日语侧不含分隔符
+A11|  PASS  日语侧不含模板 token
+A11|  raw="今日はどうでしたか？"
+A11|    -> jp="今日はどうでしたか？" zh="" done=true
+A11|  PASS  解析出日语台词（raw 前 12 字：今日はどうでしたか？）
+A11|  PASS  日语侧不含分隔符
+A11|  PASS  日语侧不含模板 token
+A11|  流式中途 "ふん、遅" -> jp="ふん、遅" 完整句=false
+A11|  PASS  半句不算完整句（不提前送 TTS）
+A11|  PASS  有句末标点才算完整句
+A11|
+A11|== ④ 台词库（懒加载 + 内置兜底） ==
+A11|  [lines] [lines] loaded 10 lines from /data/local/tmp/a11/card
+A11|  卡片台词：10 条（4ms）source=card:/data/local/tmp/a11/card (10 lines)
+A11|  第一条：key=hello text=こんにちは、指揮官。 zh=你好，指挥官。
+A11|  PASS  真卡读出 >=5 条台词
+A11|  PASS  第一条有日语文本
+A11|  轻点头部 -> wait: 少し待っててください。
+A11|  轻点身体 -> thanks: ありがとう、指揮官。
+A11|  PASS  内置台词无数字：こんにちは。
+A11|  PASS  内置台词无数字：な、なに？
+A11|  PASS  内置台词无数字：くすぐったい…
+A11|  PASS  内置台词无数字：少し待ってて。
+A11|  PASS  内置台词无数字：お疲れさま。
+A11|  PASS  内置台词无数字：またね。
+A11|  PASS  内置台词无数字：ありがとう。
+A11|  PASS  内置台词无数字：準備できてるわよ。
+A11|  PASS  内置台词无数字：ふん、別に。
+A11|
+A11|== ⑤ 送 TTS 的文本切分（40/80） ==
+A11|  chunks=[おはよう。, 元気？, 早く準備しなさい。]
+A11|  PASS  按句末标点切成 3 段
+A11|  normalize -> "ふん、 遅いわ。"
+A11|  PASS  全角空格/多余空白被压成半角单空格
+A11|
+A11|===== checks=40 failures=0 elapsed=159ms =====
+A11|RESULT: OK

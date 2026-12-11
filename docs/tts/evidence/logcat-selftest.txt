@@ -1,0 +1,107 @@
+--------- beginning of main
+12-11 15:25:35.342  5795  5828 I LivettsTts: selftest device unknown Android SDK built for x86_64 / API 33 / abi x86_64 / filesDir /data/user/0/com.livetts.android/files
+12-11 15:25:35.342  5795  5828 I LivettsTts: selftest -- 1/4 onnx-only (operator coverage + numeric layout)
+12-11 15:25:35.415  5795  5828 I LivettsTts: ONNX Runtime 1.32.0
+12-11 15:25:35.719  5795  5828 I LivettsTts: session hk416.text2dur.onnx (26 MB) in 299 ms
+12-11 15:25:35.721  5795  5828 I LivettsTts: text2dur input x INT64 shape=[1, -1] dims=[, T_text]
+12-11 15:25:35.721  5795  5828 I LivettsTts: text2dur input x_lengths INT64 shape=[1] dims=[]
+12-11 15:25:35.721  5795  5828 I LivettsTts: text2dur input sid INT64 shape=[1] dims=[]
+12-11 15:25:35.940  5795  5828 I LivettsTts: session hk416.mel2wav.onnx (88 MB) in 217 ms
+12-11 15:25:35.940  5795  5828 I LivettsTts: mel2wav input z_p FLOAT shape=[1, 192, -1] dims=[, , T_mel]
+12-11 15:25:35.940  5795  5828 I LivettsTts: mel2wav input y_mask FLOAT shape=[1, 1, -1] dims=[, , T_mel]
+12-11 15:25:35.940  5795  5828 I LivettsTts: mel2wav input sid INT64 shape=[1] dims=[]
+12-11 15:25:35.940  5795  5828 I LivettsTts: TTS sessions ready
+12-11 15:25:35.968  5795  5828 I LivettsTts: text2dur T=67 in 27 ms; logw mean=0.608372 min=-0.670078 max=3.489336; x_mask range=[1.000000,1.000000]
+12-11 15:25:36.439  5795  5828 I LivettsTts: mel2wav Y=212 -> 54272 samples (2.461315 s) in 468 ms; peak=0.760415 rms=0.156838
+12-11 15:25:36.467  5795  5828 I LivettsTts: TTS sessions closed
+12-11 15:25:36.467  5795  5828 I LivettsTts: selftest OK   onnx.open (operator coverage gate)  both sessions created in 594 ms; a missing kernel would have thrown here
+12-11 15:25:36.467  5795  5828 I LivettsTts: selftest OK   text2dur tokens  tokens=67 expected=67
+12-11 15:25:36.467  5795  5828 I LivettsTts: selftest OK   text2dur sizes  m_p=12864 logs_p=12864 x_mask=67 logw=67
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest OK   text2dur logw mean  got=0.608372 expected=0.608372 tol=0.002 (catches a wrong x_lengths / wrong batch dim)
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest OK   text2dur x_mask all ones  range=[1.000000,1.000000]
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest OK   duration frames  sum(w_ceil)=212 expected=212
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest OK   align z_p size  size=40704 expected=40704
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest OK   align z_p[0]  got=0.047230 expected=0.047230 (catches time-major vs channel-major layout)
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest OK   mel2wav samples  54272 samples expected=54272 (Y*256=54272)
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest OK   mel2wav peak  got=0.760415 expected=0.760415
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest OK   mel2wav rms  got=0.156838 expected=0.156838 (2.461315 s at 22050 Hz)
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest onnx-only => PASS
+12-11 15:25:36.468  5795  5828 I LivettsTts: selftest -- 2/4 g2p (meta.json + dictionaries)
+12-11 15:25:36.487  5795  5828 I LivettsTts: G2P loaded: kana=110 accent=197 maxKeyLen=6
+12-11 15:25:36.488  5795  5828 I LivettsTts: selftest OK   g2p 'おはよう'  phonemes='o↑hayoo' ids=15 (expected 'o↑hayoo' / 15)
+12-11 15:25:36.488  5795  5828 I LivettsTts: selftest OK   g2p 'ガンダム'  phonemes='gaNdamɯ' ids=15 (expected 'gaNdamɯ' / 15)
+12-11 15:25:36.488  5795  5828 I LivettsTts: selftest OK   g2p '「こんにちは」'  phonemes='ko↑Nniʧiwa' ids=21 (expected 'ko↑Nniʧiwa' / 21)
+12-11 15:25:36.489  5795  5828 I LivettsTts: selftest OK   g2p '123 456'  phonemes=' ' ids=3 (expected ' ' / 3)
+12-11 15:25:36.489  5795  5828 I LivettsTts: selftest OK   g2p 'ーーー'  phonemes='' ids=0 (expected '' / 0)
+12-11 15:25:36.489  5795  5828 I LivettsTts: selftest OK   g2p 'あ〜い'  phonemes='ai' ids=5 (expected 'ai' / 5)
+12-11 15:25:36.489  5795  5828 I LivettsTts: selftest OK   g2p default sentence ids  T=67 expected=67, phonemes='o↑hayoo,kyo↓omoi↑Qʃoniga↑Nbaroone'
+12-11 15:25:36.489  5795  5828 I LivettsTts: selftest OK   g2p speakable guard  three spaces must be rejected; the reference sentence must pass
+12-11 15:25:36.490  5795  5828 I LivettsTts: selftest g2p => PASS
+12-11 15:25:36.490  5795  5828 I LivettsTts: selftest -- 3/4 end-to-end, no audio (noise_scale=0)
+12-11 15:25:36.494  5795  5828 I LivettsTts: G2P loaded: kana=110 accent=197 maxKeyLen=6
+12-11 15:25:36.495  5795  5836 I LivettsTts: ONNX Runtime 1.32.0
+12-11 15:25:36.748  5795  5836 I LivettsTts: session hk416.text2dur.onnx (26 MB) in 252 ms
+12-11 15:25:36.748  5795  5836 I LivettsTts: text2dur input x INT64 shape=[1, -1] dims=[, T_text]
+12-11 15:25:36.748  5795  5836 I LivettsTts: text2dur input x_lengths INT64 shape=[1] dims=[]
+12-11 15:25:36.749  5795  5836 I LivettsTts: text2dur input sid INT64 shape=[1] dims=[]
+12-11 15:25:36.857  5795  5836 I LivettsTts: session hk416.mel2wav.onnx (88 MB) in 109 ms
+12-11 15:25:36.858  5795  5836 I LivettsTts: mel2wav input z_p FLOAT shape=[1, 192, -1] dims=[, , T_mel]
+12-11 15:25:36.858  5795  5836 I LivettsTts: mel2wav input y_mask FLOAT shape=[1, 1, -1] dims=[, , T_mel]
+12-11 15:25:36.858  5795  5836 I LivettsTts: mel2wav input sid INT64 shape=[1] dims=[]
+12-11 15:25:36.858  5795  5836 I LivettsTts: TTS sessions ready
+12-11 15:25:36.870  5795  5836 I LivettsTts: text2dur T=67 in 10 ms; logw mean=0.682107 min=-0.740386 max=4.064892; x_mask range=[1.000000,1.000000]
+12-11 15:25:37.406  5795  5836 I LivettsTts: mel2wav Y=239 -> 61184 samples (2.774785 s) in 533 ms; peak=0.733715 rms=0.183675
+12-11 15:25:37.406  5795  5836 I LivettsTts: synth: ids=67 T=67 Y=239 samples=61184 g2p=1ms t2d=11ms align=1ms m2w=535ms total=548ms
+12-11 15:25:37.441  5795  5836 I LivettsTts: TTS sessions closed
+12-11 15:25:37.441  5795  5836 I LivettsTts: AudioOut closed
+12-11 15:25:37.441  5795  5828 I LivettsTts: TtsEngine closed
+12-11 15:25:37.441  5795  5828 I LivettsTts: selftest OK   engine warmUp  sessions ready in 363 ms
+12-11 15:25:37.442  5795  5828 I LivettsTts: selftest OK   e2e ids  T=67 expected=67
+12-11 15:25:37.442  5795  5828 I LivettsTts: selftest OK   e2e frames  Y=239 expected=239
+12-11 15:25:37.442  5795  5828 I LivettsTts: selftest OK   e2e samples  61184 expected=61184 (2.774785 s)
+12-11 15:25:37.442  5795  5828 I LivettsTts: selftest OK   e2e peak  got=0.733715 expected=0.733715
+12-11 15:25:37.442  5795  5828 I LivettsTts: selftest OK   e2e rms  got=0.183675 expected=0.183675
+12-11 15:25:37.442  5795  5828 I LivettsTts: selftest OK   e2e short-input fallback not used  fallback=false
+12-11 15:25:37.442  5795  5828 I LivettsTts: selftest e2e => PASS
+12-11 15:25:37.442  5795  5828 I LivettsTts: selftest -- 3b/4 wav capture (noise_scale=0, baseline comparable)
+12-11 15:25:37.445  5795  5828 I LivettsTts: G2P loaded: kana=110 accent=197 maxKeyLen=6
+12-11 15:25:37.446  5795  5843 I LivettsTts: ONNX Runtime 1.32.0
+12-11 15:25:37.695  5795  5843 I LivettsTts: session hk416.text2dur.onnx (26 MB) in 249 ms
+12-11 15:25:37.696  5795  5843 I LivettsTts: text2dur input x INT64 shape=[1, -1] dims=[, T_text]
+12-11 15:25:37.696  5795  5843 I LivettsTts: text2dur input x_lengths INT64 shape=[1] dims=[]
+12-11 15:25:37.696  5795  5843 I LivettsTts: text2dur input sid INT64 shape=[1] dims=[]
+12-11 15:25:37.804  5795  5843 I LivettsTts: session hk416.mel2wav.onnx (88 MB) in 107 ms
+12-11 15:25:37.804  5795  5843 I LivettsTts: mel2wav input z_p FLOAT shape=[1, 192, -1] dims=[, , T_mel]
+12-11 15:25:37.804  5795  5843 I LivettsTts: mel2wav input y_mask FLOAT shape=[1, 1, -1] dims=[, , T_mel]
+12-11 15:25:37.804  5795  5843 I LivettsTts: mel2wav input sid INT64 shape=[1] dims=[]
+12-11 15:25:37.804  5795  5843 I LivettsTts: TTS sessions ready
+12-11 15:25:37.814  5795  5843 I LivettsTts: text2dur T=67 in 8 ms; logw mean=0.682107 min=-0.740386 max=4.064892; x_mask range=[1.000000,1.000000]
+12-11 15:25:38.213  5795  5843 I LivettsTts: mel2wav Y=239 -> 61184 samples (2.774785 s) in 398 ms; peak=0.733715 rms=0.183675
+12-11 15:25:38.213  5795  5843 I LivettsTts: synth: ids=67 T=67 Y=239 samples=61184 g2p=0ms t2d=9ms align=0ms m2w=399ms total=408ms
+12-11 15:25:38.222  5795  5828 I LivettsTts: selftest wav /data/user/0/com.livetts.android/files/tts-selftest.wav 122412 B: Y=239 T=67 61184 samples / 2.774785 s @ 22050 Hz, peak=0.733715 rms=0.183675
+12-11 15:25:38.277  5795  5843 I LivettsTts: TTS sessions closed
+12-11 15:25:38.277  5795  5843 I LivettsTts: AudioOut closed
+12-11 15:25:38.278  5795  5828 I LivettsTts: TtsEngine closed
+12-11 15:25:38.278  5795  5828 I LivettsTts: selftest -- 4/4 say (AudioTrack playback, default noise_scale)
+12-11 15:25:38.280  5795  5828 I LivettsTts: G2P loaded: kana=110 accent=197 maxKeyLen=6
+12-11 15:25:38.281  5795  5851 I LivettsTts: ONNX Runtime 1.32.0
+12-11 15:25:38.528  5795  5851 I LivettsTts: session hk416.text2dur.onnx (26 MB) in 247 ms
+12-11 15:25:38.528  5795  5851 I LivettsTts: text2dur input x INT64 shape=[1, -1] dims=[, T_text]
+12-11 15:25:38.528  5795  5851 I LivettsTts: text2dur input x_lengths INT64 shape=[1] dims=[]
+12-11 15:25:38.528  5795  5851 I LivettsTts: text2dur input sid INT64 shape=[1] dims=[]
+12-11 15:25:38.636  5795  5851 I LivettsTts: session hk416.mel2wav.onnx (88 MB) in 107 ms
+12-11 15:25:38.636  5795  5851 I LivettsTts: mel2wav input z_p FLOAT shape=[1, 192, -1] dims=[, , T_mel]
+12-11 15:25:38.636  5795  5851 I LivettsTts: mel2wav input y_mask FLOAT shape=[1, 1, -1] dims=[, , T_mel]
+12-11 15:25:38.636  5795  5851 I LivettsTts: mel2wav input sid INT64 shape=[1] dims=[]
+12-11 15:25:38.636  5795  5851 I LivettsTts: TTS sessions ready
+12-11 15:25:38.648  5795  5851 I LivettsTts: text2dur T=67 in 10 ms; logw mean=0.682107 min=-0.740386 max=4.064892; x_mask range=[1.000000,1.000000]
+12-11 15:25:39.040  5795  5851 I LivettsTts: mel2wav Y=239 -> 61184 samples (2.774785 s) in 388 ms; peak=0.863271 rms=0.182823
+12-11 15:25:39.040  5795  5851 I LivettsTts: synth: ids=67 T=67 Y=239 samples=61184 g2p=0ms t2d=12ms align=4ms m2w=388ms total=404ms
+12-11 15:25:39.057  5795  5851 I LivettsTts: AudioTrack ready: 22050 Hz mono 16-bit, buffer=122368 B
+12-11 15:25:41.801  5795  5851 I LivettsTts: played 61184 samples (2.7747845804988662 s) in 2742 ms
+12-11 15:25:41.801  5795  5851 I LivettsTts: say ok: T=67 Y=239 2.7747845804988662 s total=404 ms play=2742 ms
+12-11 15:25:41.806  5795  5828 I LivettsTts: selftest say wav /data/user/0/com.livetts.android/files/tts-say.wav 122412 B: 61184 samples / 2.774785 s @ 22050 Hz, peak=0.863271 rms=0.182823
+12-11 15:25:41.844  5795  5851 I LivettsTts: TTS sessions closed
+12-11 15:25:41.846  5795  5851 I LivettsTts: AudioOut closed
+12-11 15:25:41.846  5795  5828 I LivettsTts: TtsEngine closed
+12-11 15:25:41.846  5795  5828 I LivettsTts: selftest result PASS in 6504 ms

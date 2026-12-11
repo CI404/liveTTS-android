@@ -1,0 +1,18 @@
+A11 人格层 JVM 单测结果
+========================
+
+命令:  .\gradlew.bat test --console=plain
+结果:  BUILD SUCCESSFUL（debug 与 release 两个 unitTest 变体都跑）
+
+[testDebugUnitTest]
+  IntentRouterTest         tests=26   failures=0 skipped=0 time=0.082s
+  JaNumeralsTest           tests=10   failures=0 skipped=0 time=0.003s
+  LineBankTest             tests=16   failures=0 skipped=0 time=0.04s
+  PersonaPromptsTest       tests=16   failures=0 skipped=0 time=0.009s
+  ReplyParserTest          tests=35   failures=0 skipped=0 time=0.01s
+  TtsTextTest              tests=11   failures=0 skipped=0 time=0.003s
+  TOTAL                    tests=114  failures=0 skipped=0
+
+设备侧自检（app_process，不进 APK、不碰 App 进程）:
+  emulator-5554  Android 13 x86_64  : checks=40 failures=0（内置样例）/ checks=43 failures=0（真实 2B 输出）
+  53abbb42       Android 16 aarch64 : checks=40 failures=0 elapsed=9ms（执行于 lead 叫停真机之前）
