@@ -349,6 +349,17 @@ class MainActivity : ComponentActivity() {
             Log.i(TAG, "debug: renderPauseEnabled=$enabled")
             ConversationController.setRenderPauseEnabled(enabled)
         }
+        // A/B 用：user 段带多少情境。`--es livetts.debug.context full|time|none`
+        val ctxMode = intent?.getStringExtra(EXTRA_DEBUG_CONTEXT)
+        if (!ctxMode.isNullOrBlank()) {
+            val mode = when (ctxMode.trim().lowercase()) {
+                "full" -> ConversationController.ContextMode.FULL
+                "none" -> ConversationController.ContextMode.NONE
+                else -> ConversationController.ContextMode.TIME
+            }
+            Log.i(TAG, "debug: contextMode=$mode")
+            ConversationController.setContextMode(mode)
+        }
     }
 
     private fun isDebuggable(): Boolean =
@@ -529,6 +540,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_CHAT = "livetts.debug.chat"
         const val EXTRA_DEBUG_REMINDER_LINE = "livetts.debug.reminderline"
         const val EXTRA_DEBUG_NOPAUSE = "livetts.debug.nopause"
+        const val EXTRA_DEBUG_CONTEXT = "livetts.debug.context"
 
         /**
          * 提醒台词最多等 120 s。

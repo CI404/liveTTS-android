@@ -148,8 +148,60 @@ object ConversationController {
      * A9 的 warm 快照是按 system 建块的，任何一次拼进动态内容（时间/日期/电量）
      * 都会让快照失效、退化成每轮全量 prefill。时间情境走 [PersonaPrompts.buildUser]
      * 的 user 段，不进 system。
+     *
+     * 2026-12-12 加了一行**固定**的天气说明：它每轮都一样，所以落在快照里（第 2 轮起免费）。
+     * 这样 user 段就不用每轮再带「外の天気は見えない。」（≈8 token × 92 ms ≈ 0.7 s/轮）。
+     * 注意必须拼在 `buildSystem` **之前**：`buildFewshot(system)` 用 `system == DEFAULT_PROMPT`
+     * 判断"是不是内置人格"，改动这个参数会让傲娇 fewshot 退化成中性示例。
      */
-    val systemPrompt: String by lazy { PersonaPrompts.buildSystem(PersonaPrompts.DEFAULT_PROMPT) }
+    val systemPrompt: String by lazy {
+        WEATHER_LEAD + PersonaPrompts.buildSystem(PersonaPrompts.DEFAULT_PROMPT)
+    }
+
+    /**
+     * user 段里带多少"情境"（时间/天气）。**只能靠实验决定**，因为 user 段的每个
+     * token 都要在每轮 prefill 里重算（真机实测 ~92 ms/token）。
+     *
+     * | 模式 | user 段情境 | 预期新增 token |
+     * |---|---|---|
+     * | FULL  | `今は午後のじゅうななじじゅうなっぷん。外の天気は見えない。` | ~20 |
+     * | TIME  | `今は午後。`（小时段，分钟不进 prompt） | ~5 |
+     * | NONE  | 无 | 0 |
+     *
+     * 由调试通道 `--es livetts.debug.context full|time|none` 切换，默认 [ContextMode.TIME]。
+     * 分钟级时间只在 `IntentRouter` 的 TIME 意图里出现（那条 0 延迟、不进 LLM），
+     * LLM 只需要"现在是深夜/午后"这种语气级信息。
+     */
+    enum class ContextMode { FULL, TIME, NONE }
+
+    @Volatile
+    var contextMode: ContextMode = ContextMode.TIME
+        private set
+
+    fun setContextMode(mode: ContextMode) {
+        contextMode = mode
+        Log.i(TAG, "contextMode=$mode")
+    }
+
+    /** 按 [contextMode] 组本轮 user 段的情境。 */
+    internal fun buildUserContext(): String {
+        val calendar = java.util.Calendar.getInstance()
+        val hour = calendar.get(java.util.Calendar.HOUR_OF_DAY)
+        val minute = calendar.get(java.util.Calendar.MINUTE)
+        return when (contextMode) {
+            ContextMode.FULL -> PersonaPrompts.buildContext(hour, minute)
+            ContextMode.TIME -> "今は" + timeOfDayJa(hour) + "。"
+            ContextMode.NONE -> ""
+        }
+    }
+
+    /** 小时段（与 [PersonaPrompts.buildContext] 的分段一致）。 */
+    private fun timeOfDayJa(hour: Int): String = when {
+        hour < 6 -> "深夜"
+        hour < 12 -> "午前"
+        hour < 18 -> "午後"
+        else -> "夜"
+    }
 
     /** 渲染当前是否处于"暂停"状态（供日志/设置页对账）。 */
     private val appliedRenderPaused = AtomicBoolean(false)
@@ -326,13 +378,14 @@ object ConversationController {
         // ---- 2) LLM 流式 ----
         val system = systemPrompt
         // 每轮都打一行 system 指纹：取证"两个入口/每一轮送进 native 的 system 完全一致"
-        Log.i(TAG, "llm system: bytes=${system.length} hash=${system.hashCode()} (constant) " +
-            "renderPause=$renderPauseEnabled")
-        val hm = PersonaPrompts.buildContext(
-            java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY),
-            java.util.Calendar.getInstance().get(java.util.Calendar.MINUTE),
+        Log.i(
+            TAG,
+            "llm system: chars=${system.length} hash=${system.hashCode()} (constant) " +
+                "renderPause=$renderPauseEnabled contextMode=$contextMode",
         )
+        val hm = buildUserContext()
         val user = PersonaPrompts.buildUser(input, hm)
+        Log.i(TAG, "llm user part: contextChars=${hm.length} userChars=${user.length} mode=$contextMode")
         Voice.resetTurn()
         val llmStart = SystemClock.elapsedRealtime()
         var firstSentenceMs = -1L
@@ -531,6 +584,14 @@ object ConversationController {
     }
 
     private const val TURN_TIMEOUT_MS = 300_000L
+
+    /**
+     * system prompt 开头那行**固定**的天气说明。
+     *
+     * 必须每轮完全一样（落在 A9 快照里），所以这里用卡片自带的同一句
+     * [PersonaPrompts.WEATHER_UNKNOWN]，不拼任何动态内容。
+     */
+    private val WEATHER_LEAD: String = PersonaPrompts.WEATHER_UNKNOWN + "\n"
 
     /**
      * 未闭合的括号数（`(`/`（` 多于 `)`/`）`）。

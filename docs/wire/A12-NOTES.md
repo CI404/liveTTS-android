@@ -321,3 +321,13 @@ A10 的接口进资产后自动切成 `"vits:true"` / `"vits:false"`，**不用�
 
 模型状态那一行已删（只保留 Live2D 未就绪时的加载提示；模型/耗时/上一轮数字都在设置页）。
 截图 `a12-22-real-home.png`。
+---
+
+## 11. 第三轮：fewshot 位置核实 + 情境行压缩（真机，2026-12-12 01:50~01:54）
+
+- **fewshot 已经在 system 里**（`PersonaPrompts.buildSystem` 默认 `withFewshot=true`），A9 的 77-token 快照已覆盖它：`llm system: chars=150`（DEFAULT 56 + fewshot 81 + 天气行 13）、`warm: built tokens=77`、`reuse=77`。不需要再挪。
+- 真正吃 token 的是 **user 段的情境行**：full 26 字符 ≈ 19 token → time `今は午前。` 5 字符 ≈ 4 token。
+- 实测（同进程、同输入、只改情境）：full prompt=114/new=37/**prefill 3.05~3.20 s**；time prompt=99/new=22/**prefill 1.99~2.06 s**；none prompt=95/new=18/**prefill 1.53 s**。
+- 拆分：情境 ≈19 / JNI 固定开销 ≈14 / 输入 ≈3~4 token。**Kotlin 侧到顶 ≈1.5 s**，≤1.0 s 要 A9 动那 14 token 的模板。
+- 默认切到 `ContextMode.TIME`；天气那句挪进 system 开头（固定内容，落快照，第 2 轮起免费）。质量对比见 `docs/wire/a12-context-evidence.txt`：没有系统性退化，NONE 明显变差。
+- 调试开关：`--es livetts.debug.context full|time|none`。
