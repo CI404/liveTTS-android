@@ -257,7 +257,11 @@ struct Session {
     // warmSystem : the system prompt string it was built from, so a persona
     //              change rebuilds once instead of failing every turn.
     // warmOn     : "<model>.warm.txt" == "off" disables the fast path.
+    // warmVerify : the same file contains "verify" -> re-serialise the restored
+    //              sequence and memcmp it with the block (diagnostic, costs one
+    //              extra block copy per turn; off by default).
     bool                     warmOn = true;
+    bool                     warmVerify = false;
     std::vector<uint8_t>     warmState;
     std::vector<llama_token> warmTokens;
     std::string              warmSystem;
@@ -473,6 +477,21 @@ bool ReadSwitchFile(const std::string & path, const char * suffix, bool def) {
     return out;
 }
 
+// Reads the raw switch file text (used for the multi-word "verify" value).
+std::string ReadSwitchText(const std::string & path, const char * suffix) {
+    FILE * f = fopen((path + suffix).c_str(), "r");
+    if (f == nullptr) {
+        return {};
+    }
+    char ov[64] = { 0 };
+    std::string out;
+    if (fgets(ov, sizeof(ov), f) != nullptr) {
+        out = ov;
+    }
+    fclose(f);
+    return out;
+}
+
 void DropWarmBlock() {
     std::vector<uint8_t>().swap(g_session.warmState);
     g_session.warmTokens.clear();
@@ -543,36 +562,110 @@ WarmBuild EnsureWarmSnapshotLocked(const std::string & system) {
     return kWarmBuilt;
 }
 
-// Restore sequence 0 to the block. Returns true only when the cache afterwards
-// really holds warmTokens.size() tokens at positions 0..n-1: a half-applied
-// restore would still decode fluently, so it must never be used silently.
+// Restore sequence 0 to the block and verify that the restore actually landed.
+//
+// ---------------------------------------------------------------------------
+// What "landed" means on this model, and why the first version of this check
+// was wrong (real-device log: "restore verification failed (tokens=71
+// pos=70..70 want=70)" on every turn, which silently turned the fast path into
+// a full prefill):
+//
+// Qwen3.5 is a hybrid memory: attention KV + DeltaNet recurrent state
+// (llama_memory_hybrid). Two properties of that memory make [0, warmLen) the
+// WRONG expectation for seq_pos_min():
+//
+//   1. llama_memory_hybrid::seq_pos_min() = max(attn_min, recr_min), and
+//      seq_pos_max() = min(attn_max, recr_max)  (llama-memory-hybrid.cpp:175-183).
+//      So the hybrid minimum is dominated by whichever half has the larger
+//      minimum - the recurrent half.
+//
+//   2. The recurrent cache keeps ONE cell per ubatch, not one per token:
+//      "each cache cell can store the state for a whole sequence"
+//      (llama-memory-recurrent.cpp:565-568, find_slot() only ever allocates
+//      seq_meta.tail). That is inherent to a recurrent state: the state after
+//      token N already summarises tokens 0..N, keeping the earlier states would
+//      mean n_ctx copies of the state per sequence. state_write() therefore
+//      serialises exactly one cell for the prefix, at the last token's pos.
+//
+//   Conclusion: after a *correct* restore of a 71-token prefix the cache is
+//   {attention: cells 0..70} + {recurrent: one cell at pos 70}, and the hybrid
+//   seq_pos_min() is 70 - not 0. Requiring pmin == 0 was my bug; it rejected
+//   every restore. Do not "fix" that by comparing against warmLen-1 either:
+//   for a pure-attention model pmin would be 0, so only a model-agnostic
+//   criterion is safe.
+//
+// ---------------------------------------------------------------------------
+// The checks below, cheapest first, are what actually separates "restored" from
+// "restored nothing":
+//
+//   a. llama_state_seq_set_data() returns exactly the block size. A short or
+//      failed read reports a smaller number (llama-context.cpp:3869-3901 throws
+//      and returns 0 on any inconsistency), so a partial restore is caught here.
+//   b. seq_pos_max() == warmLen-1. This is the position the next prefill batch
+//      must start at, and M-RoPE only accepts increasing positions. A restore
+//      that did nothing leaves the previous turn's max (93+ tokens, i.e. > 0)
+//      or -1 on an empty cache - both differ from warmLen-1.
+//   c. seq_pos_min() >= 0: sequence 0 is not empty (it equals the recurrent
+//      tail pos on a hybrid model, see above; 0 on a pure-attention model).
+//   d. re-serialising sequence 0 yields the same byte count as the block, i.e.
+//      the *shape* of what is in the cache now (attention cells per layer +
+//      recurrent cells) matches what was saved. llama_state_seq_get_size() only
+//      counts bytes - llama_io_write_dummy::write() is a no-op
+//      (llama-context.cpp:3265-3275) - so it costs microseconds, unlike a
+//      second 51 MB round trip, and it would catch a restore that silently
+//      dropped cells.
+//
+// If any check fails: drop the whole cache and let the caller do a full prefill.
+// Slow but correct, and the stats line says warm=fallback.
+// ---------------------------------------------------------------------------
 bool RestoreWarmSnapshotLocked(std::string * why) {
     Session & s = g_session;
     if (s.warmState.empty() || s.warmTokens.empty()) {
         *why = "empty";
         return false;
     }
-    const size_t got = llama_state_seq_set_data(s.ctx, s.warmState.data(), s.warmState.size(), 0);
-    if (got != s.warmState.size()) {
+    const int64_t tRestore0 = ggml_time_us();
+    const size_t size = s.warmState.size();
+    const size_t got = llama_state_seq_set_data(s.ctx, s.warmState.data(), size, 0);
+    if (got != size) {
+        LogI("warm: llama_state_seq_set_data returned %zu of %zu bytes", got, size);
         llama_memory_clear(llama_get_memory(s.ctx), true);
         *why = "set_data";
         return false;
     }
     llama_memory_t mem = llama_get_memory(s.ctx);
-    // The restore calls seq_rm() for sequence 0 itself and then re-fills the
-    // cells, so the expected content is exactly [0, warmLen). Verifying it here
-    // is the guard the whole design hangs on.
     const llama_pos pmin = llama_memory_seq_pos_min(mem, 0);
     const llama_pos pmax = llama_memory_seq_pos_max(mem, 0);
     const llama_pos want = static_cast<llama_pos>(s.warmTokens.size()) - 1;
-    if (pmin != 0 || pmax != want) {
-        LogI("warm: restore verification failed (tokens=%zu pos=%d..%d want=%d), "
-             "falling back to full prefill",
+    const size_t sizeAfter = llama_state_seq_get_size(s.ctx, 0);
+    if (pmax != want || pmin < 0 || sizeAfter != size) {
+        LogI("warm: restore verification failed (tokens=%zu pos=%d..%d want=%d "
+             "bytes=%zu/%zu), falling back to full prefill",
              s.warmTokens.size(), static_cast<int>(pmin), static_cast<int>(pmax),
-             static_cast<int>(want));
+             static_cast<int>(want), sizeAfter, size);
         llama_memory_clear(mem, true);
-        *why = "pos";
+        *why = "verify";
         return false;
+    }
+    LogI("warm: restored tokens=%zu pos=%d..%d bytes=%zu (verified) in %lldms",
+         s.warmTokens.size(), static_cast<int>(pmin), static_cast<int>(pmax), size,
+         static_cast<long long>((ggml_time_us() - tRestore0) / 1000));
+
+    // Optional strongest form of the check ("verify" in <model>.warm.txt):
+    // serialise the sequence again and compare with the block byte for byte.
+    // If the bytes match, the KV cache and the recurrent state are identical to
+    // the moment the block was captured, so decoding on top of it is the same
+    // computation as decoding after a full prefill - not merely "similar".
+    if (s.warmVerify) {
+        std::vector<uint8_t> again(size);
+        const size_t got2 = llama_state_seq_get_data(s.ctx, again.data(), size, 0);
+        const bool eq = (got2 == size) && std::memcmp(again.data(), s.warmState.data(), size) == 0;
+        LogI("warm: verify bytes=%zu/%zu equal=%d", got2, size, eq ? 1 : 0);
+        if (!eq) {
+            llama_memory_clear(mem, true);
+            *why = "verify-bytes";
+            return false;
+        }
     }
     return true;
 }
@@ -638,10 +731,18 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
     mp.use_extra_bufts = allowRepack;
 
     // Warm KV snapshot switch, same file convention as the repack flag:
-    // "<model>.warm.txt" containing "off" disables the fast path (default on).
+    // "<model>.warm.txt" containing "off" disables the fast path (default on),
+    // containing "verify" additionally memcmps every restore against the block.
     // Read here so a field test only needs `adb shell echo off > ...warm.txt`
     // plus an app restart, never a rebuild.
     g_session.warmOn = ReadSwitchFile(path, ".warm.txt", true);
+    {
+        const std::string flagText = ReadSwitchText(path, ".warm.txt");
+        g_session.warmVerify = flagText.find("verify") != std::string::npos;
+        if (g_session.warmVerify) {
+            LogI("warm: verify mode ON (every restore is byte-compared with the block)");
+        }
+    }
 
     const int nCtx = (jctx > 0) ? static_cast<int>(jctx) : kDefaultCtx;
     int nThreads = (jthreads > 0) ? static_cast<int>(jthreads) : kDefaultThreads;
