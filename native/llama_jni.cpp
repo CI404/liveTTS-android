@@ -43,13 +43,19 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "llama.h"
 
@@ -300,6 +306,18 @@ struct Session {
     // Assistant prefix variant (AssistantPrefixFor): 0 full, 1 none, 2 bare.
     int                      thinkMode = 0;
     bool                     breakdownLogged = false;
+
+    // ---- disk persistence of the block -----------------------------------
+    // The block is written next to the model as "<model>.warm.bin" so a cold
+    // start can skip the system-turn prefill entirely (that is 34 s on the 4B
+    // with the current 283-token system prompt). Everything that can change the
+    // block's meaning is part of the file's fingerprint; see WarmFileHeader.
+    int                      kvLevel = 0;          // 0 Q8_0, 1 F16, 2 default
+    uint64_t                 modelMtime = 0;
+    uint64_t                 libVersionHash = 0;
+    // A block that came from disk must prove itself once (byte compare) before
+    // it is trusted for the rest of the process.
+    bool                     warmVerifyPending = false;
 };
 
 Session g_session;
@@ -545,6 +563,274 @@ void DropWarmBlock() {
     g_session.warmSystem.clear();
 }
 
+// ---------------------------------------------------------------------------
+// Warm block persistence.
+//
+// Why: the block itself is cheap to *restore* (5-7 ms measured on device) but
+// expensive to *build* (one full prefill of the system turn: 34 s on the 4B
+// with A12's 283-token system prompt). It is fully determined by the model, the
+// context parameters and the system text, so it can survive a process restart.
+//
+// Layout: header | nTokens x uint32 token ids | stateBytes of llama state.
+// The header carries every input the block depends on; a single mismatch means
+// "rebuild", never "try anyway":
+//   model size + mtime      - different file, or the same file replaced
+//   n_ctx, kv level         - different context geometry
+//   llama.cpp version hash  - a .so upgrade may change the state layout
+//   system prompt hash      - different persona / prompt text
+//   boundary flag           - the split point the block was captured at
+//   ll(nTokens, stateBytes) - sizes are re-checked against the live context
+//
+// The write happens on a detached thread after the block is captured, so the
+// user's first turn never waits for it; a half-written file is invisible
+// because it goes to "<path>.tmp" and is renamed into place only when complete.
+// ---------------------------------------------------------------------------
+constexpr const char * kWarmFileMagic = "LVWK";
+constexpr uint32_t kWarmFileVersion = 1;
+
+struct WarmFileHeader {
+    char     magic[4];
+    uint32_t version;
+    uint32_t headerBytes;
+    uint32_t nTokens;
+    uint32_t withUserHeader;
+    uint32_t reserved0;
+    uint64_t stateBytes;
+    uint64_t modelBytes;
+    int64_t  modelMtime;
+    int32_t  nCtx;
+    int32_t  kvLevel;
+    uint64_t sysHash1;
+    uint64_t sysHash2;
+    uint64_t libVersionHash;
+    // Checksum over (token ids ++ state bytes). Without it a silent bit flip of
+    // the payload is undetectable: set_data would faithfully restore the
+    // *corrupted* bytes and a memcmp against the file would then match. Found
+    // the hard way on the emulator (4 KiB of zeros written into the payload
+    // still produced verify equal=1).
+    uint64_t payloadHash;
+};
+
+uint64_t Hash64Fnv(const void * data, size_t n, uint64_t seed = 1469598103934665603ULL) {
+    const uint8_t * p = static_cast<const uint8_t *>(data);
+    uint64_t h = seed;
+    for (size_t i = 0; i < n; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+// Checksum of the payload exactly as it is laid out in the file.
+uint64_t HashWarmPayload(const std::vector<llama_token> & tokens,
+                         const std::vector<uint8_t> & state) {
+    uint64_t h = 1469598103934665603ULL;
+    if (!tokens.empty()) {
+        h = Hash64Fnv(tokens.data(), tokens.size() * sizeof(llama_token), h);
+    }
+    if (!state.empty()) {
+        h = Hash64Fnv(state.data(), state.size(), h);
+    }
+    return h;
+}
+
+// Second, independent hash so a 64-bit collision cannot silently accept a
+// different system prompt.
+uint64_t Hash64Alt(const void * data, size_t n) {
+    const uint8_t * p = static_cast<const uint8_t *>(data);
+    uint64_t h = 0xcbf29ce484222325ULL ^ 0x9e3779b97f4a7c15ULL;
+    for (size_t i = 0; i < n; ++i) {
+        h = (h ^ p[i]) * 0x100000001b3ULL;
+        h ^= h >> 29;
+    }
+    return h;
+}
+
+std::string WarmCachePath(const std::string & modelPath) {
+    return modelPath + ".warm.bin";
+}
+
+void FillWarmHeader(WarmFileHeader * h, const std::string & system, bool withUserHeader) {
+    memset(h, 0, sizeof(*h));
+    memcpy(h->magic, kWarmFileMagic, 4);
+    h->version = kWarmFileVersion;
+    h->headerBytes = sizeof(WarmFileHeader);
+    h->nTokens = static_cast<uint32_t>(g_session.warmTokens.size());
+    h->withUserHeader = withUserHeader ? 1u : 0u;
+    h->stateBytes = g_session.warmState.size();
+    h->modelBytes = static_cast<uint64_t>(g_session.modelBytes);
+    h->modelMtime = static_cast<int64_t>(g_session.modelMtime);
+    h->nCtx = g_session.nCtx;
+    h->kvLevel = g_session.kvLevel;
+    h->sysHash1 = Hash64Fnv(system.data(), system.size());
+    h->sysHash2 = Hash64Alt(system.data(), system.size());
+    h->libVersionHash = g_session.libVersionHash;
+    h->payloadHash = HashWarmPayload(g_session.warmTokens, g_session.warmState);
+}
+
+// Write header + tokens + state through "<path>.tmp" -> rename. Runs on a
+// detached thread: the payload is copied first, so nothing here may touch
+// g_session (it can be freed while the write is in flight).
+void WriteWarmBlockAsync(const std::string & cachePath, const WarmFileHeader & header,
+                         std::vector<llama_token> tokens, std::vector<uint8_t> state,
+                         const std::string & system, bool withUserHeader) {
+    const int64_t t0 = ggml_time_us();
+    std::thread([cachePath, header, tokens = std::move(tokens), state = std::move(state),
+                 system, withUserHeader, t0]() {
+        const std::string tmpPath = cachePath + ".tmp";
+        FILE * f = fopen(tmpPath.c_str(), "wb");
+        if (f == nullptr) {
+            LogI("warm: cannot write %s (errno=%d), snapshot stays memory-only", tmpPath.c_str(),
+                 errno);
+            return;
+        }
+        const size_t wroteHeader = fwrite(&header, sizeof(header), 1, f);
+        const size_t wroteTokens = tokens.empty() ? 1 : fwrite(tokens.data(), sizeof(llama_token),
+                                                              tokens.size(), f);
+        const size_t wroteState = state.empty() ? 1 : fwrite(state.data(), 1, state.size(), f);
+        const bool ok = fflush(f) == 0 && wroteHeader == 1 && wroteTokens > 0 && wroteState == state.size();
+        fclose(f);
+        if (!ok) {
+            unlink(tmpPath.c_str());
+            LogI("warm: write of %s failed, snapshot stays memory-only", tmpPath.c_str());
+            return;
+        }
+        if (rename(tmpPath.c_str(), cachePath.c_str()) != 0) {
+            unlink(tmpPath.c_str());
+            LogI("warm: rename of %s failed (errno=%d)", cachePath.c_str(), errno);
+            return;
+        }
+        const long long ms = static_cast<long long>((ggml_time_us() - t0) / 1000);
+        char sizeBuf[64];
+        snprintf(sizeBuf, sizeof(sizeBuf), "%.1fMB", (sizeof(header) + tokens.size() * sizeof(llama_token) + state.size()) / 1048576.0);
+        LogI("warm: saved %s tokens=%zu state=%zu bytes (%s) in %lldms (background) "
+             "userhdr=%d system=%zu bytes",
+             cachePath.c_str(), tokens.size(), state.size(), sizeBuf, ms,
+             withUserHeader ? 1 : 0, system.size());
+    }).detach();
+}
+
+// Load a block from disk into g_session if (and only if) every fingerprint
+// field matches the live context. Returns true when g_session now holds a
+// usable block; the caller still has to restore + verify it before trusting it.
+bool TryLoadWarmBlock(const std::string & system, bool withUserHeader) {
+    Session & s = g_session;
+    const int64_t tLoad0 = ggml_time_us();
+    const std::string cachePath = WarmCachePath(s.modelPath);
+    FILE * f = fopen(cachePath.c_str(), "rb");
+    if (f == nullptr) {
+        return false;
+    }
+    WarmFileHeader h;
+    if (fread(&h, sizeof(h), 1, f) != 1) {
+        fclose(f);
+        LogI("warm: %s is shorter than a header, ignoring", cachePath.c_str());
+        return false;
+    }
+    WarmFileHeader want;
+    FillWarmHeader(&want, system, withUserHeader);
+    const bool magicOk = memcmp(h.magic, kWarmFileMagic, 4) == 0;
+    const bool headerOk = magicOk && h.version == kWarmFileVersion &&
+                          h.headerBytes == sizeof(WarmFileHeader);
+    const bool fingerprintOk = headerOk && h.modelBytes == want.modelBytes &&
+                               h.modelMtime == want.modelMtime && h.nCtx == want.nCtx &&
+                               h.kvLevel == want.kvLevel && h.sysHash1 == want.sysHash1 &&
+                               h.sysHash2 == want.sysHash2 &&
+                               h.libVersionHash == want.libVersionHash &&
+                               h.withUserHeader == want.withUserHeader;
+    if (!fingerprintOk) {
+        fclose(f);
+        // Print per-field verdicts: "size=1 mtime=0" reads much faster than
+        // dumping raw values on a phone screen.
+        LogI("warm: %s rejected (magic=%d version=%d size=%d mtime=%d ctx=%d kv=%d "
+             "system=%d lib=%d userhdr=%d), rebuilding",
+             cachePath.c_str(), magicOk ? 1 : 0,
+             h.version == kWarmFileVersion && h.headerBytes == sizeof(WarmFileHeader) ? 1 : 0,
+             h.modelBytes == want.modelBytes ? 1 : 0,
+             h.modelMtime == want.modelMtime ? 1 : 0,
+             h.nCtx == want.nCtx ? 1 : 0, h.kvLevel == want.kvLevel ? 1 : 0,
+             (h.sysHash1 == want.sysHash1 && h.sysHash2 == want.sysHash2) ? 1 : 0,
+             h.libVersionHash == want.libVersionHash ? 1 : 0,
+             h.withUserHeader == want.withUserHeader ? 1 : 0);
+        return false;
+    }
+    if (h.nTokens == 0 || h.nTokens > (uint32_t) s.nCtx || h.stateBytes == 0) {
+        fclose(f);
+        LogI("warm: %s has implausible sizes (tokens=%u state=%llu), ignoring",
+             cachePath.c_str(), h.nTokens, (unsigned long long) h.stateBytes);
+        return false;
+    }
+    std::vector<llama_token> tokens(h.nTokens);
+    if (fread(tokens.data(), sizeof(llama_token), tokens.size(), f) != tokens.size()) {
+        fclose(f);
+        LogI("warm: %s is truncated in its token list, ignoring", cachePath.c_str());
+        return false;
+    }
+    std::vector<uint8_t> state(static_cast<size_t>(h.stateBytes));
+    if (fread(state.data(), 1, state.size(), f) != state.size()) {
+        fclose(f);
+        LogI("warm: %s is truncated in its state payload, ignoring", cachePath.c_str());
+        return false;
+    }
+    fclose(f);
+
+    // Integrity of the payload itself: a truncated file is caught by the reads
+    // above, a corrupted one only by this checksum.
+    const uint64_t payloadHash = HashWarmPayload(tokens, state);
+    if (payloadHash != h.payloadHash) {
+        if (unlink(cachePath.c_str()) == 0) {
+            LogI("warm: %s checksum mismatch (%llx/%llx), deleted it", cachePath.c_str(),
+                 (unsigned long long) payloadHash, (unsigned long long) h.payloadHash);
+        } else {
+            LogI("warm: %s checksum mismatch, ignoring", cachePath.c_str());
+        }
+        return false;
+    }
+
+    s.warmTokens = std::move(tokens);
+    s.warmState = std::move(state);
+    s.warmSystem = system;
+    s.warmUserHeader = withUserHeader;
+    s.warmVerifyPending = true;   // prove it with one byte compare on first restore
+    LogI("warm: loaded %zu tokens (%.2fMB) from %s in %lldms, checksum ok",
+         s.warmTokens.size(), s.warmState.size() / 1048576.0, cachePath.c_str(),
+         static_cast<long long>((ggml_time_us() - tLoad0) / 1000));
+    return true;
+}
+
+// Remove "<model>.warm.bin" files whose model file no longer exists, so a
+// deleted model cannot leave 20-200 MB behind.
+void RemoveOrphanWarmCaches(const std::string & modelPath) {
+    const size_t slash = modelPath.find_last_of('/');
+    const std::string dir = (slash == std::string::npos) ? std::string(".")
+                                                         : modelPath.substr(0, slash);
+    const std::string self = WarmCachePath(modelPath);
+    DIR * d = opendir(dir.c_str());
+    if (d == nullptr) {
+        return;
+    }
+    const std::string suffix = ".warm.bin";
+    while (struct dirent * e = readdir(d)) {
+        const std::string name(e->d_name);
+        if (name.size() <= suffix.size() ||
+            name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            continue;
+        }
+        const std::string cache = dir + "/" + name;
+        if (cache == self) {
+            continue;
+        }
+        const std::string model = cache.substr(0, cache.size() - suffix.size());
+        struct stat st;
+        if (stat(model.c_str(), &st) != 0) {
+            if (unlink(cache.c_str()) == 0) {
+                LogI("warm: removed orphan cache %s (model is gone)", cache.c_str());
+            }
+        }
+    }
+    closedir(d);
+}
+
 // Render text as a single log line so the exact prompt bytes can be compared
 // with docs/assets/PERSONA_PORT.md section 2.4 (newlines shown as \n).
 std::string EscapeForLog(const std::string & s) {
@@ -611,6 +897,13 @@ WarmBuild EnsureWarmSnapshotLocked(const std::string & system, bool withUserHead
     // here on.
     DropWarmBlock();
 
+    // A previous process may have paid for this prefill already: a matching
+    // block on disk turns the first turn after a cold start from a 34 s build
+    // into a 5 ms restore. Fingerprints are checked inside TryLoadWarmBlock.
+    if (TryLoadWarmBlock(system, withUserHeader)) {
+        return kWarmReused;   // caller restores (and byte-verifies) it
+    }
+
     std::vector<llama_token> sysTokens;
     if (!TokenizeAll(s.vocab, BuildWarmPrefix(system, withUserHeader), &sysTokens) ||
         sysTokens.empty()) {
@@ -660,6 +953,16 @@ WarmBuild EnsureWarmSnapshotLocked(const std::string & system, bool withUserHead
          static_cast<long long>((tPrefill - t0) / 1000),
          static_cast<long long>((t1 - tPrefill) / 1000),
          RssMb(), RssMb() - rss0);
+
+    // Persist it so the next cold start skips this prefill. The payload is
+    // copied into the worker thread, the caller (and the user's first turn)
+    // never waits for the disk.
+    {
+        WarmFileHeader header;
+        FillWarmHeader(&header, system, withUserHeader);
+        WriteWarmBlockAsync(WarmCachePath(s.modelPath), header, s.warmTokens, s.warmState,
+                            system, withUserHeader);
+    }
     return kWarmBuilt;
 }
 
@@ -752,18 +1055,33 @@ bool RestoreWarmSnapshotLocked(std::string * why) {
          s.warmTokens.size(), static_cast<int>(pmin), static_cast<int>(pmax), size,
          static_cast<long long>((ggml_time_us() - tRestore0) / 1000));
 
-    // Optional strongest form of the check ("verify" in <model>.warm.txt):
-    // serialise the sequence again and compare with the block byte for byte.
-    // If the bytes match, the KV cache and the recurrent state are identical to
-    // the moment the block was captured, so decoding on top of it is the same
-    // computation as decoding after a full prefill - not merely "similar".
-    if (s.warmVerify) {
+    // Strongest form of the check: serialise the sequence again and compare it
+    // with the block byte for byte. If the bytes match, the KV cache and the
+    // recurrent state are identical to the moment the block was captured, so
+    // decoding on top of it is the same computation as decoding after a full
+    // prefill - not merely "similar".
+    //
+    // It runs when "<model>.warm.txt" says "verify" (every turn, for debugging)
+    // and always once for a block that came from disk (warmVerifyPending): a
+    // file on flash is exactly the thing that can be silently corrupted, and a
+    // single memcmp proves the restored cache, not just its size.
+    if (s.warmVerify || s.warmVerifyPending) {
+        const bool fromDisk = s.warmVerifyPending;
         std::vector<uint8_t> again(size);
         const size_t got2 = llama_state_seq_get_data(s.ctx, again.data(), size, 0);
         const bool eq = (got2 == size) && std::memcmp(again.data(), s.warmState.data(), size) == 0;
-        LogI("warm: verify bytes=%zu/%zu equal=%d", got2, size, eq ? 1 : 0);
+        LogI("warm: verify(%s) bytes=%zu/%zu equal=%d", fromDisk ? "disk" : "on", got2, size,
+             eq ? 1 : 0);
+        s.warmVerifyPending = false;
         if (!eq) {
             llama_memory_clear(mem, true);
+            if (fromDisk) {
+                // Do not keep reloading a corrupt file on every start.
+                const std::string cachePath = WarmCachePath(s.modelPath);
+                if (unlink(cachePath.c_str()) == 0) {
+                    LogI("warm: deleted corrupt cache %s, rebuilding", cachePath.c_str());
+                }
+            }
             *why = "verify-bytes";
             return false;
         }
@@ -802,6 +1120,20 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
         return ToJString(env, "模型文件长度为 0 或不可读: " + path);
     }
     g_session.modelBytes = sz;
+
+    // Identity of the model file for the warm-cache fingerprint: size plus
+    // mtime, so both "different model" and "same name, replaced file" rebuild.
+    {
+        struct stat st;
+        if (stat(path.c_str(), &st) == 0) {
+            g_session.modelMtime = static_cast<uint64_t>(st.st_mtime);
+        }
+    }
+    // Any .so upgrade can change the state layout; fold the version in.
+    {
+        const char * ver = llama_version();
+        g_session.libVersionHash = Hash64Fnv(ver != nullptr ? ver : "", ver != nullptr ? strlen(ver) : 0);
+    }
 
     // ---- model params: inherited, including the repack rule ----
     llama_model_params mp = llama_model_default_params();
@@ -903,12 +1235,14 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
 
     llama_context * ctx = llama_init_from_model(model, cp);
     const char * kvLevel = "Q8_0";
+    int kvLevelId = 0;
     if (ctx == nullptr) {
         // Some backends refuse quantised KV: fall back to F16, keeping FA on.
         cp.type_k = GGML_TYPE_F16;
         cp.type_v = GGML_TYPE_F16;
         ctx = llama_init_from_model(model, cp);
         kvLevel = "F16";
+        kvLevelId = 1;
     }
     if (ctx == nullptr) {
         // Last resort: whatever the defaults are. Usability beats speed.
@@ -921,6 +1255,7 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
         plain.n_threads_batch = nThreads;
         ctx = llama_init_from_model(model, plain);
         kvLevel = "default";
+        kvLevelId = 2;
     }
     if (ctx == nullptr) {
         const std::string tail = TakeLastLog();
@@ -957,6 +1292,13 @@ Java_com_livetts_android_nativellama_LlamaNative_nativeInit(
     g_session.nThreads = nThreads;
     g_session.repack  = allowRepack;
     g_session.modelPath = path;
+    g_session.kvLevel = kvLevelId;
+
+    // Drop warm caches whose model file is gone before we consider using ours.
+    if (g_session.warmOn) {
+        RemoveOrphanWarmCaches(path);
+        LogI("warm: cache path %s", WarmCachePath(path).c_str());
+    }
 
     char desc[256] = { 0 };
     llama_model_desc(model, desc, sizeof(desc));

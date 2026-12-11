@@ -104,6 +104,17 @@ object LlamaNative {
      * only one that keeps the small models out of thinking mode; `bare` =
      * `<think></think>`; `none` = nothing) - an A/B switch, not a tuning knob.
      *
+     * The block is also persisted as `"<modelPath>.warm.bin"` (header with a
+     * fingerprint + token ids + state bytes, checksummed). A cold start that
+     * finds a matching file skips the system-turn prefill entirely: on the 2B
+     * that is ~1.0 s instead of ~12 s, and on the 4B ~1.7 s instead of ~34 s.
+     * The fingerprint covers model size+mtime, n_ctx, KV type, llama.cpp
+     * version, the system prompt bytes and the split point, so a different
+     * model / persona / context parameters silently rebuild the block instead
+     * of restoring something wrong. Stale caches for deleted models are removed
+     * at init; a truncated or bit-flipped file is detected (size + checksum)
+     * and rebuilt without a word to the user.
+     *
      * Blocking. Returns `null` on success, or an error string. While it runs,
      * poll [partial] from another thread for the incremental text.
      */
