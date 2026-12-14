@@ -1,0 +1,144 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "url": "../../miuix/0.8.8/miuix-0.8.8.module",
+    "group": "top.yukonga.miuix.kmp",
+    "module": "miuix",
+    "version": "0.8.8",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.4.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "androidApiElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.10.3"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.3.20"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix.aar",
+          "url": "miuix-android-0.8.8.aar",
+          "size": 1618019,
+          "sha512": "9322a316cf2531408639b7aace34cef5d9500409313f47eba0050418261ae47681b958df1dee7197e00cf1f1d4c89cd2160114ec84223ada7acdd5d822425002",
+          "sha256": "c5cfe4c25ff7375b7f0d38c31f87035de000717bc2fe2bb0d8129418bf50645d",
+          "sha1": "1e4d7ee5fa958ecc93cc9532fd798d809d37d606",
+          "md5": "670d843e93057e40ee2f9bb593fb90d9"
+        }
+      ]
+    },
+    {
+      "name": "androidRuntimeElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.10.3"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.3.20"
+          }
+        },
+        {
+          "group": "org.jetbrains.androidx.navigationevent",
+          "module": "navigationevent-compose",
+          "version": {
+            "requires": "1.0.1"
+          }
+        },
+        {
+          "group": "org.jetbrains.compose.material3",
+          "module": "material3-window-size-class",
+          "version": {
+            "requires": "1.9.0"
+          }
+        },
+        {
+          "group": "io.github.kyant0",
+          "module": "shapes",
+          "version": {
+            "requires": "1.2.0"
+          }
+        },
+        {
+          "group": "com.materialkolor",
+          "module": "material-color-utilities",
+          "version": {
+            "requires": "4.1.1"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix.aar",
+          "url": "miuix-android-0.8.8.aar",
+          "size": 1618019,
+          "sha512": "9322a316cf2531408639b7aace34cef5d9500409313f47eba0050418261ae47681b958df1dee7197e00cf1f1d4c89cd2160114ec84223ada7acdd5d822425002",
+          "sha256": "c5cfe4c25ff7375b7f0d38c31f87035de000717bc2fe2bb0d8129418bf50645d",
+          "sha1": "1e4d7ee5fa958ecc93cc9532fd798d809d37d606",
+          "md5": "670d843e93057e40ee2f9bb593fb90d9"
+        }
+      ]
+    },
+    {
+      "name": "androidSourcesElements-published",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "files": [
+        {
+          "name": "miuix-android-0.8.8-sources.jar",
+          "url": "miuix-android-0.8.8-sources.jar",
+          "size": 199287,
+          "sha512": "01e0a79e8a2b1e633cc5d78d4ff7c091004bea0f6249fcf85c64e6ac09b705becdb1e51a961eb053173e34fd26244b242c4e4a6641f72c4d344804387cde8e7d",
+          "sha256": "a221133c7a36a752b32fdc85066a5ca4d4b0d4bb8f222210e7cbf39fd6423bc3",
+          "sha1": "7374b302cb60d7cda10953f176bef35fd6a1190a",
+          "md5": "654b900a7464a637bdd1b829c3bc9680"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,792 @@
+From eebd184dda31debca0b06359d0635230f0a9e67d Mon Sep 17 00:00:00 2001
+From: a6-miuix <a6-miuix@local>
+Date: Fri, 11 Dec 2026 23:13:04 +0800
+Subject: [PATCH] =?UTF-8?q?feat(ui):=20=E6=8D=A2=E7=94=A8=20Miuix=200.8.8?=
+ =?UTF-8?q?=20=E9=87=8D=E5=86=99=E9=A6=96=E9=A1=B5=E4=B8=8E=E6=8F=90?=
+ =?UTF-8?q?=E9=86=92=E9=A1=B5=EF=BC=88MIUI/HyperOS=20=E9=A3=8E=E6=A0=BC?=
+ =?UTF-8?q?=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Kotlin 2.1.10 -> 2.3.20（Miuix 0.8.8 用 2.3.20 编译，元数据只可被同版本或更新编译器读取）
+- androidx Compose BOM 2024.12.01 -> 2026.03.00（ui/foundation/runtime 1.10.5，material3 1.4.0，
+  与 Miuix 背后的 Compose Multiplatform 1.10.3 -> androidx 1.10.5 完全对齐）
+- 新增 top.yukonga.miuix.kmp:miuix:0.8.8（Apache-2.0，单模块）
+- 新增 ui/LivettsTheme.kt：Miuix darkColorScheme 定制（背景 #0E1016 / 卡片 #161A22 / 主色 #5FD3A0）
+- 首页：SmallTopAppBar + Card + BasicComponent 列表 + primary Button，保留 llama.cpp/abi/android/backend 信息
+- 提醒页：Card/Switch/TextButton/TopAppBar/IconButton 重写视图；commit/setEnabled/shiftTime/调度器调用一行未改
+- themes.xml 切到 dark 平台主题，状态栏与启动窗口跟 #0E1016 对齐
+- 提醒页操作提示改成固定高度占位，避免提示出现时卡片下移导致连点误触
+---
+ app/build.gradle.kts                          |   8 +-
+ .../java/com/livetts/android/MainActivity.kt  | 108 ++++--
+ .../android/reminder/ReminderScreen.kt        | 342 ++++++++++++------
+ .../com/livetts/android/ui/LivettsTheme.kt    |  98 +++++
+ app/src/main/res/values/themes.xml            |  13 +-
+ build.gradle.kts                              |  11 +-
+ 6 files changed, 425 insertions(+), 155 deletions(-)
+ create mode 100644 app/src/main/java/com/livetts/android/ui/LivettsTheme.kt
+
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index d02a7c7..89d1cd0 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -176,11 +176,17 @@ dependencies {
+     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+     implementation("androidx.activity:activity-compose:1.9.3")
+ 
+-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
++    // A6 (Miuix UI): BOM moved 2024.12.01 -> 2026.03.00 on purpose.
++    // Miuix 0.8.8 is built against Compose Multiplatform 1.10.3, whose Android
++    // variants are facades over androidx.compose 1.10.5. BOM 2026.03.00 is the
++    // BOM that resolves ui/foundation/runtime to exactly 1.10.5, keeping the
++    // whole Compose stack aligned while Miuix is on the classpath.
++    val composeBom = platform("androidx.compose:compose-bom:2026.03.00")
+     implementation(composeBom)
+     implementation("androidx.compose.ui:ui")
+     implementation("androidx.compose.ui:ui-graphics")
+     implementation("androidx.compose.ui:ui-tooling-preview")
+     implementation("androidx.compose.material3:material3")
++    implementation("top.yukonga.miuix.kmp:miuix:0.8.8")
+     debugImplementation("androidx.compose.ui:ui-tooling")
+ }
+diff --git a/app/src/main/java/com/livetts/android/MainActivity.kt b/app/src/main/java/com/livetts/android/MainActivity.kt
+index a1b228e..b57c304 100644
+--- a/app/src/main/java/com/livetts/android/MainActivity.kt
++++ b/app/src/main/java/com/livetts/android/MainActivity.kt
+@@ -8,28 +8,44 @@ import androidx.activity.ComponentActivity
+ import androidx.activity.compose.setContent
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.PaddingValues
+ import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
+-import androidx.compose.foundation.layout.safeDrawingPadding
++import androidx.compose.foundation.layout.size
+ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.foundation.verticalScroll
+-import androidx.compose.material3.Button
+-import androidx.compose.material3.MaterialTheme
+-import androidx.compose.material3.Surface
+-import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.ui.Modifier
+-import androidx.compose.ui.text.font.FontFamily
++import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+ import com.livetts.android.nativellama.LlamaNative
+ import com.livetts.android.reminder.ReminderScreen
+ import com.livetts.android.reminder.ReminderScheduler
++import com.livetts.android.ui.LivettsTheme
++import top.yukonga.miuix.kmp.basic.BasicComponent
++import top.yukonga.miuix.kmp.basic.Button
++import top.yukonga.miuix.kmp.basic.ButtonDefaults
++import top.yukonga.miuix.kmp.basic.Card
++import top.yukonga.miuix.kmp.basic.HorizontalDivider
++import top.yukonga.miuix.kmp.basic.Icon
++import top.yukonga.miuix.kmp.basic.Scaffold
++import top.yukonga.miuix.kmp.basic.SmallTitle
++import top.yukonga.miuix.kmp.basic.SmallTopAppBar
++import top.yukonga.miuix.kmp.basic.Text
++import top.yukonga.miuix.kmp.icon.MiuixIcons
++import top.yukonga.miuix.kmp.icon.basic.ArrowRight
++import top.yukonga.miuix.kmp.theme.MiuixTheme
+ 
+ /**
+  * P1 shell screen: proves that the Compose app starts and that the NDK-built
+  * `libllama_jni.so` loads and answers. No inference happens here.
++ *
++ * A6: the view layer is Miuix (MIUI/HyperOS visual language). Only composables
++ * changed - the native probe, the reminder intent handling and [ReminderScheduler]
++ * wiring are untouched.
+  */
+ class MainActivity : ComponentActivity() {
+ 
+@@ -42,7 +58,7 @@ class MainActivity : ComponentActivity() {
+         val report = probeBackend()
+         report.forEach { Log.i(TAG, it) }
+         setContent {
+-            MaterialTheme {
++            LivettsTheme {
+                 if (showReminder.value) {
+                     ReminderScreen(onBack = { showReminder.value = false })
+                 } else {
+@@ -102,38 +118,70 @@ class MainActivity : ComponentActivity() {
+ 
+ @Composable
+ private fun ShellScreen(report: List<String>, onOpenReminder: () -> Unit) {
+-    Surface(
+-        modifier = Modifier.fillMaxSize(),
+-        color = MaterialTheme.colorScheme.background,
+-    ) {
++    val colors = MiuixTheme.colorScheme
++    Scaffold(
++        topBar = { SmallTopAppBar(title = "liveTTS") },
++        containerColor = colors.surface,
++    ) { innerPadding ->
+         Column(
+             modifier = Modifier
+                 .fillMaxSize()
+-                .safeDrawingPadding()
++                .padding(innerPadding)
+                 .verticalScroll(rememberScrollState())
+-                .padding(horizontal = 20.dp, vertical = 28.dp),
+-            verticalArrangement = Arrangement.spacedBy(14.dp),
++                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
++            verticalArrangement = Arrangement.spacedBy(12.dp),
+         ) {
+-            Text(
+-                text = "liveTTS Android",
+-                style = MaterialTheme.typography.headlineMedium,
+-                fontSize = 30.sp,
+-            )
+-            Button(onClick = onOpenReminder) { Text("提醒设置") }
+-            Text(
+-                text = report.firstOrNull().orEmpty(),
+-                style = MaterialTheme.typography.titleMedium,
+-                fontFamily = FontFamily.Monospace,
+-                fontSize = 19.sp,
+-            )
+-            report.drop(1).forEach { line ->
++            Card(insideMargin = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
+                 Text(
+-                    text = line,
+-                    style = MaterialTheme.typography.bodyMedium,
+-                    fontFamily = FontFamily.Monospace,
++                    text = "liveTTS Android",
++                    fontSize = 28.sp,
++                    fontWeight = FontWeight.SemiBold,
++                )
++                Text(
++                    text = "端侧 llama.cpp 壳层：验证 JNI 与提醒能力",
+                     fontSize = 14.sp,
++                    color = colors.onSurfaceVariantSummary,
++                    modifier = Modifier.padding(top = 6.dp),
++                )
++            }
++
++            SmallTitle("提醒")
++            Card {
++                BasicComponent(
++                    title = "角色提醒",
++                    summary = "由系统闹钟拉起通知，进程被杀也不影响",
++                    onClick = onOpenReminder,
++                    endActions = {
++                        Icon(
++                            imageVector = MiuixIcons.Basic.ArrowRight,
++                            contentDescription = null,
++                            modifier = Modifier.size(14.dp),
++                        )
++                    },
+                 )
+             }
++
++            SmallTitle("运行环境")
++            Card {
++                val rows = report.map { line ->
++                    val parts = line.split(" = ", limit = 2)
++                    parts[0] to parts.getOrElse(1) { "" }
++                }
++                rows.forEachIndexed { index, (key, value) ->
++                    if (index > 0) {
++                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
++                    }
++                    BasicComponent(title = key, summary = value)
++                }
++            }
++
++            Button(
++                onClick = onOpenReminder,
++                modifier = Modifier.fillMaxWidth(),
++                colors = ButtonDefaults.buttonColorsPrimary(),
++            ) {
++                Text("提醒设置")
++            }
+         }
+     }
+ }
+diff --git a/app/src/main/java/com/livetts/android/reminder/ReminderScreen.kt b/app/src/main/java/com/livetts/android/reminder/ReminderScreen.kt
+index 848f4de..7ff8422 100644
+--- a/app/src/main/java/com/livetts/android/reminder/ReminderScreen.kt
++++ b/app/src/main/java/com/livetts/android/reminder/ReminderScreen.kt
+@@ -7,19 +7,19 @@ import android.os.Build
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.PaddingValues
+ import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.heightIn
+ import androidx.compose.foundation.layout.padding
+-import androidx.compose.foundation.layout.safeDrawingPadding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.foundation.verticalScroll
+-import androidx.compose.material3.Button
+-import androidx.compose.material3.MaterialTheme
+-import androidx.compose.material3.Switch
+-import androidx.compose.material3.Text
+-import androidx.compose.material3.TextButton
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+@@ -28,11 +28,31 @@ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.rotate
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.text.font.FontFamily
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+ import androidx.core.content.ContextCompat
++import top.yukonga.miuix.kmp.basic.BasicComponent
++import top.yukonga.miuix.kmp.basic.Button
++import top.yukonga.miuix.kmp.basic.ButtonDefaults
++import top.yukonga.miuix.kmp.basic.Card
++import top.yukonga.miuix.kmp.basic.CardDefaults
++import top.yukonga.miuix.kmp.basic.HorizontalDivider
++import top.yukonga.miuix.kmp.basic.Icon
++import top.yukonga.miuix.kmp.basic.IconButton
++import top.yukonga.miuix.kmp.basic.Scaffold
++import top.yukonga.miuix.kmp.basic.SmallTopAppBar
++import top.yukonga.miuix.kmp.basic.Switch
++import top.yukonga.miuix.kmp.basic.Text
++import top.yukonga.miuix.kmp.basic.TextButton
++import top.yukonga.miuix.kmp.basic.TextButtonColors
++import top.yukonga.miuix.kmp.icon.MiuixIcons
++import top.yukonga.miuix.kmp.icon.basic.ArrowRight
++import top.yukonga.miuix.kmp.theme.MiuixTheme
+ 
+ /**
+  * 提醒设置页（集成阶段的最小实现）。
+@@ -43,6 +63,10 @@ import androidx.core.content.ContextCompat
+  *
+  * 刻意没有：台词编辑、闹钟模式勾选、SAF 导入导出 —— 这些属于界面层后续迭代，
+  * 与"提醒到底响不响"无关；P2 的 TODO() 在 Store.kt 里原样保留。
++ *
++ * A6: 视图层换成了 Miuix（Card / BasicComponent / Switch / TextButton / TopAppBar）。
++ * 下面 commit()/setEnabled()/shiftTime()/readScreenState() 与调度器调用一行未改，
++ * 只替换了渲染。
+  */
+ @Composable
+ fun ReminderScreen(onBack: () -> Unit) {
+@@ -122,83 +146,134 @@ fun ReminderScreen(onBack: () -> Unit) {
+         commit(next)
+     }
+ 
+-    Column(
+-        modifier = Modifier
+-            .fillMaxSize()
+-            .safeDrawingPadding()
+-            .verticalScroll(rememberScrollState())
+-            .padding(horizontal = 20.dp, vertical = 20.dp),
+-        verticalArrangement = Arrangement.spacedBy(10.dp),
+-    ) {
+-        Row(
+-            modifier = Modifier.fillMaxWidth(),
+-            verticalAlignment = Alignment.CenterVertically,
+-            horizontalArrangement = Arrangement.SpaceBetween,
+-        ) {
+-            Text(
+-                text = "角色提醒",
+-                style = MaterialTheme.typography.headlineSmall,
+-                fontSize = 24.sp,
+-            )
+-            TextButton(onClick = onBack) { Text("返回") }
+-        }
++    val colors = MiuixTheme.colorScheme
++    val hasCapabilityWarning = !state.capability.exactAlarmOk || !state.capability.notifyOk
+ 
+-        // ---- 能力门横幅：两个条件分开说，用户才知道该去开哪一个 ----
+-        if (!state.capability.exactAlarmOk) {
+-            Text(
+-                text = "系统还没允许本应用设置精确闹钟，提醒暂时无法生效。",
+-                style = MaterialTheme.typography.bodySmall,
+-                color = MaterialTheme.colorScheme.error,
+-            )
+-        }
+-        if (!state.capability.notifyOk) {
+-            Text(
+-                text = "通知被关掉了（或「角色提醒」渠道被关闭），到点不会有任何提示。",
+-                style = MaterialTheme.typography.bodySmall,
+-                color = MaterialTheme.colorScheme.error,
++    Scaffold(
++        topBar = {
++            SmallTopAppBar(
++                title = "角色提醒",
++                navigationIcon = {
++                    IconButton(onClick = onBack) {
++                        Icon(
++                            imageVector = MiuixIcons.Basic.ArrowRight,
++                            contentDescription = "返回",
++                            modifier = Modifier
++                                .rotate(180f)
++                                .size(14.dp),
++                        )
++                    }
++                },
+             )
+-        }
+-        state.loadError?.let {
+-            Text(
+-                text = it,
+-                style = MaterialTheme.typography.bodySmall,
+-                color = MaterialTheme.colorScheme.error,
+-            )
+-        }
+-        state.notice?.let {
+-            Text(text = it, style = MaterialTheme.typography.bodySmall)
+-        }
+-        message?.let {
+-            Text(text = it, style = MaterialTheme.typography.bodySmall)
+-        }
++        },
++        containerColor = colors.surface,
++    ) { innerPadding ->
++        Column(
++            modifier = Modifier
++                .fillMaxSize()
++                .padding(innerPadding)
++                .verticalScroll(rememberScrollState())
++                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
++            verticalArrangement = Arrangement.spacedBy(12.dp),
++        ) {
++            // ---- 能力门横幅：两个条件分开说，用户才知道该去开哪一个 ----
++            if (hasCapabilityWarning || state.loadError != null) {
++                Card(
++                    colors = CardDefaults.defaultColors(
++                        color = colors.errorContainer,
++                        contentColor = colors.onErrorContainer,
++                    ),
++                    insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
++                ) {
++                    Text(
++                        text = "提醒暂时无法生效",
++                        fontSize = 15.sp,
++                        fontWeight = FontWeight.Medium,
++                    )
++                    if (!state.capability.exactAlarmOk) {
++                        Text(
++                            text = "系统还没允许本应用设置精确闹钟，提醒暂时无法生效。",
++                            fontSize = 13.sp,
++                            modifier = Modifier.padding(top = 6.dp),
++                        )
++                    }
++                    if (!state.capability.notifyOk) {
++                        Text(
++                            text = "通知被关掉了（或「角色提醒」渠道被关闭），到点不会有任何提示。",
++                            fontSize = 13.sp,
++                            modifier = Modifier.padding(top = 6.dp),
++                        )
++                    }
++                    state.loadError?.let {
++                        Text(
++                            text = it,
++                            fontSize = 13.sp,
++                            modifier = Modifier.padding(top = 6.dp),
++                        )
++                    }
++                }
++            }
+ 
+-        state.slots.forEach { slot ->
+-            SlotCard(
+-                slot = slot,
+-                onShift = { minutes -> shiftTime(slot, minutes) },
+-                onToggle = { on -> setEnabled(slot, on) },
+-            )
+-        }
++            state.notice?.let {
++                Text(
++                    text = it,
++                    fontSize = 13.sp,
++                    color = colors.onBackgroundVariant,
++                    modifier = Modifier.padding(horizontal = 4.dp),
++                )
++            }
++            // 固定高度占位：操作提示出现/消失时不再把下面的卡片整体推移。
++            // （改版实测：连点 +1分 时提示插入一行，按钮下移约 26dp，靠手感连点会点空。）
++            Box(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .heightIn(min = 18.dp),
++            ) {
++                message?.let {
++                    Text(
++                        text = it,
++                        fontSize = 13.sp,
++                        color = colors.onBackgroundVariant,
++                        modifier = Modifier.padding(horizontal = 4.dp),
++                    )
++                }
++            }
++
++            state.slots.forEach { slot ->
++                SlotCard(
++                    slot = slot,
++                    onShift = { minutes -> shiftTime(slot, minutes) },
++                    onToggle = { on -> setEnabled(slot, on) },
++                )
++            }
+ 
+-        Row(verticalAlignment = Alignment.CenterVertically) {
+             TextButton(
++                text = "重新同步到系统",
+                 onClick = {
+                     val r = ReminderScheduler.rescheduleAll(context)
+                     message = "已和系统同步：alive=${r.alive} repaired=${r.repaired} " +
+                         "failed=${r.failed} missed=${r.missed}" +
+                         (r.firstError?.let { " err=$it" } ?: "")
+                     state = readScreenState(context)
+-                }
+-            ) { Text("重新同步到系统") }
+-        }
++                },
++            )
+ 
+-        Text(
+-            text = "进程被杀（am kill）不影响已注册的闹钟；force-stop 会清空，属于平台设计。",
+-            style = MaterialTheme.typography.bodySmall,
+-            fontFamily = FontFamily.Monospace,
+-            fontSize = 11.sp,
+-        )
+-        Button(onClick = onBack) { Text("回到首页") }
++            Text(
++                text = "进程被杀（am kill）不影响已注册的闹钟；force-stop 会清空，属于平台设计。",
++                fontSize = 11.sp,
++                fontFamily = FontFamily.Monospace,
++                color = colors.onBackgroundVariant,
++                modifier = Modifier.padding(horizontal = 4.dp),
++            )
++
++            Button(
++                onClick = onBack,
++                modifier = Modifier.fillMaxWidth(),
++                colors = ButtonDefaults.buttonColorsPrimary(),
++            ) {
++                Text("回到首页")
++            }
++        }
+     }
+ }
+ 
+@@ -211,80 +286,109 @@ private fun SlotCard(
+     val context = LocalContext.current
+     // 每次重组重新求值：开关显示的是系统真实状态（probe），不是 desired
+     val view = ReminderUi.viewOf(slot, context)
++    val colors = MiuixTheme.colorScheme
+     val badge = when (view.badge) {
+         SlotBadge.ACTIVE -> "已生效"
+         SlotBadge.NOT_REGISTERED -> "未注册"
+         SlotBadge.OFF -> "已关闭"
+     }
++    val badgeColor = when (view.badge) {
++        SlotBadge.ACTIVE -> colors.primary
++        SlotBadge.NOT_REGISTERED -> colors.error
++        SlotBadge.OFF -> colors.onBackgroundVariant
++    }
++    val stepColors = ButtonDefaults.textButtonColors(
++        color = colors.secondaryContainerVariant,
++        textColor = colors.onSecondaryVariant,
++    )
+ 
+-    Column(
+-        modifier = Modifier.fillMaxWidth(),
+-        verticalArrangement = Arrangement.spacedBy(6.dp),
+-    ) {
+-        Row(
+-            modifier = Modifier.fillMaxWidth(),
+-            verticalAlignment = Alignment.CenterVertically,
+-        ) {
+-            Column(modifier = Modifier.weight(1f)) {
+-                Text(text = slot.label, style = MaterialTheme.typography.titleMedium)
+-                Text(text = slot.hint, style = MaterialTheme.typography.bodySmall)
+-            }
+-            Text(text = badge, style = MaterialTheme.typography.bodySmall)
+-        }
++    Card {
++        BasicComponent(
++            title = slot.label,
++            summary = slot.hint,
++            insideMargin = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
++            endActions = {
++                Text(text = badge, fontSize = 12.sp, color = badgeColor)
++                Spacer(Modifier.width(12.dp))
++                Switch(checked = view.enabled, onCheckedChange = onToggle)
++            },
++        )
++
++        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+ 
+         Row(
+-            modifier = Modifier.fillMaxWidth(),
++            modifier = Modifier
++                .fillMaxWidth()
++                .padding(horizontal = 6.dp, vertical = 4.dp),
+             verticalAlignment = Alignment.CenterVertically,
+-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+         ) {
+-            TextButton(onClick = { onShift(-60) }) { Text("-1时") }
+-            TextButton(onClick = { onShift(-1) }) { Text("-1分") }
++            StepButton(text = "-1时", colors = stepColors) { onShift(-60) }
++            StepButton(text = "-1分", colors = stepColors) { onShift(-1) }
+             Text(
+                 text = hourMinuteOf(slot),
+-                style = MaterialTheme.typography.headlineSmall,
++                modifier = Modifier.weight(1f),
++                textAlign = TextAlign.Center,
+                 fontFamily = FontFamily.Monospace,
+                 fontSize = 26.sp,
+-                modifier = Modifier.weight(1f),
++                fontWeight = FontWeight.Medium,
+             )
+-            TextButton(onClick = { onShift(1) }) { Text("+1分") }
+-            TextButton(onClick = { onShift(60) }) { Text("+1时") }
++            StepButton(text = "+1分", colors = stepColors) { onShift(1) }
++            StepButton(text = "+1时", colors = stepColors) { onShift(60) }
+         }
+ 
+-        Row(
+-            modifier = Modifier.fillMaxWidth(),
+-            verticalAlignment = Alignment.CenterVertically,
++        Column(
++            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
++            verticalArrangement = Arrangement.spacedBy(4.dp),
+         ) {
+-            Column(modifier = Modifier.weight(1f)) {
++            Text(
++                text = view.timeNote,
++                fontSize = 12.sp,
++                fontFamily = FontFamily.Monospace,
++                color = colors.onBackgroundVariant,
++            )
++            if (slot.lastFireResult == ReminderScheduler.FIRE_NOTIFY_FAILED) {
+                 Text(
+-                    text = view.timeNote,
+-                    style = MaterialTheme.typography.bodySmall,
+-                    fontFamily = FontFamily.Monospace,
++                    text = "上次提醒响了，但通知被拦下了。",
+                     fontSize = 12.sp,
++                    color = colors.error,
++                )
++            }
++            if (slot.lastError.isNotBlank()) {
++                Text(
++                    text = slot.lastError,
++                    fontSize = 11.sp,
++                    color = colors.error,
++                )
++            }
++            if (view.needsRepair) {
++                TextButton(
++                    text = "重试",
++                    onClick = { onToggle(true) },
++                    minWidth = 0.dp,
++                    minHeight = 32.dp,
++                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                 )
+-                if (slot.lastFireResult == ReminderScheduler.FIRE_NOTIFY_FAILED) {
+-                    Text(
+-                        text = "上次提醒响了，但通知被拦下了。",
+-                        style = MaterialTheme.typography.bodySmall,
+-                        color = MaterialTheme.colorScheme.error,
+-                    )
+-                }
+-                if (slot.lastError.isNotBlank()) {
+-                    Text(
+-                        text = slot.lastError,
+-                        style = MaterialTheme.typography.bodySmall,
+-                        color = MaterialTheme.colorScheme.error,
+-                        fontSize = 11.sp,
+-                    )
+-                }
+-                if (view.needsRepair) {
+-                    TextButton(onClick = { onToggle(true) }) { Text("重试") }
+-                }
+             }
+-            Switch(checked = view.enabled, onCheckedChange = onToggle)
+         }
+     }
+ }
+ 
++@Composable
++private fun StepButton(
++    text: String,
++    colors: TextButtonColors,
++    onClick: () -> Unit,
++) {
++    TextButton(
++        text = text,
++        onClick = onClick,
++        minWidth = 44.dp,
++        minHeight = 34.dp,
++        colors = colors,
++        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
++    )
++}
++
+ /** 页面状态：一次性读完，避免在 Composable 里做 IO */
+ private data class ReminderScreenState(
+     val slots: List<ReminderSlot>,
+diff --git a/app/src/main/java/com/livetts/android/ui/LivettsTheme.kt b/app/src/main/java/com/livetts/android/ui/LivettsTheme.kt
+new file mode 100644
+index 0000000..0c8f9a2
+--- /dev/null
++++ b/app/src/main/java/com/livetts/android/ui/LivettsTheme.kt
+@@ -0,0 +1,98 @@
++package com.livetts.android.ui
++
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.graphics.Color
++import top.yukonga.miuix.kmp.theme.Colors
++import top.yukonga.miuix.kmp.theme.MiuixTheme
++import top.yukonga.miuix.kmp.theme.darkColorScheme
++
++/**
++ * liveTTS 的 Miuix 主题（暗色，和鸿蒙版同一套色值）。
++ *
++ * 鸿蒙版的设计令牌：背景 `#0E1016`、卡片 `#161A22`、主色 `#5FD3A0`。
++ * Miuix 没有 `keyColor` 入口，等价做法是 [darkColorScheme] 的 `primary`；
++ * 这里把所有会和主色/背景/卡片一起出现的槽位都对齐到同一套色值，
++ * 而不是只改 primary（否则开关、按钮、分组卡片会各自回到 Miuix 默认蓝）。
++ */
++internal object LivettsPalette {
++    val background = Color(0xFF0E1016)
++    val card = Color(0xFF161A22)
++    val cardHigh = Color(0xFF1C212B)
++    val cardHighest = Color(0xFF222836)
++    val primary = Color(0xFF5FD3A0)
++    val onPrimary = Color(0xFF08160F)
++    val text = Color(0xFFE8ECF1)
++    val textSecondary = Color(0xFFC3CAD6)
++    val textDim = Color(0xFF8A93A3)
++    val textFaint = Color(0xFF6B7484)
++    val error = Color(0xFFFF6B6B)
++    val outline = Color(0xFF272D38)
++    val divider = Color(0xFF232936)
++    // Miuix Button/TextButton 的默认底色取 secondaryVariant，不是 primary。
++    val pill = Color(0xFF1F2630)
++    val pillDisabled = Color(0xFF191E26)
++}
++
++internal val livettsDarkColors: Colors = darkColorScheme(
++    primary = LivettsPalette.primary,
++    onPrimary = LivettsPalette.onPrimary,
++    primaryVariant = Color(0xFF4CC493),
++    onPrimaryVariant = Color(0xFF0E2B20),
++    primaryContainer = Color(0xFF2E7F63),
++    onPrimaryContainer = Color(0xFFFFFFFF),
++    error = LivettsPalette.error,
++    onError = Color(0xFF2A0A0A),
++    errorContainer = Color(0xFF2A1418),
++    onErrorContainer = Color(0xFFFFDADA),
++
++    disabledPrimary = Color(0xFF243B31),
++    disabledOnPrimary = Color(0xFF7C8A83),
++    disabledPrimaryButton = Color(0xFF243B31),
++    disabledOnPrimaryButton = Color(0xFF7C8A83),
++    disabledPrimarySlider = Color(0xFF243B31),
++
++    secondary = Color(0xFF2A323F),
++    onSecondary = LivettsPalette.text,
++    secondaryVariant = LivettsPalette.pill,
++    onSecondaryVariant = LivettsPalette.text,
++    disabledSecondary = Color(0xFF232A35),
++    disabledOnSecondary = Color(0xFF5E6673),
++    disabledSecondaryVariant = LivettsPalette.pillDisabled,
++    disabledOnSecondaryVariant = Color(0xFF5E6673),
++    secondaryContainer = Color(0xFF1F2630),
++    onSecondaryContainer = LivettsPalette.textDim,
++    secondaryContainerVariant = Color(0xFF232B37),
++    onSecondaryContainerVariant = LivettsPalette.textDim,
++
++    tertiaryContainer = Color(0xFF1B2A22),
++    onTertiaryContainer = LivettsPalette.primary,
++    tertiaryContainerVariant = Color(0xFF232B37),
++
++    background = LivettsPalette.background,
++    onBackground = LivettsPalette.text,
++    onBackgroundVariant = LivettsPalette.textDim,
++
++    surface = LivettsPalette.background,
++    onSurface = LivettsPalette.text,
++    surfaceVariant = LivettsPalette.card,
++    onSurfaceSecondary = LivettsPalette.textSecondary,
++    onSurfaceVariantSummary = LivettsPalette.textDim,
++    onSurfaceVariantActions = LivettsPalette.textFaint,
++    disabledOnSurface = Color(0xFF5E6673),
++
++    surfaceContainer = LivettsPalette.card,
++    onSurfaceContainer = LivettsPalette.text,
++    onSurfaceContainerVariant = LivettsPalette.textDim,
++    surfaceContainerHigh = LivettsPalette.cardHigh,
++    onSurfaceContainerHigh = LivettsPalette.text,
++    surfaceContainerHighest = LivettsPalette.cardHighest,
++    onSurfaceContainerHighest = LivettsPalette.text,
++
++    outline = LivettsPalette.outline,
++    dividerLine = LivettsPalette.divider,
++)
++
++@Composable
++internal fun LivettsTheme(content: @Composable () -> Unit) {
++    MiuixTheme(colors = livettsDarkColors, content = content)
++}
+diff --git a/app/src/main/res/values/themes.xml b/app/src/main/res/values/themes.xml
+index 404cd8d..90a7bdd 100644
+--- a/app/src/main/res/values/themes.xml
++++ b/app/src/main/res/values/themes.xml
+@@ -1,5 +1,14 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <!-- Platform theme only: Compose draws the real UI, no AppCompat dependency. -->
+-    <style name="Theme.Livetts" parent="android:Theme.Material.Light.NoActionBar" />
++    <!-- Platform theme only: Compose draws the real UI, no AppCompat dependency.
++         A6: switched from the Light variant to the dark variant. The app is a
++         dark Miuix surface now (#0E1016), so a light platform theme left a light
++         status bar above a dark screen; this also kills the white launch flash
++         by painting windowBackground with the same colour as Miuix's background. -->
++    <style name="Theme.Livetts" parent="android:Theme.Material.NoActionBar">
++        <item name="android:windowBackground">#0E1016</item>
++        <item name="android:statusBarColor">#0E1016</item>
++        <item name="android:navigationBarColor">#0E1016</item>
++        <item name="android:windowLightStatusBar">false</item>
++    </style>
+ </resources>
+diff --git a/build.gradle.kts b/build.gradle.kts
+index d82a365..734f271 100644
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -1,9 +1,14 @@
+ // Root build file. Toolchain versions are pinned here on purpose:
+ //   AGP 8.9.1     -> supports compileSdk 36, requires Gradle 8.11.1+
+-//   Kotlin 2.1.10 -> ships the Compose compiler plugin (no composeOptions needed)
++//   Kotlin 2.3.20 -> ships the Compose compiler plugin (no composeOptions needed)
+ // The JDK is pinned through org.gradle.java.home in gradle.properties.
++//
++// A6 (Miuix UI): Kotlin moved 2.1.10 -> 2.3.20 because Miuix 0.8.8 is compiled
++// with Kotlin 2.3.20 (its POM pins kotlin-stdlib 2.3.20). Kotlin metadata is
++// only readable by a compiler of the same or a newer version, so 2.1.10 dies
++// with "was compiled with a newer version of Kotlin".
+ plugins {
+     id("com.android.application") version "8.9.1" apply false
+-    id("org.jetbrains.kotlin.android") version "2.1.10" apply false
+-    id("org.jetbrains.kotlin.plugin.compose") version "2.1.10" apply false
++    id("org.jetbrains.kotlin.android") version "2.3.20" apply false
++    id("org.jetbrains.kotlin.plugin.compose") version "2.3.20" apply false
+ }
+-- 
+2.45.1.windows.1
+
