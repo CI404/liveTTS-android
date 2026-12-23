@@ -313,9 +313,19 @@ fun Live2DView(
                         setPhase(Live2DPhase.READY, "页面就绪（无模型时等待导入角色卡） ${elapsedMs} ms")
                         main.postDelayed({
                             controller.probeInfo { info ->
-                                if (runCatching { org.json.JSONObject(info).optBoolean("modelLoaded") }.getOrDefault(false))
-                                    runSelfCheck(controller)
-                                else Log.i(Live2DController.TAG, "normal empty/loading model state; skip model diagnostics")
+                                if (runCatching { org.json.JSONObject(info).optBoolean("modelLoaded") }.getOrDefault(false)) {
+                                    // 息屏（屏幕非交互）时 WebView 的 requestAnimationFrame 会被系统暂停，frames 必然为 0，
+                                    // 这时自检没有意义 —— 真机息屏冷启时误报过 MOUTH-DRIVER-DEAD（paused=false/tickerRunning=true）。
+                                    val interactive = runCatching {
+                                        (ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
+                                            ?.isInteractive ?: true
+                                    }.getOrDefault(true)
+                                    if (interactive) {
+                                        runSelfCheck(controller)
+                                    } else {
+                                        Log.i(Live2DController.TAG, "screen not interactive; skip mouth-driver self-check")
+                                    }
+                                } else Log.i(Live2DController.TAG, "normal empty/loading model state; skip model diagnostics")
                             }
                         }, 2_000)
                     },
