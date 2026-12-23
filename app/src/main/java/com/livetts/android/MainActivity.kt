@@ -78,6 +78,8 @@ import com.livetts.android.tts.TtsDeviceSelfTest
 import com.livetts.android.ui.LivettsTheme
 import com.livetts.android.ui.MemoryScreen
 import com.livetts.android.ui.ProactiveSettingsScreen
+import com.livetts.android.ui.CloudLlmSettingsScreen
+import com.livetts.android.ui.CloudToolsSettingsScreen
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -134,6 +136,12 @@ enum class Screen(val parent: Screen?) {
 
     /** 三级：主动关怀（从设置页进入；问候/安静时段/随机小事件；对齐鸿蒙 2.0.1） */
     Proactive(Settings),
+
+    /** 三级：云端对话（OpenAI 兼容端点 / API Key / 隐私同意 / 工具调用模式；从设置页进入） */
+    CloudLlm(Settings),
+
+    /** 三级：联网智能（联网工具总开关 / 地区与数据源 / 我的城市 / 数据源 Key；从设置页进入） */
+    CloudToolsSettings(Settings),
 }
 
 /**
@@ -345,6 +353,10 @@ class MainActivity : ComponentActivity() {
 
                         Screen.Proactive -> ProactiveSettingsScreen(onBack = { screen.value = Screen.Settings })
 
+                        Screen.CloudLlm -> CloudLlmSettingsScreen(onBack = { screen.value = Screen.Settings })
+
+                        Screen.CloudToolsSettings -> CloudToolsSettingsScreen(onBack = { screen.value = Screen.Settings })
+
                         Screen.Settings -> SettingsScreen(
                             report = report,
                             onBack = { screen.value = Screen.Character },
@@ -355,6 +367,8 @@ class MainActivity : ComponentActivity() {
                                 screen.value = Screen.Reminder
                             },
                             onOpenProactive = { screen.value = Screen.Proactive },
+                            onOpenCloudLlm = { screen.value = Screen.CloudLlm },
+                            onOpenCloudTools = { screen.value = Screen.CloudToolsSettings },
                             selfTestLines = selfTestLines.value,
                             selfTestRunning = selfTestRunning.value,
                             onRunSelfTest = { runTtsSelfTest() },
@@ -1221,6 +1235,8 @@ private fun SettingsScreen(
     onOpenReminder: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenProactive: () -> Unit,
+    onOpenCloudLlm: () -> Unit,
+    onOpenCloudTools: () -> Unit,
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
@@ -1432,6 +1448,36 @@ private fun SettingsScreen(
                     title = "主动关怀",
                     summary = "时段问候 · 随机小事件 · 安静时段；只在 App 可见时开口",
                     onClick = onOpenProactive,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+            }
+
+            SmallTitle("对话与联网")
+            Card {
+                BasicComponent(
+                    title = "云端对话",
+                    summary = "OpenAI 兼容端点 · 模式/模型/超时 · API Key 存 Keystore · 隐私确认 · 工具调用",
+                    onClick = onOpenCloudLlm,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+            }
+            Card {
+                BasicComponent(
+                    title = "联网智能（工具）",
+                    summary = "天气/时间/百科/汇率/算式/单位 · 仅国内或自动按地区 · 我的城市 · 数据源 Key",
+                    onClick = onOpenCloudTools,
                     endActions = {
                         Icon(
                             imageVector = MiuixIcons.Basic.ArrowRight,

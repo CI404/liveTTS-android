@@ -1,6 +1,9 @@
 package com.livetts.android
 
 import android.app.Application
+import android.util.Log
+import com.livetts.android.core.cloud.CloudLlm
+import com.livetts.android.core.cloud.CloudTools
 import com.livetts.android.reminder.ReminderConfig
 import com.livetts.android.reminder.ReminderNotifier
 import com.livetts.android.reminder.ReminderScheduler
@@ -38,6 +41,15 @@ class LivettsApp : Application() {
         ReminderNotifier.ensureChannel(this)
 
         val appContext = applicationContext
+
+        // ---- 4) 云端对话 / 联网智能：读配置 + 解密 Key + 判定地区（不联网；默认关闭，门控全关） ----
+        try {
+            CloudLlm.init(appContext)
+            Log.i("LivettsCloud", "cloud init ok: toolsRegion=${CloudTools.detectedRegion().source}")
+        } catch (t: Throwable) {
+            Log.w("LivettsCloud", "cloud init failed: ${t.javaClass.simpleName}")
+        }
+
         Thread {
             try {
                 val r = ReminderScheduler.rescheduleAll(appContext)

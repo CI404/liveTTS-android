@@ -5,6 +5,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.livetts.android.core.cloud.CLOUD_LLM_FALLBACK_NOTICE
+import com.livetts.android.core.cloud.CloudCallResult
+import com.livetts.android.core.cloud.CloudChatHandlers
+import com.livetts.android.core.cloud.CloudLlm
+import com.livetts.android.core.cloud.FallbackDecision
+import com.livetts.android.core.cloud.decideFallback
+import com.livetts.android.core.cloud.fallbackErrorMessage
 import com.livetts.android.core.memory.CardHistory
 import com.livetts.android.core.memory.CardState
 import com.livetts.android.core.memory.MemoryEvents
@@ -195,6 +202,13 @@ object ConversationController {
 
     /** 当前人格来源（设置页显示用）。 */
     fun personaSource(): String = cardPersona?.let { "角色卡人格（${it.length} chars）" } ?: "默认台词/人格（无角色卡）"
+
+    /**
+     * 云端对话用的人格文本：当前角色卡人格优先，否则内置默认人格。
+     * 对应鸿蒙 `currentPersonaPrompt()`（personaOverride > DEFAULT_PROMPT）；格式/工具/安全段由云端 prompt 另加。
+     */
+    fun cloudPersonaPrompt(): String =
+        cardPersona?.takeIf { it.isNotBlank() } ?: PersonaPrompts.DEFAULT_PROMPT
 
     /**
      * 当前对话归属的角色卡 id（记忆 / 状态 / 日记 / 最近对话都按它分目录）。
@@ -667,6 +681,8 @@ object ConversationController {
         }
 
         // ---- 1) 意图优先（命中就绝不进 LLM）----
+        // 云端就绪时，天气交给云端（auto 走 weather 工具 / prompt 走注入）；时间/日期/提醒等仍本地直答。
+        val cloudActive = CloudLlm.ready(ctx)
         val intentT0 = SystemClock.elapsedRealtime()
         val route = IntentRouter.route(input)
         val intentMs = SystemClock.elapsedRealtime() - intentT0
@@ -675,7 +691,7 @@ object ConversationController {
             "intent=${route.intent.id} hit=${route.hit} intentMs=$intentMs " +
                 "ja=\"${route.ja}\" zh=\"${route.zh}\"",
         )
-        if (route.hit) {
+        if (route.hit && !(cloudActive && route.intent == Intent.WEATHER)) {
             var ja = route.ja
             var zh = route.zh
             // ---- 执行侧：闹钟 / 提醒（"她答应了就得做到"）----
@@ -712,6 +728,14 @@ object ConversationController {
                     "intentMs=$intentMs speakMs=$speakMs ${Voice.summaryText()} total=${total}ms",
             )
             return
+        }
+
+        // ---- 1.4) 云端对话（联网模式 + 配置完整 + Key + 隐私同意）----
+        // 放在本地 NO_MODEL 检查之前：云端不占本地 LLM 内存，本地模型没就绪也能聊。
+        // 失败时按 fallbackLocal / 本地模型状态决定：回落本地（继续走下面的本地链路并提示）或明确报错。
+        if (cloudActive) {
+            val cloudResult = runCloudTurn(ctx, input, remember, convCardId, t0, route.intent.id, intentMs)
+            if (cloudResult != CloudTurnResult.FALLBACK_LOCAL) return
         }
 
         // ---- 1.5) 没有模型：**绝不静默**（lead 验收项）----
@@ -976,6 +1000,131 @@ object ConversationController {
     }
 
     // ------------------------------------------------------------------
+    // 云端对话链路（对齐 CLOUD_LLM.md §6/§7）
+    // ------------------------------------------------------------------
+
+    private enum class CloudTurnResult { DONE, FALLBACK_LOCAL }
+
+    /**
+     * 一轮云端对话（阻塞直到结束或判定回落）。成功：流式句子直接 TTS，收尾气泡 + 记忆落盘；
+     * 失败：不回落则气泡/状态明确报错并返回 DONE；可回落且本地模型就绪则提示「云端失败，已切本地」并返回 FALLBACK_LOCAL，
+     * 由调用方继续执行本地 LLM 链路（同一 busy 占用内）。
+     */
+    private fun runCloudTurn(
+        ctx: Context,
+        input: String,
+        remember: Boolean,
+        convCardId: String,
+        t0: Long,
+        intentId: String,
+        intentMs: Long,
+    ): CloudTurnResult {
+        val engine = CloudLlm.get(ctx)
+        val cloudT0 = SystemClock.elapsedRealtime()
+        val spoken = java.util.concurrent.atomic.AtomicReference("")
+        var firstSentenceMs = -1L
+        var finalJa = ""
+        var finalZh = ""
+        var sawDone = false
+        val handlers = object : CloudChatHandlers {
+            override fun onSentence(sentence: String) {
+                if (sentence.isBlank()) return
+                if (firstSentenceMs < 0) firstSentenceMs = SystemClock.elapsedRealtime() - cloudT0
+                spoken.set(sentence)
+                setStage("正在说话…")
+                Voice.speak(ctx, sentence)
+            }
+
+            override fun onDone(ja: String, zh: String) {
+                sawDone = true
+                val (jp, zhN) = normalizeBilingual(ja, zh)
+                finalJa = jp
+                finalZh = zhN
+                if (jp.isNotEmpty() && jp != spoken.get()) {
+                    spoken.set(jp)
+                    if (firstSentenceMs < 0) firstSentenceMs = SystemClock.elapsedRealtime() - cloudT0
+                    Voice.speak(ctx, jp)
+                }
+                bubble(jp, zhN)
+            }
+
+            override fun onError(message: String) {
+                // 错误文案由引擎返回值携带；这里只记录，统一走下面的失败分支。
+                Log.i(TAG, "cloudllm: onError len=${message.length}")
+            }
+
+            override fun onStatus(text: String) {
+                setStage(text)
+            }
+        }
+        setStage("正在等待云端回复…")
+        Voice.resetTurn()
+        val raw = try {
+            engine.chatStream(input, buildUserContext(), handlers)
+        } catch (t: Throwable) {
+            Log.e(TAG, "cloudllm: turn crashed ${t.javaClass.simpleName}")
+            CloudCallResult(ok = false, kind = "protocol", userMessage = "云端响应解析失败")
+        }
+        if (raw.ok && sawDone) {
+            Voice.awaitIdle(60_000)
+            if (remember && (finalJa.isNotEmpty() || finalZh.isNotEmpty())) {
+                val saved = MemoryRecorder.recordTurn(
+                    ctx.filesDir, convCardId, input, finalJa, finalZh,
+                )
+                if (saved) {
+                    if (convCardId == memoryCardId) MemoryEvents.notifyChanged(convCardId)
+                    Log.i(TAG, "memory saved (cloud): card=$convCardId talk=${input.length} chars")
+                } else {
+                    Log.w(TAG, "memory save failed (cloud): card=$convCardId")
+                }
+            }
+            val total = SystemClock.elapsedRealtime() - t0
+            lastTiming = "intent=$intentId intentMs=$intentMs cloud firstSentence=$firstSentenceMs " +
+                "${Voice.summaryText()} cloud=${raw.ms}ms toolRounds=${raw.toolRounds} " +
+                "mode=${raw.mode} total=${total}ms"
+            Log.i(
+                TAG,
+                "[wire] turn done (cloud): inputLen=${input.length} intent=$intentId " +
+                    "cloudMs=${raw.ms} firstSentenceMs=$firstSentenceMs toolRounds=${raw.toolRounds} " +
+                    "mode=${raw.mode} total=${total}ms",
+            )
+            return CloudTurnResult.DONE
+        }
+        // 成功但没收到 onDone（例如回调被异常打断）按空回复处理。
+        val result = if (raw.ok && !sawDone) {
+            CloudCallResult(false, "empty", raw.status, "云端没有返回内容", raw.ms, raw.toolRounds, raw.mode)
+        } else {
+            raw
+        }
+        val config = engine.currentConfig()
+        val localReady = LlmSession.status.state != LlmSession.State.NO_MODEL
+        val decision = decideFallback(result, config.fallbackLocal, localReady)
+        Log.i(
+            TAG,
+            "cloudllm: fail kind=${result.kind} status=${result.status} ms=${result.ms} " +
+                "fallback=${config.fallbackLocal} localReady=$localReady decision=$decision",
+        )
+        if (decision == FallbackDecision.LOCAL) {
+            // 提示「云端失败，已切本地」，随后继续执行本地 LLM 链路补全回复。
+            setStage(CLOUD_LLM_FALLBACK_NOTICE)
+            bubble("ごめんね、いま つながらないみたい。", CLOUD_LLM_FALLBACK_NOTICE)
+            Log.i(TAG, "cloudllm: fallback to=local kind=${result.kind} status=${result.status} ms=${result.ms}")
+            return CloudTurnResult.FALLBACK_LOCAL
+        }
+        val message = fallbackErrorMessage(result, config.fallbackLocal, localReady)
+        Log.i(TAG, "cloudllm: error kind=${result.kind} status=${result.status} msgLen=${message.length}")
+        bubble("ごめんね、いま つながらないみたい。", message)
+        setStage("云端对话失败：$message")
+        Voice.resetTurn()
+        resumeRenderingForSpeech()
+        Voice.speak(ctx, "ごめんね、いま つながらないみたい。")
+        Voice.awaitIdle(20_000)
+        lastTiming = "intent=$intentId intentMs=$intentMs cloudFailed kind=${result.kind} " +
+            "ms=${result.ms} total=${SystemClock.elapsedRealtime() - t0}ms"
+        return CloudTurnResult.DONE
+    }
+
+    // ------------------------------------------------------------------
     // 轻点角色 / 长按（台词库）
     // ------------------------------------------------------------------
 
@@ -1027,6 +1176,7 @@ object ConversationController {
     /** 停掉生成（不打断正在播的音频：TTS 队列会把这一句播完）。 */
     fun stop() {
         LlmSession.stop()
+        CloudLlm.peek()?.stop()
     }
 
 
