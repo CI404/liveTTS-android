@@ -119,7 +119,9 @@
   }
 
   function attach(m) {
-    if (P.attached) { return; }
+    if (!m || m.destroyed || (P.attached && P.model === m)) { return; }
+    P.frames = 0;
+    P.attached = false;
     var im = m && m.internalModel;
     P.model = m;
     P.im = im || null;
@@ -199,12 +201,17 @@
       err('live2d-class-missing');
     } else {
       var origFrom = cls.from;
+      var loadGeneration = 0;
       cls.from = function () {
+        var generation = ++loadGeneration;
         var p = origFrom.apply(cls, arguments);
         try {
           p.then(function (m) {
             // setTimeout(0) 让 app.js 的 .then（里面注册 applyMouth/applyMood 的监听器）先跑完
-            setTimeout(function () { attach(m); }, 0);
+            setTimeout(function () { if (generation === loadGeneration && !m.destroyed) {
+              attach(m);
+              if (window.vitsHost && typeof window.vitsHost.onReady === "function") window.vitsHost.onReady();
+            } }, 0);
           }, function () { /* 加载失败由 app.js 处理 */ });
         } catch (e) { err('from-then-fail'); }
         return p;

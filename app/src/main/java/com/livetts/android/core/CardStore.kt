@@ -18,7 +18,7 @@ import java.util.zip.ZipFile
  * ✅ 导入（zip → `filesDir/cards/<manifest.id>/`，含 Zip Slip / zip bomb 防护 + 进度）
  * ✅ 列表 + 切换 UI（设置页「角色卡」）
  * ✅ 切换立即生效：台词库 [LineBank] 换掉、人格文本换掉（下次生成用新 system）、持久化
- * ❌ Live2D 模型跟着换（卡里的 `live2d/` 是另一套资源，现在是烘焙进 model_data.js 的，属 Phase 2）
+ * ✅ v1/v2 卡内 Live2D 经虚拟域加载；v3 外置库 bindings 留待后续支持。
  * ❌ 卡内 TTS（卡里是 MindSpore `.ms`，我们用 ONNX，见 docs/assets/LCARD_SPEC.md §8）
  *
  * ---------------------------------------------------------------------------
@@ -31,7 +31,7 @@ import java.util.zip.ZipFile
  * ```
  * 校验（照抄规格 §3 的必填项）：
  *  - `format` 必须严格等于 `lcard`；
- *  - `version` 必须是 1..2（>2 = 需要更新的 App，<1 = 坏卡）；
+ *  - `version` 必须是 1..3（>3 = 需要更新的 App，<1 = 坏卡）；
  *  - `id` 必须匹配 `^[a-z0-9_-]{1,32}$`（**它同时是落盘目录名**，所以绝不能放过 `..`/`/`）；
  *  - `name` 非空；
  *  - `contents` 必须是对象；`contents.lines` / `contents.persona` 声明了就必须真实存在。
@@ -64,6 +64,14 @@ object CardStore {
          * `Live2DController.reloadModelFromCard()`，经 WebView 的虚拟域拦截器加载。
          */
         val live2dEntry: String? = null,
+        val language: String = "ja",
+        val viewHint: String = "auto",
+        val live2dHint: String? = null,
+        val voice: String? = null,
+        val voiceDir: String? = null,
+        val anim: String? = null,
+        val voiceNote: String = "沿用宿主声音（日语 ONNX）",
+
     ) {
         val isImportedOnDisk: Boolean get() = dir.isDirectory
     }
@@ -128,9 +136,12 @@ object CardStore {
                 id = info.id,
                 name = info.name,
                 subtitle = info.subtitle,
+                language = info.language, viewHint = info.viewHint, live2dHint = info.live2dHint,
+                voice = info.voice, voiceDir = info.voiceDir, anim = info.anim,
+                voiceNote = if (info.voice != null) "卡内语音不用于 Android（MindSpore .ms 不支持）；沿用宿主声音（日语 ONNX）" else "沿用宿主声音（日语 ONNX）",
                 dir = dir,
                 linesFile = info.linesPath?.let { File(dir, it) }?.takeIf { it.isFile },
-            live2dEntry = info.live2dPath?.let { File(dir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
+                live2dEntry = info.live2dPath?.let { File(dir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
                 personaFile = info.personaPath?.let { File(dir, it) }?.takeIf { it.isFile },
             )
         }
@@ -160,6 +171,8 @@ object CardStore {
             Log.i(TAG, "applyActive: builtin persona + builtin lines")
             return null
         }
+        if (active.anim != null) Log.i(TAG, "card=${active.id}: anim parsed but ignored on Android")
+        Log.i(TAG, "card=${active.id}: language=${active.language}; ${active.voiceNote}")
         LineBank.configure(active.dir.absolutePath)
         val persona = active.personaFile
             ?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() }
@@ -308,6 +321,9 @@ object CardStore {
                         id = info.id,
                         name = info.name,
                         subtitle = info.subtitle,
+                        language = info.language, viewHint = info.viewHint, live2dHint = info.live2dHint,
+                        voice = info.voice, voiceDir = info.voiceDir, anim = info.anim,
+                        voiceNote = if (info.voice != null) "卡内语音不用于 Android（MindSpore .ms 不支持）；沿用宿主声音（日语 ONNX）" else "沿用宿主声音（日语 ONNX）",
                         dir = finalDir,
                         linesFile = info.linesPath?.let { File(finalDir, it) }?.takeIf { it.isFile },
                         live2dEntry = info.live2dPath?.let { File(finalDir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
@@ -362,6 +378,12 @@ object CardStore {
         val linesPath: String?,
         val personaPath: String?,
         val live2dPath: String?,
+        val language: String,
+        val viewHint: String,
+        val live2dHint: String?,
+        val voice: String?,
+        val voiceDir: String?,
+        val anim: String?,
     )
 
     /** 按规格 §3 校验 manifest；任何一条不满足都抛 [IllegalArgumentException]（消息给用户看）。 */
@@ -371,7 +393,7 @@ object CardStore {
         require(format == "lcard") { "不是角色卡（format=$format，应为 lcard）" }
         val version = root.optInt("version", 0)
         require(version >= 1) { "manifest 的 version 非法（$version）" }
-        require(version <= 2) { "这张卡需要更新的 App（version=$version）" }
+        require(version <= 3) { "这张卡需要更新的 App（version=$version）" }
         val id = root.optString("id", "").trim()
         require(id.isNotEmpty()) { "manifest 缺少 id" }
         require(ID_RE.matches(id)) { "manifest 的 id 非法：$id（只允许小写字母/数字/_-）" }
@@ -380,14 +402,27 @@ object CardStore {
         require(!root.isNull("contents")) { "manifest 缺少 contents" }
         val contents = root.optJSONObject("contents")
             ?: throw IllegalArgumentException("manifest 缺少 contents")
+        val avatar = contents.optJSONObject("avatar") ?: contents.optJSONObject("live2d")
+        val voice = contents.optJSONObject("voice") ?: contents.optJSONObject("vits")
         return ManifestInfo(
             id = id,
             name = name,
             subtitle = root.optString("subtitle", ""),
+            language = if (version >= 3) root.optString("language", "ja").also {
+                require(it in listOf("ja", "zh", "other")) { "manifest.language must be ja/zh/other" }
+            } else "ja",
+            viewHint = (avatar?.optString("viewHint") ?: root.optString("viewHint", "auto"))
+                .takeIf { it in listOf("full", "bust", "auto") } ?: "auto",
+            live2dHint = contents.optJSONObject("live2dHint")?.toString(),
+            voice = voice?.toString(),
+            voiceDir = voice?.optString("dir")?.takeIf { it.isNotEmpty() }?.also {
+                require(zipSlipReason(it) == null) { "unsafe voice directory" }
+            },
+            anim = (contents.optJSONObject("anim") ?: avatar?.takeIf { it.optString("type") in listOf("pmx", "gltf", "image") })?.toString(),
             linesPath = contents.optString("lines", "").ifEmpty { null },
             // v1 用 contents.live2d.entry，v2 用 contents.avatar.entry（LCARD_SPEC §3.1）
             live2dPath = contents.optJSONObject("live2d")?.optString("entry", "")?.ifEmpty { null }
-                ?: contents.optJSONObject("avatar")?.optString("entry", "")?.ifEmpty { null },
+                ?: contents.optJSONObject("avatar")?.takeIf { it.optString("type", "live2d") == "live2d" }?.optString("entry", "")?.ifEmpty { null },
             personaPath = contents.optString("persona", "").ifEmpty { null },
         )
     }

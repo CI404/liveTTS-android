@@ -84,6 +84,7 @@ class TtsEngine private constructor(
             Thread(runnable, "livetts-tts").apply { priority = Thread.NORM_PRIORITY - 1 }
         }
 
+    private var g2pCardKey: String? = "<unconfigured>"
     private val closed = AtomicBoolean(false)
 
     companion object {
@@ -265,9 +266,24 @@ class TtsEngine private constructor(
         }
         val start = SystemClock.elapsedRealtime()
         val g2pStart = start
+        val card = com.livetts.android.core.CardStore.active(context)
+        val cardKey = card?.let { "${it.dir.absolutePath}:${java.io.File(it.dir, "manifest.json").lastModified()}" }
+        if (cardKey != g2pCardKey) {
+            val accent = card?.let { c ->
+                val voiceRoot = java.io.File(c.dir, c.voiceDir ?: "vits")
+                val metaFile = java.io.File(voiceRoot, "meta.json")
+                val path = runCatching { org.json.JSONObject(metaFile.readText()).optString("accent_dict") }.getOrNull()
+                val candidate = java.io.File(voiceRoot, path?.takeIf { it.isNotBlank() } ?: "tts/accent_dict.json")
+                if (candidate.canonicalPath.startsWith(c.dir.canonicalPath + java.io.File.separator))
+                    runCatching { candidate.readText() }.getOrNull() else null
+            }
+            g2p.configureCard(card?.language ?: "ja", accent)
+            g2pCardKey = cardKey
+        }
         val parsed = g2p.textToIds(normalized)
         val g2pMs = SystemClock.elapsedRealtime() - g2pStart
         if (parsed.ids.isEmpty()) {
+            Log.w(TtsConfig.TAG, "G2P text-only: language=${g2p.language} missing=${parsed.missingSymbols} unknown=${g2p.unknownChars} reason=${parsed.reason}")
             return SynthesisResult.empty(text, normalized, "G2P produced no symbol ids (phonemes='${parsed.phonemes}')")
         }
         if (!g2p.isSpeakable(parsed.ids)) {

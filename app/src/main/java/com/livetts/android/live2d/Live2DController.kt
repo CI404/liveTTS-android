@@ -162,8 +162,8 @@ class Live2DController internal constructor(private val web: WebView) {
         eval(
             "(function(){" +
                 "window.LIVE2D_VIEW_HINT = '${h}';" +
-                "if (!window.LIVE2D_MODEL_URL || !window.vits || !window.vits.reloadModel) return false;" +
-                "return window.vits.reloadModel(window.LIVE2D_MODEL_URL, '${h}');" +
+                "if (!(window.LIVE2D_MODEL_URL_OVERRIDE || window.LIVE2D_MODEL_URL) || !window.vits || !window.vits.reloadModel) return false;" +
+                "return window.vits.reloadModel(window.LIVE2D_MODEL_URL_OVERRIDE || window.LIVE2D_MODEL_URL, '${h}');" +
                 "})()",
             onResult = { raw -> onResult?.invoke(raw.trim() == "true") },
         )
@@ -207,14 +207,9 @@ class Live2DController internal constructor(private val web: WebView) {
         Log.i(TAG, "reloadModelFromCard: $url")
         reloadModel(url, hint, onResult)
     }
-    /** 切回资产里内置的那个模型（清 OVERRIDE 再 reload），对应 Index.ets:1854-1858 的写法。 */
+    /** No bundled character: reload the page to clear the previous card safely. */
     fun reloadBuiltinModel(onResult: ((Boolean) -> Unit)? = null) {
-        eval(
-            "window.LIVE2D_MODEL_URL_OVERRIDE = null;" +
-                " if (window.vits && window.vits.reloadModel && window.LIVE2D_MODEL_URL)" +
-                " { window.vits.reloadModel(window.LIVE2D_MODEL_URL); }",
-            onResult = { raw -> onResult?.invoke(raw.trim() != "false") },
-        )
+        eval("window.location.reload(); true", onResult = { onResult?.invoke(true) })
     }
 
     // ------------------------------------------------------------------

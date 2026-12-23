@@ -283,7 +283,7 @@ class MainActivity : ComponentActivity() {
                                 c.reloadModelFromCard(
                                     active.id,
                                     active.live2dEntry,
-                                    hint = "full",
+                                    hint = active.viewHint,
                                 ) { ok -> Log.i(TAG, "boot card model reload: $ok") }
                             }
                         },
@@ -499,7 +499,7 @@ class MainActivity : ComponentActivity() {
                     val c = live2dController
                     if (c != null) {
                         if (hit.live2dEntry != null) {
-                            c.reloadModelFromCard(hit.id, hit.live2dEntry, hint = "full") { ok ->
+                            c.reloadModelFromCard(hit.id, hit.live2dEntry, hint = hit.viewHint) { ok ->
                                 Log.i(TAG, "debug: card model reload ok=$ok")
                             }
                         } else {
@@ -1272,7 +1272,7 @@ private fun SettingsScreen(
                 c.reloadModelFromCard(
                     cardId = applied.id,
                     entry = applied.live2dEntry,
-                    hint = "full",
+                    hint = applied.viewHint,
                 ) { ok -> Log.i(TAG, "switch: card model reload ok=$ok") }
                 cardStatus = "已切到 ${applied.name}：台词/人格已换，形象" +
                     "加载中（约 1~2 s）。$personaNote"
@@ -1500,6 +1500,7 @@ private fun SettingsScreen(
                         BasicComponent(
                             title = card.name + if (isActive) " · 使用中" else "",
                             summary = "id=${card.id}" +
+                                (" · " + card.voiceNote + " · " + card.language) +
                                 (card.subtitle.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
                             onClick = { if (!isActive) switchCard(card) },
                         )

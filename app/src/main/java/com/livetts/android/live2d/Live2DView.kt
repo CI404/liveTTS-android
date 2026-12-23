@@ -310,8 +310,14 @@ fun Live2DView(
                             if (timing.startedAt > 0) SystemClock.elapsedRealtime() - timing.startedAt else -1L
                         Log.i(Live2DController.TAG, "READY in ${elapsedMs} ms (JS onReady)")
                         controller.onWebReady(elapsedMs)
-                        setPhase(Live2DPhase.READY, "模型就绪 ${elapsedMs} ms")
-                        main.postDelayed({ runSelfCheck(controller) }, 2_000)
+                        setPhase(Live2DPhase.READY, "页面就绪（无模型时等待导入角色卡） ${elapsedMs} ms")
+                        main.postDelayed({
+                            controller.probeInfo { info ->
+                                if (runCatching { org.json.JSONObject(info).optBoolean("modelLoaded") }.getOrDefault(false))
+                                    runSelfCheck(controller)
+                                else Log.i(Live2DController.TAG, "normal empty/loading model state; skip model diagnostics")
+                            }
+                        }, 2_000)
                     },
                     errorCb = { code ->
                         if (code == "reload-ok") {

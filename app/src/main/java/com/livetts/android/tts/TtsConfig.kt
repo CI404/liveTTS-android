@@ -82,8 +82,10 @@ object TtsConfig {
     // the card's meta.json instead of these constants (see INTEGRATION.md).
     // ---------------------------------------------------------------------
     const val ASSET_META: String = "vits/meta.json"
-    const val ASSET_ACCENT_DICT: String = "vits/tts/accent_dict.json"
-    const val ASSET_KANA_TABLE: String = "vits/tts/kana_phoneme.json"
+    const val ASSET_ACCENT_DICT: String = "vits/g2p/accent_dict.json"
+    const val ASSET_KANA_TABLE: String = "vits/g2p/kana_phoneme.json"
+    const val ASSET_JA_DICT = "vits/g2p/ja_dict.json"
+    const val ASSET_ZH_DICT = "vits/g2p/zh_dict.json"
     const val ASSET_TEXT2DUR: String = "vits/onnx/hk416.text2dur.onnx"
     const val ASSET_MEL2WAV: String = "vits/onnx/hk416.mel2wav.onnx"
 

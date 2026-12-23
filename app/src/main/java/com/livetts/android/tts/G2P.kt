@@ -4,25 +4,7 @@ import android.content.res.AssetManager
 import android.util.Log
 import org.json.JSONArray
 
-/**
- * Japanese G2P for the HK416 card: text -> IPA-ish phoneme string -> symbol ids.
- *
- * This is a 1:1 port of `probe\g2p.py`, which is itself a 1:1 port of the
- * shipped HarmonyOS `entry/src/main/ets/services/G2P.ets`. The method names and
- * branch order are kept identical on purpose, so the three files can be diffed
- * by eye. Behavioural reference (8 sentences from the card's durations.json):
- * 6/8 identical ignoring spaces, mean character agreement 95.7 percent.
- *
- * Runtime data comes from the card, never from hard-coded tables:
- *   accent_dict.json  -> { "entries": [ { "w": "指揮官", "p": "ʃI↑ki↓kaN", "g": "kanji" } ] }
- *   kana_phoneme.json -> [ { "kana": "きゃ", "guess": "kya", "phonemes": ["ky", "a"] } ]
- * Only `w`/`p` and `kana`/`phonemes` are used; `g`/`guess` are documentation.
- *
- * Kotlin strings are UTF-16. All characters this card can produce (kana, kanji,
- * IPA symbols, ASCII punctuation) are BMP, so char-based iteration gives the
- * same result as Python's code-point iteration. Non-BMP input (emoji) is
- * dropped by both implementations, just as two separate chars here.
- */
+/** Shared dictionary G2P. Parsing and routing can run without Android. */
 class G2P(
     private val symbols: List<String>,
     private val addBlank: Boolean,
@@ -50,41 +32,148 @@ class G2P(
      * The three overrides are hard-coded in G2P.ets `load()` and are NOT in the
      * dictionary files; they must be reproduced here or particles mispronounce.
      */
-    fun load(assets: AssetManager, meta: VitsMeta) {
-        val kanaAsset = TtsConfig.ASSET_KANA_TABLE
-        val accentAsset = TtsConfig.ASSET_ACCENT_DICT
-        if (meta.kanaTable.isNotEmpty() &&
-            meta.kanaTable.substringAfterLast('/') != kanaAsset.substringAfterLast('/')
-        ) {
-            Log.w(
-                TtsConfig.TAG,
-                "meta.kana_table=${meta.kanaTable} but the staged asset is $kanaAsset; " +
-                    "using the staged asset (single-card layout)"
-            )
-        }
-        if (meta.accentDict.isNotEmpty() &&
-            meta.accentDict.substringAfterLast('/') != accentAsset.substringAfterLast('/')
-        ) {
-            Log.w(
-                TtsConfig.TAG,
-                "meta.accent_dict=${meta.accentDict} but the staged asset is $accentAsset; " +
-                    "using the staged asset (single-card layout)"
-            )
-        }
+    fun load(assets: AssetManager, @Suppress("UNUSED_PARAMETER") meta: VitsMeta) {
+        loadDictionaries { path -> runCatching { Assets.readText(assets, path) }.getOrNull() }
+        Log.i(TtsConfig.TAG, "G2P loaded=$loaded issues=$loadIssues")
+    }
 
-        loadKanaTable(Assets.readText(assets, kanaAsset))
-        // 「は」alone is the topic particle -> wa; 「へ」 -> e.
-        kanaMap["は"] = listOf("w", "a")
-        kanaMap["へ"] = listOf("e")
-        // 「ー」 must go through the long-vowel rule, not through the table.
-        kanaMap.remove("ー")
+    val loadIssues = mutableListOf<String>()
+    var language: String = "ja"
+        private set
+    private val cardAccent = HashMap<String, String>()
+    private val jaDict = HashMap<String, String>()
+    private val zhWords = HashMap<String, String>()
+    private val zhChars = HashMap<String, String>()
+    private val zhSyllables = HashMap<String, List<String>>()
+    private var jaMax = 1
+    private var zhMax = 1
+    private var zhMode = "none"
+    val missingSymbols = linkedSetOf<String>()
+    var unknownChars = 0
+        private set
+    var droppedPhonemes = 0
+        private set
 
-        loadAccentDict(Assets.readText(assets, accentAsset))
-        loaded = true
-        Log.i(
-            TtsConfig.TAG,
-            "G2P loaded: kana=${kanaMap.size} accent=${accent.size} maxKeyLen=$maxKeyLen"
-        )
+    fun loadDictionaries(read: (String) -> String?) {
+        kanaMap.clear(); accent.clear(); jaDict.clear(); zhWords.clear(); zhChars.clear(); zhSyllables.clear()
+        loadIssues.clear()
+        fun load(path: String, parse: (String) -> Unit) {
+            try { parse(read(path) ?: error("missing")) }
+            catch (e: Exception) { loadIssues += "$path: ${e.message}" }
+        }
+        load(TtsConfig.ASSET_KANA_TABLE, ::loadKanaTable)
+        load(TtsConfig.ASSET_ACCENT_DICT, ::loadAccentDict)
+        load(TtsConfig.ASSET_JA_DICT) { readMap(org.json.JSONObject(it).getJSONObject("entries"), jaDict) }
+        load(TtsConfig.ASSET_ZH_DICT) {
+            val root = org.json.JSONObject(it)
+            readMap(root.getJSONObject("words"), zhWords)
+            readMap(root.getJSONObject("chars"), zhChars)
+            val syllables = root.getJSONObject("syllables")
+            for (key in syllables.keys()) {
+                val pair = syllables.optJSONArray(key) ?: continue
+                if (pair.length() == 2) zhSyllables[key] = listOf(pair.getString(0), pair.getString(1))
+            }
+        }
+        kanaMap["は"] = listOf("w", "a"); kanaMap["へ"] = listOf("e"); kanaMap.remove("ー")
+        jaMax = jaDict.keys.maxOfOrNull { it.length } ?: 1
+        zhMax = zhWords.keys.maxOfOrNull { it.length } ?: 1
+        val finals = zhSyllables.values.map { it[1] }.distinct()
+        zhMode = when {
+            finals.sumOf { f -> (1..5).count { "$f$it" in symToId } } >= 20 -> "combined"
+            (1..5).count { it.toString() in symToId } >= 4 && finals.count { it in symToId } >= 15 -> "separate"
+            else -> "none"
+        }
+        loaded = kanaMap.size > 2 || accent.isNotEmpty() || zhSyllables.isNotEmpty()
+    }
+
+    private fun readMap(root: org.json.JSONObject, target: MutableMap<String, String>) {
+        for (key in root.keys()) (root.opt(key) as? String)?.takeIf { it.isNotBlank() }?.let { target[key] = it }
+    }
+
+    fun configureCard(language: String = "ja", accentJson: String? = null) {
+        this.language = language
+        cardAccent.clear()
+        if (accentJson != null) runCatching {
+            val rows = org.json.JSONObject(accentJson).getJSONArray("entries")
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                val w = row.optString("w"); val p = row.optString("p")
+                if (w.isNotEmpty() && p.isNotEmpty()) cardAccent[w] = p
+            }
+        }.onFailure { cardAccent.clear() }
+    }
+
+    private fun longest(map: Map<String, String>, text: String, start: Int, max: Int): Pair<String, Int>? {
+        for (n in minOf(max, text.length - start) downTo 1) {
+            map[text.substring(start, start + n)]?.let { return it to n }
+        }
+        return null
+    }
+
+    private fun readingToIpa(value: String): String {
+        val reading = kataToHira(value.substringBeforeLast(',', value))
+        val acc = value.substringAfterLast(',', "-1").toIntOrNull() ?: -1
+        val chunks = mutableListOf<String>()
+        var i = 0
+        var previous = ""
+        while (i < reading.length) {
+            val seg = if (i + 2 <= reading.length && kanaMap.containsKey(reading.substring(i, i + 2)))
+                reading.substring(i, i + 2) else reading.substring(i, i + 1)
+            val prefix = phonemesToIpa(kanaToPhonemes(reading.substring(0, i + seg.length)))
+            chunks += prefix.removePrefix(previous)
+            previous = prefix
+            i += seg.length
+        }
+        return buildString {
+            chunks.forEachIndexed { index, ipa ->
+                append(ipa)
+                if (index == 0 && chunks.size >= 2 && acc >= 0 && acc != 1 && "↑" in symToId) append("↑")
+                if (index + 1 == acc && acc < chunks.size && "↓" in symToId) append("↓")
+            }
+        }
+    }
+
+    private fun aliases(final: String): List<String> = when (final) {
+        "uei" -> listOf("uei", "ui"); "uen" -> listOf("uen", "un"); "iou" -> listOf("iou", "iu")
+        "ii", "iii" -> listOf(final, "i"); "v" -> listOf("v", "ü")
+        "ve" -> listOf("ve", "üe", "ue"); "van" -> listOf("van", "üan", "uan")
+        "vn" -> listOf("vn", "ün", "un"); else -> listOf(final)
+    }
+
+    private fun zhTokens(text: String): List<String> {
+        val out = mutableListOf<String>()
+        fun emit(py: String) {
+            val tone = py.lastOrNull()?.digitToIntOrNull()?.takeIf { it in 1..5 } ?: 5
+            val base = py.trimEnd { it.isDigit() }.replace('ü', 'v')
+            val pair = zhSyllables[base]
+            if (pair == null) { unknownChars++; return }
+            out += pair[0]
+            val candidates = aliases(pair[1])
+            if (zhMode == "separate") {
+                out += candidates.firstOrNull { it in symToId } ?: pair[1]
+                out += tone.toString()
+            } else {
+                out += candidates.map { "$it$tone" }.firstOrNull { it in symToId }
+                    ?: (if (tone == 5) candidates.firstOrNull { it in symToId } else null)
+                    ?: "${pair[1]}$tone"
+            }
+        }
+        var i = 0
+        val digits = listOf("ling2", "yi1", "er4", "san1", "si4", "wu3", "liu4", "qi1", "ba1", "jiu3")
+        while (i < text.length) {
+            val hit = longest(zhWords, text, i, zhMax)
+            if (hit != null) { hit.first.split(Regex("\\s+")).forEach(::emit); i += hit.second; continue }
+            val ch = text[i++]
+            val py = zhChars[ch.toString()] ?: if (ch in '0'..'9') digits[ch - '0'] else null
+            if (py != null) { emit(py); continue }
+            val punct = when (ch) {
+                '，', '、', '；', '：', ',' -> ","; '。', '.' -> "."; '！', '!' -> "!"; '？', '?' -> "?"
+                '—', '-' -> "-"; '…' -> "…"; else -> ""
+            }
+            if (punct.isNotEmpty()) { if (punct in symToId) out += punct else if ("sp" in symToId) out += "sp" }
+            else if (!ch.isWhitespace()) unknownChars++
+        }
+        return out
     }
 
     private fun loadKanaTable(json: String) {
@@ -219,23 +308,16 @@ class G2P(
 
     // ------------------------------------------------- text -> phoneme string
 
-    fun toPhonemes(text: String): String {
+    private fun jaToPhonemes(text: String): String {
         val out = StringBuilder(64)
         val buffer = StringBuilder(16)
         var i = 0
         while (i < text.length) {
-            var hit: String? = null
-            var hitLen = 0
-            val maxLen = minOf(maxKeyLen, text.length - i)
-            for (len in maxLen downTo 1) {
-                val seg = text.substring(i, i + len)
-                val value = accent[seg]
-                if (value != null) {
-                    hit = value
-                    hitLen = len
-                    break
-                }
-            }
+            val match = longest(cardAccent, text, i, cardAccent.keys.maxOfOrNull { it.length } ?: 1)
+                ?: longest(accent, text, i, maxKeyLen)
+            val dictionary = if (match == null) longest(jaDict, text, i, jaMax) else null
+            val hit = match?.first ?: dictionary?.first?.let(::readingToIpa)
+            val hitLen = match?.second ?: dictionary?.second ?: 0
             if (hit != null) {
                 flushKanaBuffer(buffer, out)
                 out.append(hit)
@@ -243,7 +325,7 @@ class G2P(
             } else {
                 val ch = text[i]
                 if (isKanji(ch)) {
-                    // Unrecognised kanji: dropped on purpose (no on-device reading).
+                    unknownChars++
                     flushKanaBuffer(buffer, out)
                     i += 1
                 } else {
@@ -264,14 +346,25 @@ class G2P(
 
     // ---------------------------------------------------------- text -> ids
 
+    fun toPhonemes(text: String): String = if (!loaded) "" else when (language) {
+        "ja" -> jaToPhonemes(text)
+        "zh" -> zhTokens(text).joinToString(" ")
+        else -> ""
+    }
+
     fun textToIds(text: String): G2PResult {
+        missingSymbols.clear(); unknownChars = 0; droppedPhonemes = 0
         val ipa = toPhonemes(text)
+        val tokens = if (language == "zh") ipa.split(' ').filter { it.isNotEmpty() } else ipa.map { it.toString() }
+        for (token in tokens) if (token !in symToId) { missingSymbols += token; droppedPhonemes++ }
+        if (language !in listOf("ja", "zh") || (language == "zh" && zhMode == "none") || missingSymbols.isNotEmpty())
+            return G2PResult(ipa, IntArray(0), missingSymbols.toSet(), unknownChars, "language/symbol mismatch")
         val raw = ArrayList<Int>(ipa.length)
-        for (ch in ipa) {
-            val id = symToId[ch.toString()] ?: continue
+        for (token in tokens) {
+            val id = symToId[token] ?: continue
             raw.add(id)
         }
-        if (raw.isEmpty()) return G2PResult(ipa, IntArray(0))
+        if (raw.isEmpty()) return G2PResult(ipa, IntArray(0), unknownChars = unknownChars)
         val ids = if (addBlank) {
             val withBlanks = IntArray(raw.size * 2 + 1)
             for (n in raw.indices) withBlanks[n * 2 + 1] = raw[n]
@@ -279,7 +372,7 @@ class G2P(
         } else {
             raw.toIntArray()
         }
-        return G2PResult(ipa, ids)
+        return G2PResult(ipa, ids, unknownChars = unknownChars)
     }
 
     /**
@@ -308,7 +401,7 @@ class G2P(
     }
 }
 
-data class G2PResult(val phonemes: String, val ids: IntArray)
+data class G2PResult(val phonemes: String, val ids: IntArray, val missingSymbols: Set<String> = emptySet(), val unknownChars: Int = 0, val reason: String = "")
 
 /**
  * Text normalisation / sentence splitting, ported from TtsText.ets.
