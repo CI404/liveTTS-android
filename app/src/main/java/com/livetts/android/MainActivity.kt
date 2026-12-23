@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
@@ -80,6 +81,19 @@ import com.livetts.android.ui.MemoryScreen
 import com.livetts.android.ui.ProactiveSettingsScreen
 import com.livetts.android.ui.CloudLlmSettingsScreen
 import com.livetts.android.ui.CloudToolsSettingsScreen
+import com.livetts.android.core.cloud.CloudLlm
+import com.livetts.android.core.cloud.InferenceMode
+import com.livetts.android.core.compliance.ComplianceGate
+import com.livetts.android.core.compliance.ComplianceSession
+import com.livetts.android.core.compliance.GateStage
+import com.livetts.android.core.compliance.LegalDocuments
+import com.livetts.android.core.compliance.PrivacyConsent
+import com.livetts.android.core.compliance.ReplyEngine
+import com.livetts.android.reminder.ReminderResync
+import com.livetts.android.ui.LegalDoc
+import com.livetts.android.ui.LegalScreen
+import com.livetts.android.ui.OnboardingScreen
+import com.livetts.android.ui.PrivacyGateScreen
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -90,6 +104,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -142,7 +157,18 @@ enum class Screen(val parent: Screen?) {
 
     /** 三级：联网智能（联网工具总开关 / 地区与数据源 / 我的城市 / 数据源 Key；从设置页进入） */
     CloudToolsSettings(Settings),
+
+    /** 三级：关于与法律条款（隐私政策 / 用户协议 / AI 生成内容说明全文；从设置页进入） */
+    Legal(Settings),
 }
+
+/**
+ * 应用根路由（由隐私闸门与首次引导驱动）：
+ *  - [GATE]：隐私同意全屏页（同意前不创建主界面/WebView、不申请权限、不排闹钟、不联网、不发声）；
+ *  - [ONBOARDING]：同意后、onboarding_seen.txt 不存在时的首次引导；
+ *  - [MAIN]：角色页主界面（原 Shell）。
+ */
+private enum class AppPhase { GATE, ONBOARDING, MAIN }
 
 /**
  * 应用壳层：**首页就是角色**。
@@ -176,6 +202,27 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var activityResumed = false
 
+    /** 根路由：GATE / ONBOARDING / MAIN（只在主线程读写） */
+    private val phase = mutableStateOf(AppPhase.GATE)
+
+    /** 闸门两态（提同意 / 已拒绝）；由 MainActivity 持有，进全文页再返回也不丢 */
+    private val gateStage = mutableStateOf(GateStage.PROMPT)
+
+    /** 闸门 / 设置进入的全文页；null = 不显示全文 */
+    private val legalOverlay = mutableStateOf<LegalDoc?>(null)
+
+    /** 同意之后才探测的运行环境信息（设置页「运行环境」用） */
+    private val bootReport = mutableStateOf<List<String>>(emptyList())
+
+    /**
+     * 同意（或首次引导）完成前到达的提醒/调试 intent。
+     * 先缓存、同意并走完首次引导进入 MAIN 后再按原顺序处理——同意前绝不当场排提醒/发声/加载模型。
+     */
+    private val pendingIntents = java.util.ArrayDeque<Intent>()
+
+    /** startAfterConsent 只跑一次（进程内幂等） */
+    private val consentBootStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
     /**
      * 外部注入的一句话（调试通道）。
      *
@@ -195,14 +242,127 @@ class MainActivity : ComponentActivity() {
         // edge-to-edge：窗口尺寸不随键盘变化（否则 Live2D WebView 会被重排、画面跳动）。
         // 键盘让位靠底部输入条的 imePadding()，见 CharacterOverlay / ChatScreen。
         enableEdgeToEdge()
-        handleReminderIntent(intent)
-        handleDebugIntent(intent)
+        // 合规闸门（对齐鸿蒙 2.0.1 Index.aboutToAppear + EntryAbility）：
+        // onCreate 这里**不再**碰提醒 intent / 调试通道 / 提醒 sayProvider / Proactive /
+        // 模型预载 / TTS 预热 / WebView——它们全部挪到同意之后的 startAfterConsent() 与 MAIN 组合里。
+        // 这里只读本地标记（纯读盘），决定先显示闸门、首次引导还是主界面。
+        PrivacyConsent.logger = { msg -> Log.w("LivettsPrivacy", msg) }
+        phase.value = when (ComplianceSession.route(filesDir)) {
+            com.livetts.android.core.compliance.AppRoute.GATE -> AppPhase.GATE
+            com.livetts.android.core.compliance.AppRoute.ONBOARDING -> AppPhase.ONBOARDING
+            com.livetts.android.core.compliance.AppRoute.MAIN -> AppPhase.MAIN
+        }
+        if (intent != null) pendingIntents.addLast(Intent(intent))
+        if (phase.value != AppPhase.GATE) {
+            startAfterConsent()
+            if (phase.value == AppPhase.MAIN) enterMain()
+        }
+        setContent {
+            LivettsTheme {
+                when (phase.value) {
+                    AppPhase.GATE -> GateRoot()
+                    AppPhase.ONBOARDING -> OnboardingRoot()
+                    AppPhase.MAIN -> MainShell()
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 隐私闸门 / 首次引导：根路由与同意后的启动副作用
+    // ------------------------------------------------------------------
+
+    /** 闸门分支：全屏同意页 / 第二态，或从闸门打开的全文页（返回仍回闸门，stage 由本类保留）。 */
+    @Composable
+    private fun GateRoot() {
+        val doc = legalOverlay.value
+        if (doc != null) {
+            LegalScreen(initialDoc = doc, onBack = { legalOverlay.value = null })
+            return
+        }
+        // 未同意时按返回键 = 退出应用（绝不能绕过闸门进主界面）
+        BackHandler { finish() }
+        PrivacyGateScreen(
+            stage = gateStage.value,
+            onAgree = { onPrivacyAgreed() },
+            onDecline = { gateStage.value = ComplianceGate.onDecline(gateStage.value) },
+            onReopen = { gateStage.value = ComplianceGate.onReopen(gateStage.value) },
+            onExit = { finish() },
+            onOpenLegal = { legalOverlay.value = it },
+        )
+    }
+
+    /** 首次引导分支：模型目录 / 角色卡导入目录都是现有实现的真实路径，不另造导入流程。 */
+    @Composable
+    private fun OnboardingRoot() {
+        val ctx = LocalContext.current
+        val modelDirs = remember {
+            val all = LlmSession.candidates(ctx)
+            listOfNotNull(
+                all.firstOrNull(),
+                all.firstOrNull { it.absolutePath.contains("Download") },
+            ).map { it.absolutePath }.distinct()
+        }
+        val cardImportDir = remember { CardStore.importDir(ctx).absolutePath }
+        OnboardingScreen(
+            modelDirs = modelDirs,
+            cardImportDir = cardImportDir,
+            onFinish = { mode -> finishOnboarding(mode, openSettings = false) },
+            onOpenSettings = { finishOnboarding(null, openSettings = true) },
+        )
+    }
+
+    /** 用户点了「同意并继续」：写同意标记；写失败也放行本次（会话内内存标记），下次启动若仍未同意会再弹。 */
+    private fun onPrivacyAgreed() {
+        val writeOk = ComplianceSession.onUserAgreed(filesDir)
+        Log.i(TAG, "privacy agreed: writeOk=$writeOk (session continues regardless)")
+        startAfterConsent()
+        when (ComplianceSession.route(filesDir)) {
+            com.livetts.android.core.compliance.AppRoute.GATE -> Unit
+            com.livetts.android.core.compliance.AppRoute.ONBOARDING -> phase.value = AppPhase.ONBOARDING
+            com.livetts.android.core.compliance.AppRoute.MAIN -> enterMain()
+        }
+    }
+
+    /**
+     * 首次引导结束（选完 / 跳过 / 去设置导入）。
+     * @param mode 非 null 时写 `inference_mode.txt`（复用 InferenceMode.write，local/cloud 与设置页同一份存储）；
+     *   null = 跳过，不改已有模式（没有文件时默认本地）。
+     */
+    private fun finishOnboarding(mode: String?, openSettings: Boolean) {
+        if (mode != null) {
+            val saved = InferenceMode.write(filesDir, mode)
+            if (!saved) {
+                Log.w(TAG, "onboarding mode save failed: $mode")
+                Toast.makeText(
+                    applicationContext,
+                    "模式保存失败（下次启动会再询问）；本次仍按已选方式进入",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+        val seenOk = ComplianceSession.onUserFinishedOnboarding(filesDir)
+        Log.i(TAG, "onboarding finished: mode=$mode seenWrite=$seenOk openSettings=$openSettings")
+        screen.value = if (openSettings) Screen.Settings else Screen.Character
+        enterMain()
+    }
+
+    /**
+     * 同意之后才允许的启动副作用（幂等）：
+     *  - 提醒 sayProvider、主动关怀初始化（空闲门要求已进入 MAIN 且当前在角色页）；
+     *  - 动画偏好、上次选中的角色卡恢复（台词库 + 人格 + 记忆卡 id）；
+     *  - 运行环境探测、云端配置/Keystore 初始化（只读配置，不联网）；
+     *  - 按已有 reminders.json / nl_reminders.json 重排未来提醒（升级用户不丢提醒）。
+     */
+    private fun startAfterConsent() {
+        if (!ComplianceSession.isAgreed(filesDir)) return
+        if (!consentBootStarted.compareAndSet(false, true)) return
         installReminderSayProvider()
-        // 主动关怀：读 files/proactive.json（坏 JSON/坏字段自动回落默认）；空闲判定接对话/页面状态
         ProactiveController.init(filesDir)
-        // 空闲门：角色页可见 + 对话/播报空闲 + 有气泡接收方；任一不满足就不产出（不占坑）
+        // 空闲门：已进入主界面且角色页可见 + 对话/播报空闲 + 有气泡接收方；任一不满足就不产出（不占坑）
         ProactiveController.idleCheck = {
-            screen.value == Screen.Character && ConversationController.isProactiveIdle()
+            phase.value == AppPhase.MAIN && screen.value == Screen.Character &&
+                ConversationController.isProactiveIdle()
         }
         // 生成期间保持动画（用户反馈"思考中人物定住"）：默认 20fps 降帧，可在设置里改回暂停
         run {
@@ -211,13 +371,65 @@ class MainActivity : ComponentActivity() {
             ConversationController.setKeepAnimatingDuringGeneration(keep)
             Log.i(TAG, "gen keep animating at boot: $keep")
         }
-        // 启动时把上次选中的角色卡应用上（台词库 + 人格）；没有 active 卡就是内置
+        // 把上次选中的角色卡应用上（台词库 + 人格 + 记忆目录）；没有 active 卡就是中性默认人格
         val restoredCard = CardStore.applyActive(this)
         Log.i(TAG, "active card at boot: ${restoredCard?.id ?: "builtin"}")
         val report = probeBackend()
         report.forEach { Log.i(TAG, it) }
-        setContent {
-            LivettsTheme {
+        bootReport.value = report
+        // 云端对话 / 联网工具：读配置 + Keystore 解密 + 判定地区（不联网；门控仍要求联网模式 + 隐私同意）
+        runCatching { CloudLlm.init(applicationContext) }
+            .onFailure { Log.w(TAG, "cloud init after consent failed: ${it.javaClass.simpleName}") }
+        // 升级用户：同意后恢复已有提醒（槽位 + 未来一次性 + 自然语言重复规则）
+        val appCtx = applicationContext
+        Thread({
+            try {
+                ReminderResync.resync(appCtx)
+            } catch (t: Throwable) {
+                Log.w(TAG, "reminder resync after consent failed: ${t.message}")
+            }
+        }, "livetts-reminder-resync").start()
+    }
+
+    /** 进入主界面（角色页）：处理同意前缓存的提醒/调试 intent，并在可见时启动主动关怀。 */
+    private fun enterMain() {
+        phase.value = AppPhase.MAIN
+        while (pendingIntents.isNotEmpty()) {
+            val i = pendingIntents.removeFirst()
+            handleReminderIntent(i)
+            handleDebugIntent(i)
+        }
+        if (activityResumed) activateProactive()
+    }
+
+    /** 启动主动关怀（冷启/回前台问候 + 前台定时器）；只在 MAIN 且已同意时生效。 */
+    private fun activateProactive() {
+        if (phase.value != AppPhase.MAIN) return
+        if (!ComplianceSession.isAgreed(filesDir)) return
+        if (!ProactiveController.isInitialized()) ProactiveController.init(filesDir)
+        val appCtx = applicationContext
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        // 立即试一次；Compose 的 sink 可能还没就绪（空闲门返回 false 不占坑），400ms 后再补一次
+        attemptProactiveGreet()
+        mainHandler.postDelayed({
+            if (activityResumed && phase.value == AppPhase.MAIN) attemptProactiveGreet()
+        }, 400L)
+        ProactiveController.startForegroundTimer(
+            getLang = { "ja" },
+            onUtterance = { u ->
+                mainHandler.post {
+                    if (phase.value == AppPhase.MAIN) ConversationController.sayProactive(appCtx, u)
+                }
+            },
+        )
+    }
+
+    /**
+     * 主界面壳层（原 onCreate 的 setContent 内容）：只在 phase == MAIN 时进入组合，
+     * 所以常驻 Live2D WebView、模型预载与 TTS 预热都发生在同意（且看完首次引导）之后。
+     */
+    @Composable
+    private fun MainShell() {
                 val current = screen.value
                 val context = LocalContext.current
 
@@ -357,8 +569,13 @@ class MainActivity : ComponentActivity() {
 
                         Screen.CloudToolsSettings -> CloudToolsSettingsScreen(onBack = { screen.value = Screen.Settings })
 
+                        Screen.Legal -> LegalScreen(
+                            initialDoc = LegalDoc.ABOUT,
+                            onBack = { screen.value = Screen.Settings },
+                        )
+
                         Screen.Settings -> SettingsScreen(
-                            report = report,
+                            report = bootReport.value,
                             onBack = { screen.value = Screen.Character },
                             live2d = live2d,
                             onOpenMemory = { screen.value = Screen.Memory },
@@ -369,21 +586,26 @@ class MainActivity : ComponentActivity() {
                             onOpenProactive = { screen.value = Screen.Proactive },
                             onOpenCloudLlm = { screen.value = Screen.CloudLlm },
                             onOpenCloudTools = { screen.value = Screen.CloudToolsSettings },
+                            onOpenLegal = { screen.value = Screen.Legal },
                             selfTestLines = selfTestLines.value,
                             selfTestRunning = selfTestRunning.value,
                             onRunSelfTest = { runTtsSelfTest() },
                         )
                     }
                 }
-            }
-        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleReminderIntent(intent)
-        handleDebugIntent(intent)
+        if (phase.value == AppPhase.MAIN) {
+            handleReminderIntent(intent)
+            handleDebugIntent(intent)
+        } else {
+            // 同意前（或首次引导未完成）：先缓存，进入 MAIN 时再处理（同意前不排提醒/不发声/不加载模型）
+            pendingIntents.addLast(Intent(intent))
+            Log.i(TAG, "intent deferred until consent + onboarding: phase=${phase.value}")
+        }
     }
 
     /**
@@ -396,18 +618,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
-        if (!ProactiveController.isInitialized()) ProactiveController.init(filesDir)
-        val appCtx = applicationContext
-        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-        // 立即试一次；Compose 的 sink 可能还没就绪（空闲门返回 false 不占坑），400ms 后再补一次
-        attemptProactiveGreet()
-        mainHandler.postDelayed({
-            if (activityResumed) attemptProactiveGreet()
-        }, 400L)
-        ProactiveController.startForegroundTimer(
-            getLang = { "ja" },
-            onUtterance = { u -> mainHandler.post { ConversationController.sayProactive(appCtx, u) } },
-        )
+        // 未同意 / 首次引导未完成：不启动主动关怀、不朗读、不初始化任何东西
+        if (phase.value != AppPhase.MAIN) return
+        activateProactive()
     }
 
     override fun onPause() {
@@ -421,6 +634,7 @@ class MainActivity : ComponentActivity() {
      * 产物在后台线程算出，回到主线程交给 [ConversationController.sayProactive]；空闲门/去重都在服务里。
      */
     private fun attemptProactiveGreet() {
+        if (phase.value != AppPhase.MAIN || !ComplianceSession.isAgreed(filesDir)) return
         val appCtx = applicationContext
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         val cold = !coldStartGreetDone
@@ -433,7 +647,9 @@ class MainActivity : ComponentActivity() {
             }
             if (u != null) {
                 coldStartGreetDone = true
-                mainHandler.post { ConversationController.sayProactive(appCtx, u) }
+                mainHandler.post {
+                    if (phase.value == AppPhase.MAIN) ConversationController.sayProactive(appCtx, u)
+                }
             }
         }, "livetts-proactive-greet").start()
     }
@@ -871,6 +1087,26 @@ private fun CharacterOverlay(
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
 
+    // ---------------- 常驻 AI 生成标识（Compose 覆盖层） ----------------
+    // 文案来自 PrivacyConsent 常量，按「当前模式 + 最近一次实际产出回复的引擎」切换（见 ComplianceGate.aiLabelFor）：
+    //  - 本地模式，或联网模式下最近一次由本机产出（本地直答 / 云端失败回落本地）→ AI_LABEL；
+    //  - 联网模式且尚无回复，或最近一次来自云端模型 → AI_LABEL_CLOUD。
+    // 模式在「设置 → 云端对话」切换后返回角色页会重新进入组合并重读；回复引擎变化由 observer 实时刷新。
+    val cloudMode = remember { InferenceMode.isCloud(context) }
+    val cloudReady = remember {
+        if (cloudMode) runCatching { CloudLlm.ready(context) }.getOrDefault(false) else false
+    }
+    val cloudNotReady = cloudMode && !cloudReady
+    var lastReplyEngine by remember { mutableStateOf(ConversationController.lastReplyEngine) }
+    DisposableEffect(Unit) {
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val off = ConversationController.addReplyEngineObserver { engine ->
+            handler.post { lastReplyEngine = engine }
+        }
+        onDispose { off() }
+    }
+    val aiLabel = ComplianceGate.aiLabelFor(cloudMode, lastReplyEngine)
+
     // ---------------- 语音输入（端侧识别，A12 最后一棒）----------------
     // 设计：**点按开始 / 再点结束**（不用长按）。角色页长按已经是"互动"，再用长按会冲突。
     val speechAvailable = remember { SpeechInput.isAvailable(context) }
@@ -1036,7 +1272,43 @@ private fun CharacterOverlay(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (noModel) {
+            if (cloudNotReady) {
+                // 选了联网模式但云端还没配置完整（端点/模型/Key/隐私同意任一缺失）：主界面明确引导去设置，
+                // 不静默失败也不假装云端可用。配置完成后返回角色页会重新计算并消失。
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceVariant, RoundedCornerShape(14.dp))
+                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "联网模式未就绪",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.primary,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            text = "去设置",
+                            onClick = onOpenSettings,
+                            minWidth = 0.dp,
+                            minHeight = 28.dp,
+                            insideMargin = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        )
+                    }
+                    Text(
+                        text = "请到「设置 → 云端对话」填写 Base URL、模型与 API Key，并同意隐私说明；" +
+                            "也可以在那里切回本地模式。",
+                        fontSize = 10.sp,
+                        color = colors.onSurfaceVariantSummary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            // 联网模式就绪时不需要本地模型；本地模式下没有模型才提示（云端的 NO_MODEL 提示由云端逻辑负责）
+            if (noModel && !cloudMode) {
                 // 首次体验的硬伤修复（lead）：没有本地模型时**不能静默**。
                 // 一条紧凑的常驻提示：状态 + 可操作路径 + 去设置；模型就绪后随 state 重组消失。
                 Column(
@@ -1098,6 +1370,18 @@ private fun CharacterOverlay(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            // 常驻一行小字 AI 标识：放在输入条正上方，不遮气泡 / 顶部按钮 / 输入条。
+            // 气泡内 WebView 的「AI 生成」小字（app.js）保持不动。
+            Text(
+                text = aiLabel,
+                fontSize = 10.sp,
+                color = colors.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+            )
             Row(
                 modifier = Modifier.fillMaxWidth().height(INPUT_HEIGHT),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1237,6 +1521,7 @@ private fun SettingsScreen(
     onOpenProactive: () -> Unit,
     onOpenCloudLlm: () -> Unit,
     onOpenCloudTools: () -> Unit,
+    onOpenLegal: () -> Unit,
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
@@ -1246,6 +1531,12 @@ private fun SettingsScreen(
     val colors = MiuixTheme.colorScheme
     val context = LocalContext.current
     var status by remember { mutableStateOf(LlmSession.status) }
+
+    // ---------------- AI 首次语音提示开关（读盘为准；写失败必须如实提示、不能假装成功） ----------------
+    var voiceNoticeEnabled by remember {
+        mutableStateOf(PrivacyConsent.isVoiceNoticeEnabled(context.filesDir))
+    }
+    var voiceNoticeMsg by remember { mutableStateOf<String?>(null) }
 
     // ---------------- 本地模型：可重扫（用户/推送在 App 运行期间放进去的模型） ----------------
     var models by remember { mutableStateOf(LlmSession.listModels(context)) }
@@ -1879,6 +2170,63 @@ private fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            // ---------------- AI 生成与合规（始终可见，不折叠、不隐藏） ----------------
+            SmallTitle("AI 生成与语音提示")
+            Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+                BasicComponent(
+                    title = "首次播放 AI 语音提示",
+                    summary = "首次真正朗读前播一次「${PrivacyConsent.AI_VOICE_TEXT}」，默认开启。" +
+                        "关闭期间不播放、也不记为已播；之后重新打开时若尚未播过，下次朗读前会补播一次。",
+                    endActions = {
+                        Switch(
+                            checked = voiceNoticeEnabled,
+                            onCheckedChange = { next ->
+                                val ok = PrivacyConsent.setVoiceNoticeEnabled(context.filesDir, next)
+                                if (ok) {
+                                    voiceNoticeEnabled = next
+                                    voiceNoticeMsg = if (next) {
+                                        "开关已保存：若首次提示尚未播过，下次朗读前会补播一次"
+                                    } else {
+                                        "开关已保存：关闭期间不会播放提示，也不会记为已播"
+                                    }
+                                } else {
+                                    // 写盘失败：保持原开关状态（不回显成功），明确报错
+                                    voiceNoticeMsg = "保存失败：无法写入语音提示开关，请检查存储空间后重试"
+                                }
+                            },
+                        )
+                    },
+                )
+                if (voiceNoticeMsg != null) {
+                    Text(
+                        text = voiceNoticeMsg!!,
+                        fontSize = 11.sp,
+                        color = if (voiceNoticeMsg!!.startsWith("保存失败")) {
+                            colors.error
+                        } else {
+                            colors.onSurfaceVariantSummary
+                        },
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    )
+                }
+            }
+
+            SmallTitle("关于与法律条款")
+            Card {
+                BasicComponent(
+                    title = "关于与法律条款",
+                    summary = "应用版本 · AI 生成内容说明 · 《隐私政策》《用户协议》全文（v${LegalDocuments.VERSION_NAME}）",
+                    onClick = onOpenLegal,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
             }
 
             SmallTitle("运行环境")

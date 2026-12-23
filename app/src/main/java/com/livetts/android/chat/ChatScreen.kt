@@ -166,9 +166,13 @@ fun ChatScreen(onBack: () -> Unit) {
                     if (saved && turnCardId == MemoryScope.cardId(context)) {
                         MemoryEvents.notifyChanged(turnCardId)
                     }
+                    // 对话页只走本地 LlmSession：告知 ConversationController 最近回复来自本机，
+                    // 角色页常驻 AI 标识据此显示「内容由本机模型输出」（联网模式下也不误标为云端）。
+                    ConversationController.noteLocalReplyFromChat()
                 }
                 main.post {
-                    turns = turns + ChatTurn("HK416", showZh.ifEmpty { showJp }, showJp)
+                    // 记录名用中性「AI 角色」（2.0 起默认人格去角色化，不再写死内置角色名）
+                    turns = turns + ChatTurn("AI 角色", showZh.ifEmpty { showJp }, showJp)
                     streaming = ""
                     lastStats = result.stats
                     running = false
@@ -251,7 +255,7 @@ fun ChatScreen(onBack: () -> Unit) {
                 turns.forEach { turn -> ChatBubble(turn, colors.onSurfaceVariantSummary) }
                 if (streaming.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("HK416（生成中）", fontSize = 11.sp, color = colors.onSurfaceVariantSummary)
+                        Text("AI 角色（生成中）", fontSize = 11.sp, color = colors.onSurfaceVariantSummary)
                         Text(streaming, fontSize = 14.sp)
                     }
                 }

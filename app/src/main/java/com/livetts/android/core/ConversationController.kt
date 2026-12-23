@@ -12,6 +12,10 @@ import com.livetts.android.core.cloud.CloudLlm
 import com.livetts.android.core.cloud.FallbackDecision
 import com.livetts.android.core.cloud.decideFallback
 import com.livetts.android.core.cloud.fallbackErrorMessage
+import com.livetts.android.core.compliance.ComplianceSession
+import com.livetts.android.core.compliance.PrivacyConsent
+import com.livetts.android.core.compliance.ReplyEngine
+import com.livetts.android.core.cloud.InferenceMode
 import com.livetts.android.core.memory.CardHistory
 import com.livetts.android.core.memory.CardState
 import com.livetts.android.core.memory.MemoryEvents
@@ -169,14 +173,49 @@ object ConversationController {
      * 都会让快照失效、退化成每轮全量 prefill。时间情境走 user 段，不进 system。
      *
      * 2026-12-12 加了一行**固定**的天气说明：它每轮都一样，所以落在快照里（第 2 轮起免费）。
-     * 注意 fewshot 必须用**原始** [PersonaPrompts.DEFAULT_PROMPT] 去选：
-     * `buildFewshot` 用 `system == DEFAULT_PROMPT` 判断内置人格，传去掉 `/no_think`
-     * 的变体会让傲娇示例退化成中性示例。
+     * 2.0 起 few-shot 全应用只有一份中性示例（[PersonaPrompts.buildFewshot] 恒返回
+     * [PersonaPrompts.FEWSHOT_NEUTRAL]），不再按人格分支；默认人格也已去角色化。
      */
     private val systemCache =
         java.util.concurrent.ConcurrentHashMap<NoThinkMode, String>()
 
     val systemPrompt: String get() = systemPromptFor(noThinkMode)
+
+    // ------------------------------------------------------------------
+    // 常驻 AI 标识：最近一次**实际产出回复**的引擎（本地 / 云端）
+    // ------------------------------------------------------------------
+
+    /**
+     * 最近一次实际产出回复的引擎：null = 还没有回复；[ReplyEngine.LOCAL] = 本机模型 / 本地规则 /
+     * 内置短句；[ReplyEngine.CLOUD] = 云端模型成功返回。角色页按「当前模式 + 这个值」选常驻 AI 标识，
+     * 保证云端回复不会显示「内容由本机模型输出」，云端失败回落本地后也会切回本机文案。
+     */
+    @Volatile
+    var lastReplyEngine: ReplyEngine? = null
+        private set
+
+    private val replyEngineObservers =
+        java.util.concurrent.CopyOnWriteArrayList<(ReplyEngine?) -> Unit>()
+
+    /** 订阅最近回复引擎变化（角色页常驻标识用）；返回取消订阅函数。可在任意线程回调。 */
+    fun addReplyEngineObserver(observer: (ReplyEngine?) -> Unit): () -> Unit {
+        replyEngineObservers.add(observer)
+        return { replyEngineObservers.remove(observer) }
+    }
+
+    private fun noteReplyEngine(engine: ReplyEngine) {
+        if (lastReplyEngine == engine) return
+        lastReplyEngine = engine
+        replyEngineObservers.forEach { runCatching { it(engine) } }
+    }
+
+    /**
+     * 对话页（ChatScreen）直接走本地 LlmSession、不经过本对象：它产出本地回复后调用这里，
+     * 让角色页的常驻 AI 标识仍然反映「最近一次回复由本机模型生成」。
+     */
+    fun noteLocalReplyFromChat() {
+        noteReplyEngine(ReplyEngine.LOCAL)
+    }
 
     /**
      * 卡内人格（`.lcard` 的 `persona.txt`）。null = 默认人格（无角色卡）。
@@ -231,8 +270,7 @@ object ConversationController {
         }
         if (card != null) {
             // 卡内人格：正文直接用它（去掉 /no_think 的变体按 mode 处理，且不重复追加）。
-            // fewshot 用卡内人格去选 → buildFewshot 判"非内置" → 中性示例（A11 的设计：
-            // 卡人格 + 傲娇示例会互相打架，实测模型会直接复读示例）。
+            // few-shot 固定中性示例（卡人格 + 角色化示例会互相打架，实测模型会直接复读示例）。
             val body = if (mode == NoThinkMode.SYSTEM_ONLY || mode == NoThinkMode.NONE) {
                 card.removeSuffix(PersonaPrompts.NO_THINK).trimEnd()
             } else {
@@ -254,9 +292,15 @@ object ConversationController {
      * **不再使用 `PersonaPrompts.DEFAULT_PROMPT` 的整句**：它第二行是
      * 「右は漢字、動作描写禁止」——"右边是汉字"这句真机 4B 会理解成"两边都用汉字"，
      * 左槽因此写中文（2026-12-12 实测 2/3 轮格式崩）。格式约束改由 [FORMAT_RULES] 承担。
-     * fewshot 仍然用原 `DEFAULT_PROMPT` 去选（`buildFewshot` 要做全等判断）。
+     *
+     * 2.0 起默认人格去角色化（中性、不含任何角色名），与鸿蒙 2.0.1 的 `DEFAULT_PROMPT` 同句；
+     * 卡内人格仍由 `cardPersona` 覆盖。
+     *
+     * warm KV 快照：native 侧按 system 字符串指纹（内存 `warmSystem` + 磁盘头 `sysHash1/2`）判定复用，
+     * 默认人格 / few-shot 变化后 system 必然不同 → 自动重建快照；切卡时 [setCardPersona] 清空本层
+     * `systemCache`。这里改文案不会复用旧人格的 KV。
      */
-    private val PERSONA_BODY: String = "あなたはHK416。ツンデレ。"
+    private val PERSONA_BODY: String = "あなたは親切で簡潔な会話相手。"
 
     /**
      * system **最前面**的硬格式规则（可判定的规则，不是风格建议）。
@@ -271,7 +315,7 @@ object ConversationController {
         append("【左は日本語】ひらがな・カタカナを必ず含む。漢字だけの中国語文を左に書くのは禁止。\n")
         append("【右は簡体字中国語】\n")
         append("【禁止】()による動作描写・ナレーション・英語・「日本語:」などのラベル・入力の復唱・改行\n")
-        append("【例1】ふん、こんな時間に何？|||哼，这个时间干什么？\n")
+        append("【例1】こんにちは。|||你好。\n")
         append("【例2】まだ起きてたの。|||你还没睡啊。\n")
         append("【例3】おやすみ。|||晚安。\n")
     }
@@ -283,7 +327,7 @@ object ConversationController {
     private val EXTRA_FEWSHOT_ACTION: String = buildString {
         append("<|im_end|>\n<|im_start|>user\n").append(PersonaPrompts.TAP_HEAD_USER)
         append("<|im_end|>\n<|im_start|>assistant\n")
-        append("ふん、何よ急に…|||哼、干嘛突然……")
+        append("はい、なんでしょう？|||嗯，怎么了？")
     }
 
     /**
@@ -293,7 +337,7 @@ object ConversationController {
     private val EXTRA_FEWSHOT_ZH_INPUT: String = buildString {
         append("<|im_end|>\n<|im_start|>user\n").append("今天好累")
         append("<|im_end|>\n<|im_start|>assistant\n")
-        append("ふん、そんな日もあるわね。|||哼，也有这种日子呢。")
+        append("そうなんだ。ゆっくり休んでね。|||这样啊，好好休息吧。")
     }
 
     /** 重试时追加到 user 段末尾的指令（真机失败后重来一次用的）。 */
@@ -512,6 +556,7 @@ object ConversationController {
         convo.execute {
             try {
                 bubble(u.textJa, u.textZh)
+                noteReplyEngine(ReplyEngine.LOCAL)
                 Voice.resetTurn()
                 resumeRenderingForSpeech()
                 Voice.speak(ctx, u.text)
@@ -656,6 +701,7 @@ object ConversationController {
             } catch (t: Throwable) {
                 Log.e(TAG, "nlreminder crashed", t)
                 bubble("ごめんね、うまくいかなかったわ。", "提醒助手出错了：${t.message}")
+                noteReplyEngine(ReplyEngine.LOCAL)
                 setStage("提醒失败")
                 Voice.resetTurn()
                 resumeRenderingForSpeech()
@@ -669,6 +715,7 @@ object ConversationController {
                     "reason=${nr.reason} at=${nr.at} repeat=${nr.repeat}",
             )
             bubble(nr.confirmJa, nr.confirmText)
+            noteReplyEngine(ReplyEngine.LOCAL)
             setStage("提醒")
             Voice.resetTurn()
             resumeRenderingForSpeech()
@@ -711,6 +758,7 @@ object ConversationController {
                 else -> Unit
             }
             bubble(ja, zh)
+            noteReplyEngine(ReplyEngine.LOCAL)
             setStage("意图：${route.intent.id}")
             Voice.resetTurn()
             resumeRenderingForSpeech()
@@ -738,6 +786,21 @@ object ConversationController {
             if (cloudResult != CloudTurnResult.FALLBACK_LOCAL) return
         }
 
+        // ---- 1.45) 选了联网模式但云端尚未配置完成：明确引导去设置，不静默用本地 / 不假装云端可用 ----
+        // 云端就绪要求「联网模式 + 配置完整 + API Key + 隐私同意」；任一不满足且当前是联网模式时，
+        // 自由对话在这里给出可操作提示；本地直答意图（时间/日期等）仍在上面照常工作。
+        if (InferenceMode.isCloud(ctx)) {
+            Log.w(TAG, "turn refused: cloud mode selected but cloud not ready")
+            bubble(
+                "クラウドのじゅんびが まだできてないみたい。",
+                "当前为联网模式，但云端对话还没有配置好。" +
+                    "请到「设置 → 云端对话」填写 Base URL、模型和 API Key，并同意云端隐私说明；" +
+                    "也可以在那里切回本地模式。",
+            )
+            setStage("联网模式未就绪：请到「设置 → 云端对话」配置（或在云端对话页切回本地模式）")
+            return
+        }
+
         // ---- 1.5) 没有模型：**绝不静默**（lead 验收项）----
         //
         // 全新用户打开 App 是"形象正常 + TTS 就绪 + 没有本地模型"。此时用户打字发送，
@@ -746,6 +809,7 @@ object ConversationController {
         if (LlmSession.status.state == LlmSession.State.NO_MODEL) {
             Log.w(TAG, "turn refused: NO_MODEL，给用户明确提示（不再静默）")
             bubble("まだ準備ができてないの。", "人家还没准备好呢。需要先放一个本地模型。")
+            noteReplyEngine(ReplyEngine.LOCAL)
             setStage("需要先放一个本地模型：设置 → 本地模型（或把 .gguf 放进 models/）")
             Voice.resetTurn()
             Voice.speak(ctx, "まだ準備ができてないの。")
@@ -873,6 +937,7 @@ object ConversationController {
                             return
                         }
                         val (jp, zh) = normalizeBilingual(parsed.jp, parsed.zh)
+                        noteReplyEngine(ReplyEngine.LOCAL)
                         // 收尾：还没念过的最后一句也要念（模型可能一直没吐句号）
                         if (jp.isNotEmpty() && jp != spoken.get()) {
                             spoken.set(jp)
@@ -916,6 +981,7 @@ object ConversationController {
                     setStage("本地模型未就绪：设置 → 本地模型")
                     Log.w(TAG, "LLM refused: ${LlmSession.describe()}")
                     bubble("まだ準備ができてないの。", "人家还没准备好呢。需要先放一个本地模型。")
+                    noteReplyEngine(ReplyEngine.LOCAL)
                     return
                 }
                 finalRaw = result.raw
@@ -949,6 +1015,7 @@ object ConversationController {
                         "ja=\"${line.text}\" modelZh=\"$modelZh\" raw=<<<$finalRaw>>>",
                 )
                 bubble(line.text, fallbackZh)
+                noteReplyEngine(ReplyEngine.LOCAL)
                 Voice.speak(ctx, line.text)
                 Voice.awaitIdle(30_000)
             }
@@ -1066,6 +1133,7 @@ object ConversationController {
             CloudCallResult(ok = false, kind = "protocol", userMessage = "云端响应解析失败")
         }
         if (raw.ok && sawDone) {
+            noteReplyEngine(ReplyEngine.CLOUD)
             Voice.awaitIdle(60_000)
             if (remember && (finalJa.isNotEmpty() || finalZh.isNotEmpty())) {
                 val saved = MemoryRecorder.recordTurn(
@@ -1152,6 +1220,7 @@ object ConversationController {
                         "ja=\"${line.text}\" zh=\"${line.zh}\" source=${LineBank.source()}",
                 )
                 bubble(line.text, line.zh)
+                noteReplyEngine(ReplyEngine.LOCAL)
                 motion(group)
                 // 轻点台词也更新「最近心情」（来源与驱动 Live2D 的同一套词表）；不计对话轮数。
                 MemoryRecorder.observeMood(ctx.filesDir, tapCardId, line.text)
@@ -1270,6 +1339,7 @@ object ConversationController {
         val cachedFiller = Voice.playFiller(context)
         val filler = cachedFiller ?: "ん？"
         bubble(filler, if (filler == "ん？") "嗯？" else "嗯")
+        noteReplyEngine(ReplyEngine.LOCAL)
         val reactedMs = SystemClock.elapsedRealtime() - t0
         Log.i(
             TAG,
@@ -1497,6 +1567,13 @@ object ConversationController {
             val queuedAt = SystemClock.elapsedRealtime()
             worker.execute {
                 try {
+                    // 纵深防御：未同意（且本次会话未放行）时绝不发声
+                    if (!ComplianceSession.isAgreed(context.filesDir)) {
+                        Log.w(TAG, "filler blocked: privacy not agreed")
+                        return@execute
+                    }
+                    // 长按的缓存语气词也是真正朗读：第一次出声前同样先播 AI 语音提示（同一 worker 串行）
+                    maybePlayVoiceNotice(context)
                     val startedAt = SystemClock.elapsedRealtime()
                     val env = envelopeOf(pcm)
                     main.post { sink?.startLipSync(env, ENVELOPE_STEP_MS) }
@@ -1598,6 +1675,15 @@ object ConversationController {
             synchronized(lock) { pending += segments.size }
             worker.execute {
                 try {
+                    // 纵深防御：未同意（且本次会话未放行）时绝不发声
+                    if (!ComplianceSession.isAgreed(context.filesDir)) {
+                        Log.w(TAG, "speak blocked: privacy not agreed")
+                        return@execute
+                    }
+                    // **唯一发声队列**：所有经 ConversationController 的朗读（对话回复 / 点击台词 /
+                    // 长按 / 主动问候 / 提醒台词 / 云端流式）都先走这里——首次真正出声前先播一次 AI 提示。
+                    // 提示与本句在同一个 worker 上串行，不会并发叠音；提示不计入 turn 统计 / 口型。
+                    maybePlayVoiceNotice(context)
                     val tts = ensureLocked(context)
                     for (segment in segments) {
                         if (myGen != speechGen) {
@@ -1623,6 +1709,80 @@ object ConversationController {
                         lock.notifyAll()
                     }
                 }
+            }
+        }
+
+        /**
+         * 首次 AI 语音提示（对齐鸿蒙 `VitsHost.playAiVoiceNoticeOnce`）。
+         *
+         * 条件：已同意 + `!voiceNoticeDone` + 开关开（文件不存在 = 开）。
+         * 行为：主线程 Toast + 状态行显示中文 [PrivacyConsent.AI_VOICE_TEXT]，TTS 直接合成
+         * [PrivacyConsent.voiceSpokenFor] 的句子（中文卡中文原句 / 其余假名同义句），用独立 AudioOut
+         * 播完——**不经过 speakSegment**，所以不写气泡、不计入 turn 统计、不驱动口型、不写记忆/历史。
+         * 只有真正播放完成（非空 PCM + AudioTrack 播到结尾）才写 `ai_voice_notice.txt`；
+         * 合成失败 / 播放被音频焦点等打断 / 异常 → 不写，下次朗读前重试（宁可重复不可漏播）。
+         * 必须在 [worker] 线程调用（由 [speak] / [playFiller] 的队列任务调用，天然串行）。
+         */
+        private fun maybePlayVoiceNotice(context: Context): Boolean {
+            val ctx = context.applicationContext
+            val files = ctx.filesDir
+            if (!PrivacyConsent.shouldPlayVoiceNotice(
+                    agreed = ComplianceSession.isAgreed(files),
+                    noticeDone = PrivacyConsent.voiceNoticeDone(files),
+                    enabled = PrivacyConsent.isVoiceNoticeEnabled(files),
+                )
+            ) return false
+            val cardLang = try {
+                CardStore.active(ctx)?.language ?: "ja"
+            } catch (_: Throwable) {
+                "ja"
+            }
+            val spoken = PrivacyConsent.voiceSpokenFor(cardLang)
+            // 屏幕上同步显示中文原句：Toast（主线程序列）+ 状态行兜底；先于合成/播放发出
+            main.post {
+                runCatching {
+                    android.widget.Toast.makeText(
+                        ctx,
+                        PrivacyConsent.AI_VOICE_TEXT,
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+                sink?.status(PrivacyConsent.AI_VOICE_TEXT)
+            }
+            Log.i(TAG, "ai voice notice: lang=$cardLang text=\"$spoken\"")
+            return try {
+                val tts = ensureLocked(ctx)
+                val result = tts.synthesize(spoken)
+                if (result.pcm.isEmpty()) {
+                    Log.w(TAG, "ai voice notice synth empty (${result.note}) -> retry next time")
+                    main.post { sink?.status("首次 AI 语音提示未能播放，下次朗读前会重试") }
+                    return false
+                }
+                val out = AudioOut(ctx)
+                val playMs = try {
+                    out.playBlocking(result.pcm)
+                } finally {
+                    runCatching { out.close() }
+                }
+                if (!out.lastPlaybackCompleted || playMs <= 0L) {
+                    Log.w(
+                        TAG,
+                        "ai voice notice incomplete (completed=${out.lastPlaybackCompleted} playMs=$playMs)" +
+                            " -> retry next time",
+                    )
+                    main.post { sink?.status("首次 AI 语音提示未能完整播放，下次朗读前会重试") }
+                    return false
+                }
+                val marked = PrivacyConsent.markVoiceNoticeDone(files)
+                Log.i(
+                    TAG,
+                    "ai voice notice played: lang=$cardLang samples=${result.pcm.size} " +
+                        "playMs=$playMs marked=$marked",
+                )
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "ai voice notice failed: ${t.javaClass.simpleName}: ${t.message} -> retry next time")
+                false
             }
         }
 

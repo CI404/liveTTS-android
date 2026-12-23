@@ -3,6 +3,7 @@ package com.livetts.android.reminder
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.livetts.android.core.compliance.PrivacyConsent
 import com.livetts.android.core.nlreminder.NlReminderService
 
 /**
@@ -18,6 +19,12 @@ import com.livetts.android.core.nlreminder.NlReminderService
 class ReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        // 合规闸门：未同意当前隐私政策（含 1.0 旧同意）时不响铃、不重排、不发通知；
+        // 同意后由 MainActivity / BootReceiver 的 ReminderResync 依据已有 reminders.json 重新排定。
+        if (!PrivacyConsent.isAgreed(context.filesDir)) {
+            ReminderConfig.log("未同意当前隐私政策：忽略提醒广播 ${intent.action}")
+            return
+        }
         when (intent.action) {
             ReminderScheduler.ACTION_FIRE -> handleSlotFire(context, intent)
             ReminderScheduler.ACTION_FIRE_ONESHOT -> handleOneShot(context, intent)

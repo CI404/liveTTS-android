@@ -3,10 +3,10 @@ package com.livetts.android
 import android.app.Application
 import android.util.Log
 import com.livetts.android.core.cloud.CloudLlm
-import com.livetts.android.core.cloud.CloudTools
+import com.livetts.android.core.compliance.PrivacyConsent
 import com.livetts.android.reminder.ReminderConfig
 import com.livetts.android.reminder.ReminderNotifier
-import com.livetts.android.reminder.ReminderScheduler
+import com.livetts.android.reminder.ReminderResync
 
 /**
  * App 入口。当前只有一个职责：把提醒模块接上。
@@ -37,26 +37,30 @@ class LivettsApp : Application() {
         // "人格引擎未加载，已填入内置默认台词"，不会骗用户。
         ReminderConfig.sayProvider = { _ -> null }
 
-        // ---- 3) 渠道 + 启动自愈 ----
-        ReminderNotifier.ensureChannel(this)
-
         val appContext = applicationContext
 
-        // ---- 4) 云端对话 / 联网智能：读配置 + 解密 Key + 判定地区（不联网；默认关闭，门控全关） ----
+        // ---- 3) 合规闸门：未同意当前隐私政策前，不建通知渠道、不初始化云端、不重排提醒 ----
+        // 与鸿蒙 2.0.1 EntryAbility 一致：同意前不触碰提醒/云端；同意后由 MainActivity
+        // startAfterConsent() 重新执行这些初始化（含依据已有 reminders.json 重排未来提醒）。
+        if (!PrivacyConsent.isAgreed(filesDir)) {
+            Log.i("LivettsBoot", "privacy not agreed yet: defer channel/cloud/reminder resync until consent")
+            return
+        }
+
+        // ---- 4) 渠道 + 启动自愈 ----
+        ReminderNotifier.ensureChannel(this)
+
+        // ---- 5) 云端对话 / 联网智能：读配置 + 解密 Key + 判定地区（不联网；默认关闭，门控全关） ----
         try {
             CloudLlm.init(appContext)
-            Log.i("LivettsCloud", "cloud init ok: toolsRegion=${CloudTools.detectedRegion().source}")
+            Log.i("LivettsCloud", "cloud init ok")
         } catch (t: Throwable) {
             Log.w("LivettsCloud", "cloud init failed: ${t.javaClass.simpleName}")
         }
 
         Thread {
             try {
-                val r = ReminderScheduler.rescheduleAll(appContext)
-                ReminderConfig.log(
-                    "启动重排：alive=${r.alive} repaired=${r.repaired} " +
-                        "failed=${r.failed} missed=${r.missed} err=${r.firstError}"
-                )
+                ReminderConfig.log("启动重排：" + ReminderResync.resync(appContext))
             } catch (t: Throwable) {
                 ReminderConfig.log("启动重排异常：${t.javaClass.simpleName} ${t.message}")
             }

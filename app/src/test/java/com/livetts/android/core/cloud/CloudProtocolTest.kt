@@ -13,8 +13,8 @@ class CloudProtocolTest {
 
     @Test
     fun systemPromptContainsAllRequiredBlocks() {
-        val p = buildCloudSystemPrompt("あなたはHK416。ツンデレ。", "auto", true, "")
-        assertTrue(p.startsWith("あなたはHK416。ツンデレ。"))
+        val p = buildCloudSystemPrompt("あなたは親切な会話相手。", "auto", true, "")
+        assertTrue(p.startsWith("あなたは親切な会話相手。"))
         assertTrue(p.contains("[身份与运行环境]"))
         assertTrue(p.contains("[输出格式（必须严格遵守）]"))
         assertTrue(p.contains("日本語|||簡体字中国語"))
@@ -41,7 +41,9 @@ class CloudProtocolTest {
         val empty = buildCloudSystemPrompt("   ", "off", false, "")
         assertTrue(empty.startsWith(PersonaPrompts.DEFAULT_PROMPT.replace(Regex("/no_think\\s*$"), "").trim()))
         val onlyNoThink = buildCloudSystemPrompt("/no_think", "off", false, "")
-        assertTrue(onlyNoThink.startsWith("あなたはHK416"))
+        // 空人格回落内置中性默认人格（与鸿蒙 2.0.1 一致，不再含内置角色名）
+        assertTrue(onlyNoThink.startsWith("あなたは親切で簡潔な会話相手。"))
+        assertFalse(onlyNoThink.contains("HK416", ignoreCase = true))
     }
 
     @Test

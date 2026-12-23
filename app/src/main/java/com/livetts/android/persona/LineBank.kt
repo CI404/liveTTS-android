@@ -75,8 +75,10 @@ object LineBank {
         PersonaLine("good", "お疲れさま。", "辛苦了。"),
         PersonaLine("bye", "またね。", "再见。"),
         PersonaLine("thanks", "ありがとう。", "谢谢。"),
-        PersonaLine("ready", "準備できてるわよ。", "准备好了哦。"),
-        PersonaLine("hmm", "ふん、別に。", "哼，没什么。"),
+        // 2.0 去角色化：内置兜底台词只保留通用、中性的日常短句，不带角色专属口癖
+        // （原「準備できてるわよ」「ふん、別に」的傲娇语气已中性化）。
+        PersonaLine("ready", "準備できてるよ。", "准备好了。"),
+        PersonaLine("hmm", "うん、そうだね。", "嗯，是啊。"),
     )
 
     /** 日志出口（接线方注入 `android.util.Log`；不注入就静默，保持本类可在 JVM 单测里跑）。 */

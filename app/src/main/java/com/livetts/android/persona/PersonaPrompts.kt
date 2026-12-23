@@ -44,17 +44,16 @@ package com.livetts.android.persona
  * 产出的 token 序列与鸿蒙完全一致，模型无法区分二者，所以不违反那条约束。
  *
  * ---------------------------------------------------------------------------
- * 已知偏差（详见 docs/persona/A11-NOTES.md）
+ * 2.0 去角色化（对齐鸿蒙 2.0.1）
  * ---------------------------------------------------------------------------
- * 1. `FEWSHOT_HK416` 里的「遅」用 U+9045（正字）。PORT §2.1 记录鸿蒙侧原文是错字
- *    「遄」U+9044，但 2026-12-12 复核工作副本
- *    （`PersonaEngine.ets:177`，U+3075 U+3093 U+3001 **U+9045** U+3044 U+308F）
- *    已经是正确的「遅」——鸿蒙侧自己修好了。这里同样是 U+9045，
- *    与 PORT 的「用正字」要求一致，也与当前鸿蒙源码一致。
- * 2. `BILINGUAL_RULE` 在 PORT 里是**空字符串的死代码**（§13 表 #3）。2026-12-12 复核当前
- *    鸿蒙工作副本，这个常量已被整段删除（`grep BILINGUAL_RULE` 全仓 0 命中）。
- *    这里保留成 `""` 只为「别去这个常量里找格式约束」：格式约束在 [DEFAULT_PROMPT]
- *    与卡内 `persona.txt` 里。**它必须一直是空的。**
+ * 1. [DEFAULT_PROMPT] 改为中性默认人格（不含任何角色名，与鸿蒙 `PersonaEngine.DEFAULT_PROMPT`
+ *    逐字一致：`あなたは親切で簡潔な会話相手。` + 原格式行 + `/no_think`）。
+ * 2. 旧版按 `system == DEFAULT_PROMPT` 在「内置角色示例 / 中性示例」间切换的分支与角色化
+ *    示例常量已删除；[buildFewshot] 现在**恒返回** [FEWSHOT_NEUTRAL]（全应用只有一份示例）。
+ *    用户导入的角色卡（`persona.txt`）仍按原样进 system，不受影响。
+ * 3. `BILINGUAL_RULE` 在 PORT 里是**空字符串的死代码**（§13 表 #3），这里保留成 `""`
+ *    只为「别去这个常量里找格式约束」：格式约束在 [DEFAULT_PROMPT] 与卡内 `persona.txt` 里。
+ *    **它必须一直是空的。**
  */
 object PersonaPrompts {
 
@@ -74,12 +73,14 @@ object PersonaPrompts {
     const val NO_THINK: String = "/no_think"
 
     /**
-     * 内置默认人格（PORT §1.1，逐字）。三行，**第 3 行没有结尾换行**。
+     * 内置默认人格（2.0 中性版，与鸿蒙 2.0.1 `PersonaEngine.DEFAULT_PROMPT` 逐字一致）。
+     * 三行，**第 3 行没有结尾换行**。
      *
+     * 只描述通用对话风格与输出格式，不写任何角色名 / 角色口癖；上架版不内置任何角色。
      * 长度是实测调出来的：prefill 的时间与 prompt 长度成正比（约 17~39 ms/token），
      * 这段每多 10 token 就多 170~390 ms。
      */
-    const val DEFAULT_PROMPT: String = "あなたはHK416。ツンデレ。\n" +
+    const val DEFAULT_PROMPT: String = "あなたは親切で簡潔な会話相手。\n" +
         "「日本語|||簡体字中国語」の1行のみ。右は漢字、動作描写禁止。\n" +
         "/no_think"
 
@@ -91,24 +92,12 @@ object PersonaPrompts {
     const val FEWSHOT_USER: String = "おはよう"
 
     /**
-     * 卡片人格用的中性示例（PORT §2.1，逐字）：只展示双语格式，不带角色语气。
+     * 全应用唯一的中性 few-shot 示例（对齐鸿蒙 2.0.1）：只展示双语格式，不带角色语气。
      *
-     * 为什么必须中性：切到「元气偶像」卡却给傲娇示例时，人格与示例冲突，
-     * 模型会**直接复读示例**（实测 output 就是原文 `ふん、遅いわ。`）。
+     * 为什么必须中性：默认人格已去角色化、卡片人格各不相同；角色化示例会与人格冲突，
+     * 模型会直接复读示例。warm 快照前缀与本轮 prompt 必须用同一份示例（[buildFewshot]）。
      */
     const val FEWSHOT_NEUTRAL: String = "おはよう。|||早上好。"
-
-    /**
-     * 内置默认人格（HK416）用的傲娇示例（PORT §2.1，逐字）。
-     *
-     * 字面复核（2026-12-12，逐码点）：
-     * U+3075 U+3093 U+3001 **U+9045** U+3044 U+308F U+3002 U+007C U+007C U+007C
-     * U+54FC U+FF0C U+6162 U+6B7B U+4E86 U+3002
-     *
-     * 「遅」= U+9045（正字）。鸿蒙旧版是错字「遄」U+9044，当前工作副本已修正，
-     * 这里与修正后的源码一致，**不是笔误**。
-     */
-    const val FEWSHOT_HK416: String = "ふん、遅いわ。|||哼，慢死了。"
 
     /**
      * 双语输出要求（PORT §13 表 #3 记录的历史常量）。
@@ -139,15 +128,12 @@ object PersonaPrompts {
     const val TAP_SHOULDER_USER: String = "（肩をつつかれた）"
 
     /**
-     * 按人格选 few-shot 的 assistant 回复（PORT §2.2，逐字移植
-     * `PersonaEngine.buildFewshot:185-189`）。
-     *
-     * 判据是**字符串全等**（不是「包含 HK416」）：只要卡里带了 `persona.txt`（哪怕内容
-     * 就是 DEFAULT_PROMPT 的复制），判据也会走中性分支 —— 这是鸿蒙侧的原行为，
-     * 移植时不要"顺手"改成宽松匹配（会影响模型语气，且与旧日志对不上）。
+     * 取 few-shot 的 assistant 回复：对齐鸿蒙 2.0.1 `PersonaEngine.buildFewshot()`，
+     * **永远返回** [FEWSHOT_NEUTRAL]（旧版按 `system == DEFAULT_PROMPT` 分支的逻辑与角色化
+     * 示例常量已删除）。参数保留只为调用点兼容；传入任何人格（默认 / 卡片 / 空串）结果都相同。
      */
-    fun buildFewshot(system: String): String =
-        if (system == DEFAULT_PROMPT) FEWSHOT_HK416 else FEWSHOT_NEUTRAL
+    @Suppress("UNUSED_PARAMETER")
+    fun buildFewshot(system: String = DEFAULT_PROMPT): String = FEWSHOT_NEUTRAL
 
     /**
      * few-shot 那两轮、接在 system 文本末尾的 ChatML 片段。

@@ -50,6 +50,17 @@ class AudioOut(
     private var focusLost: Boolean = false
 
     /**
+     * 最近一次 [playBlocking] 是否**真的播到了结尾**。
+     *
+     * true = playbackHeadPosition 到达总帧数（正常播完）；false = 空音频 / 音频焦点丢失 /
+     * 看门狗超时 / 抛异常。首次 AI 语音提示只有在 true 且耗时 > 0 时才写「已播过」标记，
+     * 被打断或没出声的情况下次会重试（宁可重复不可漏播）。
+     */
+    @Volatile
+    var lastPlaybackCompleted: Boolean = false
+        private set
+
+    /**
      * Plays [pcm] (float32, mono, [sampleRate]) and returns only after the audio
      * has actually finished playing. Returns elapsed wall-clock milliseconds.
      */
@@ -57,6 +68,7 @@ class AudioOut(
 
     fun playBlockingPcm16(pcm: ShortArray): Long {
         if (closed) throw TtsSynthesisException("AudioOut is closed")
+        lastPlaybackCompleted = false
         if (pcm.isEmpty()) return 0L
 
         val track = ensureTrack(pcm.size * 2)
@@ -103,7 +115,10 @@ class AudioOut(
             val deadline = start + expectedMs + PLAYBACK_TIMEOUT_MARGIN_MS
             while (true) {
                 val head = track.playbackHeadPosition
-                if (head >= totalFrames) break
+                if (head >= totalFrames) {
+                    lastPlaybackCompleted = true
+                    break
+                }
                 if (focusLost) {
                     Log.w(TtsConfig.TAG, "audio focus lost, stopping playback at $head/$totalFrames")
                     break

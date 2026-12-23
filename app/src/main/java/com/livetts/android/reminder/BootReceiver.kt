@@ -4,7 +4,7 @@ import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.livetts.android.core.nlreminder.NlReminderService
+import com.livetts.android.core.compliance.PrivacyConsent
 
 /**
  * 系统事件 → 重排。
@@ -23,6 +23,11 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         if (!shouldResync(action)) return
+        // 合规闸门：未同意当前隐私政策（含 1.0 旧同意 / 新装未同意）不重排、不碰系统闹钟
+        if (!PrivacyConsent.isAgreed(context.filesDir)) {
+            ReminderConfig.log("BootReceiver: $action，未同意当前隐私政策，跳过重排")
+            return
+        }
 
         ReminderConfig.log("BootReceiver: $action，开始重排")
         // onReceive 返回后进程随时可能被杀，所以必须用 goAsync() 把生命周期撑到线程结束
@@ -30,23 +35,7 @@ class BootReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         Thread {
             try {
-                val r = ReminderScheduler.rescheduleAll(appContext)
-                ReminderConfig.log(
-                    "重排完成：alive=${r.alive} repaired=${r.repaired} " +
-                        "failed=${r.failed} missed=${r.missed} firstError=${r.firstError}"
-                )
-                // 一次性提醒在重启后会丢（AlarmManager 不持久化）→ 按 pending 重排未来条目；
-                // 已过期的留在列表里显示「已过期」，用户可手动取消
-                val loaded = ReminderStore.load(appContext)
-                val now = System.currentTimeMillis()
-                val future = loaded.pending.filter { it.at > now }
-                val expired = loaded.pending.size - future.size
-                var reOk = 0
-                for (p in future) if (ReminderScheduler.rescheduleOneShot(appContext, p)) reOk++
-                ReminderConfig.log("一次性提醒重排：future=${future.size} ok=$reOk expired=$expired")
-                // 自然语言创建的重复规则：保证每条都有未来排程（pending 或「再排」闹钟）
-                runCatching { NlReminderService.onBoot(appContext) }
-                    .onFailure { ReminderConfig.log("NL 重复提醒开机恢复异常：${it.message}") }
+                ReminderResync.resync(appContext)
             } catch (t: Throwable) {
                 ReminderConfig.log("重排异常：${t.javaClass.simpleName} ${t.message}")
             } finally {

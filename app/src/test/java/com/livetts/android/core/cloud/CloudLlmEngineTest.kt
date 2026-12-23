@@ -146,7 +146,7 @@ class CloudLlmEngineTest {
         tools: CloudToolRuntime = DisabledCloudTools,
         cloudMode: () -> Boolean = { true },
         diag: (String) -> Unit = {},
-        persona: () -> String = { "あなたはHK416。ツンデレ。" },
+        persona: () -> String = { "あなたは親切で簡潔な会話相手。" },
         now: () -> Long = { 1_000_000L },
     ): CloudLlmEngine = CloudLlmEngine(
         configStore = CloudLlmConfigStore(File(tmp.root, "llm_cloud.json")),
