@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.livetts.android.core.bubble.BubbleSync
 import com.livetts.android.core.cloud.CLOUD_LLM_FALLBACK_NOTICE
 import com.livetts.android.core.cloud.CloudCallResult
 import com.livetts.android.core.cloud.CloudChatHandlers
@@ -45,6 +46,7 @@ import com.livetts.android.tts.TtsEngine
 import com.livetts.android.tts.TtsRuntimeConfig
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -99,6 +101,9 @@ object ConversationController {
 
     const val TAG = "LivettsWire"
 
+    /** 气泡生命周期独立日志 tag：show / arm-hide / hide by=audio-end|fallback|ui-hidden。 */
+    const val BUBBLE_TAG = "LivettsBubble"
+
     // ------------------------------------------------------------------
     // 对外接口
     // ------------------------------------------------------------------
@@ -124,6 +129,12 @@ object ConversationController {
 
         /** 把整段 0..1 开口度包络交给 Live2D（页面按 [stepMs] 自推进）。 */
         fun startLipSync(envelope: FloatArray, stepMs: Int)
+
+        /**
+         * 隐藏角色气泡（只隐藏 DOM，不停止任何语音/生成）。默认 no-op，
+         * 测试里的 fake sink 不必实现；角色页由 [Live2DSink] 覆盖。
+         */
+        fun hideBubble() {}
 
         /**
          * 渲染开关：LLM 生成期间**暂停 Live2D 渲染**，把 CPU 让给 llama；出声前必须恢复。
@@ -549,6 +560,9 @@ object ConversationController {
      * 按当前模式降帧（或暂停）；生成结束后自动回到设置里的帧率。
      */
     fun setUiHidden(hidden: Boolean) {
+        // 气泡：切到非角色页 → 立即隐藏并取消隐藏计划（只隐藏 DOM，绝不打断语音）；
+        // 隐藏期间的新气泡不渲染，回角色页后旧气泡不复活。与下面的渲染暂停互相独立。
+        onMain { bubbleSync.setUiHidden(hidden) }
         if (pausedByUi.getAndSet(hidden) == hidden) return
         applyRenderMode()
     }
@@ -573,6 +587,8 @@ object ConversationController {
         val ctx = context.applicationContext
         setStage("主动关怀")
         convo.execute {
+            // 气泡 hold：整个流程期间（气泡 → speak → awaitIdle）不隐藏；finally 释放。
+            bubbleHoldBegin()
             try {
                 bubble(u.textJa, u.textZh)
                 noteReplyEngine(ReplyEngine.LOCAL)
@@ -588,6 +604,7 @@ object ConversationController {
             } catch (t: Throwable) {
                 Log.e(TAG, "proactive crashed", t)
             } finally {
+                bubbleHoldEnd()
                 setGenerating(false)
                 setStage("")
                 busyFlag.set(false)
@@ -599,6 +616,74 @@ object ConversationController {
     private val main = Handler(Looper.getMainLooper())
     private val convo = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "livetts-convo")
+    }
+
+    // ------------------------------------------------------------------
+    // 气泡生命周期（对齐鸿蒙 docs/BUBBLE_TTS_SYNC.md；详见 docs/BUBBLE_TTS_ANDROID.md）
+    // ------------------------------------------------------------------
+
+    /**
+     * 纯状态机（[BubbleSync]）与宿主接线分离：本对象只负责把各线程的事件按发生顺序
+     * post 到主线程（Sink 回调、定时器、气泡显示/隐藏都只在主线程执行）。
+     *
+     * - 语音入队：Voice.speak 入口（静音/空文本提前返回时不会触发）/ playFiller 入队；
+     * - audio-end：Voice.speak / playFiller 的 worker 任务 finally（AudioOut 返回之后）；
+     * - hold：runTurn / sayProactive / tapSpeak / longPressReaction 整段流程；
+     * - UI 隐藏：setUiHidden(true)（非角色页）立即 hide 并作废旧计划。
+     *
+     * 状态机只拿得到 [BubbleSync.Renderer]（show / hide），**没有任何**停止 TTS、
+     * 音频或 LLM 生成的能力：兜底/超时/隐藏都不会截断语音。
+     */
+    private val bubbleSync = BubbleSync(
+        clock = { SystemClock.elapsedRealtime() },
+        scheduler = object : BubbleSync.Scheduler {
+            override fun schedule(delayMs: Long, task: Runnable): BubbleSync.Cancellable {
+                main.postDelayed(task, delayMs.coerceAtLeast(0L))
+                return BubbleSync.Cancellable { main.removeCallbacks(task) }
+            }
+        },
+        renderer = object : BubbleSync.Renderer {
+            override fun show(jp: String, zh: String) {
+                sink?.bubble(jp, zh)
+            }
+
+            override fun hide() {
+                sink?.hideBubble()
+            }
+        },
+        logger = { msg -> Log.i(BUBBLE_TAG, msg) },
+    )
+
+    /** 气泡语音 id（Voice.speak 与 playFiller 共用），用于去重/忽略重复或旧代次 audio-end。 */
+    private val bubbleSpeechSeq = AtomicLong(0L)
+
+    private fun nextBubbleSpeechId(): Long = bubbleSpeechSeq.incrementAndGet()
+
+    /** 语音段真正进入队列（调用线程任意）。 */
+    private fun bubbleSpeechQueued(id: Long) {
+        main.post { bubbleSync.speechQueued(id) }
+    }
+
+    /**
+     * 语音段结束 = audio-end（AudioOut 播完 / 失败 / 被静音丢弃）。
+     * 必须在 Voice 的 finally 里、`pending` 递减并 notifyAll **之前**调用，保证主线程
+     * 队列里 speech-end 排在 runTurn 的 hold-end 之前。
+     */
+    private fun bubbleSpeechEnded(id: Long, hadAudio: Boolean) {
+        main.post { bubbleSync.speechEnded(id, hadAudio) }
+    }
+
+    private fun bubbleHoldBegin() {
+        main.post { bubbleSync.holdBegin() }
+    }
+
+    private fun bubbleHoldEnd() {
+        main.post { bubbleSync.holdEnd() }
+    }
+
+    /** 已在主线程就直接执行（保持与已入队主线程消息的先后关系），否则 post。 */
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
     }
 
     private fun setStage(text: String) {
@@ -645,8 +730,9 @@ object ConversationController {
     }
 
     private fun bubble(jp: String, zh: String) {
-        val s = sink ?: return
-        main.post { s.bubble(jp, zh) }
+        // Sink 未绑定时与旧行为一致：不显示、不进入状态机。
+        if (sink == null) return
+        main.post { bubbleSync.show(jp, zh) }
     }
 
     private fun motion(group: String) {
@@ -706,7 +792,23 @@ object ConversationController {
         }
     }
 
+    /**
+     * 一轮对话的气泡 hold 外壳：从入口（NL 提醒 / 意图直答 / 云端 / 本地流式）到最后一句
+     * 语音播完（各分支的 awaitIdle）整段持有，finally 必释放。流式多句之间的空档
+     * （上句 audio-end 已到、下句还在生成）holds>0，气泡不闪、不提前隐藏。
+     *
+     * 注意：这里只影响气泡生命周期，不改变 busy / generating / Voice 队列语义。
+     */
     private fun runTurn(ctx: Context, input: String, convCardId: String, remember: Boolean) {
+        bubbleHoldBegin()
+        try {
+            runTurnBody(ctx, input, convCardId, remember)
+        } finally {
+            bubbleHoldEnd()
+        }
+    }
+
+    private fun runTurnBody(ctx: Context, input: String, convCardId: String, remember: Boolean) {
         val t0 = SystemClock.elapsedRealtime()
         Log.i(TAG, "turn start: \"$input\" ${LlmSession.describe()}")
 
@@ -1229,6 +1331,7 @@ object ConversationController {
         val ctx = context.applicationContext
         val tapCardId = memoryCardId
         convo.execute {
+            bubbleHoldBegin()
             try {
                 val line: PersonaLine = if (head) LineBank.tapHead() else LineBank.tapBody()
                 val group = if (head) "TapHead" else "TapBody"
@@ -1254,6 +1357,7 @@ object ConversationController {
             } catch (t: Throwable) {
                 Log.e(TAG, "tapSpeak crashed", t)
             } finally {
+                bubbleHoldEnd()
         setGenerating(false)
                 setStage("")
                 busyFlag.set(false)
@@ -1261,7 +1365,11 @@ object ConversationController {
         }
     }
 
-    /** 停掉生成（不打断正在播的音频：TTS 队列会把这一句播完）。 */
+    /**
+     * 停掉生成（不打断正在播的音频：TTS 队列会把这一句播完）。
+     * 气泡不在 stop() 里立即隐藏：正在播的语音由 audio-end 收尾，刚显示的内容由
+     * 各流程 finally 的 hold-end（无语音则兜底）收尾；这里没有任何打断语音的动作。
+     */
     fun stop() {
         LlmSession.stop()
         CloudLlm.peek()?.stop()
@@ -1344,7 +1452,21 @@ object ConversationController {
     @Volatile
     private var lastLongPressHead = false
 
+    /**
+     * 长按气泡 hold 外壳：覆盖「语气词 / 兜底台词气泡 → 语音入队 → （可选）submit →
+     * LLM 生成」这段同步流程；后续 runTurn 有自己的 hold 接力，中间不会空档。
+     * finally 释放后若语气词还在播 / 生成还在跑，由 pending / 另一层 hold 兜住。
+     */
     fun longPressReaction(context: Context, head: Boolean) {
+        bubbleHoldBegin()
+        try {
+            longPressReactionBody(context, head)
+        } finally {
+            bubbleHoldEnd()
+        }
+    }
+
+    private fun longPressReactionBody(context: Context, head: Boolean) {
         val t0 = SystemClock.elapsedRealtime()
         val group = if (head) "TapHead" else "TapBody"
         val moodName = if (head) "shy" else "happy"
@@ -1606,7 +1728,12 @@ object ConversationController {
             val phrase = fillerPcm.keys.randomOrNull() ?: return null
             val pcm = fillerPcm[phrase] ?: return null
             val queuedAt = SystemClock.elapsedRealtime()
+            // 气泡通知：语气词进了播放队列（长按流程里 playFiller 先于 bubble() 调用，
+            // 所以状态机在 show 时会把这段在途语音自动对齐到新气泡）。
+            val speechId = nextBubbleSpeechId()
+            bubbleSpeechQueued(speechId)
             worker.execute {
+                var hadAudio = false
                 try {
                     // 纵深防御：未同意（且本次会话未放行）时绝不发声
                     if (!ComplianceSession.isAgreed(context.filesDir)) {
@@ -1628,6 +1755,7 @@ object ConversationController {
                     } finally {
                         runCatching { out.close() }
                     }
+                    if (playMs > 0L) hadAudio = true
                     Log.i(
                         TAG,
                         "filler played \"$phrase\" +${startedAt - queuedAt}ms(queue) " +
@@ -1635,6 +1763,9 @@ object ConversationController {
                     )
                 } catch (t: Throwable) {
                     Log.w(TAG, "filler play failed: ${t.message}")
+                } finally {
+                    // audio-end：AudioOut 返回（或提前失败/被静音丢弃）后通知气泡状态机。
+                    bubbleSpeechEnded(speechId, hadAudio)
                 }
             }
             return phrase
@@ -1735,7 +1866,12 @@ object ConversationController {
             }
             val myGen = ++speechGen
             synchronized(lock) { pending += segments.size }
+            // 气泡通知：本段语音真正进入队列。静音/空文本在上面已提前返回 → 不触发，
+            // 气泡状态机据此走无语音文本兜底。
+            val speechId = nextBubbleSpeechId()
+            bubbleSpeechQueued(speechId)
             worker.execute {
+                var hadAudio = false
                 try {
                     // 纵深防御：未同意（且本次会话未放行）时绝不发声
                     if (!ComplianceSession.isAgreed(context.filesDir)) {
@@ -1764,7 +1900,7 @@ object ConversationController {
                         }
                         // 单段失败不能拖垮整轮：记下来、继续下一段
                         try {
-                            speakSegment(context, tts, segment)
+                            if (speakSegment(context, tts, segment)) hadAudio = true
                         } catch (t: Throwable) {
                             Log.e(TAG, "segment failed: \"$segment\" (${segments.size} segs)", t)
                             main.post { sink?.status("语音失败：${t.message}") }
@@ -1775,6 +1911,11 @@ object ConversationController {
                     Log.e(TAG, "speak failed: \"$text\"", t)
                     main.post { sink?.status("语音失败：${t.message}") }
                 } finally {
+                    // 气泡 audio-end：本次 speak 的提示音 + 全部切段都结束（每段 playBlocking
+                    // 阻塞到真正播完/失败）之后才通知。必须放在 `pending` 递减与 notifyAll
+                    // 之前，保证主线程里 speech-end 先于 runTurn 的 hold-end。
+                    // 只发通知，不改变 pending / awaitIdle / speechGen 语义。
+                    bubbleSpeechEnded(speechId, hadAudio)
                     synchronized(lock) {
                         pending -= segments.size
                         if (pending < 0) pending = 0
@@ -1864,7 +2005,8 @@ object ConversationController {
             }
         }
 
-        private fun speakSegment(context: Context, tts: TtsEngine, segment: String) {
+        /** @return 本段是否真的把非空 PCM 送进 AudioOut 并正常返回（played，不一定完整到结尾）。 */
+        private fun speakSegment(context: Context, tts: TtsEngine, segment: String): Boolean {
             val t0 = SystemClock.elapsedRealtime()
             val result: SynthesisResult = tts.synthesize(segment)
             val synthMs = SystemClock.elapsedRealtime() - t0
@@ -1872,7 +2014,7 @@ object ConversationController {
                 Log.w(TAG, "synth empty (${result.note}): \"$segment\"")
                 // 静默失败检查（lead）：合成空结果时给用户一行提示，别让人以为"她没说话"
                 main.post { sink?.status("没合成出声音（${result.note}）") }
-                return
+                return false
             }
             val env = envelopeOf(result.pcm)
             var envMax = 0f
@@ -1919,6 +2061,7 @@ object ConversationController {
                     "env=${env.size}x${ENVELOPE_STEP_MS}ms envMax=$envMax " +
                     "play=${playMs}ms playWall=${playWall}ms",
             )
+            return true
         }
 
         /** 等 TTS 队列清空（含播放结束）。返回是否真的等到。 */
@@ -2045,6 +2188,11 @@ class Live2DSink(
 
     override fun bubble(jp: String, zh: String) {
         controller()?.say(jp, zh)
+    }
+
+    /** 气泡隐藏：只调 JS 的 __bubbleTts.hide()，不触碰 TTS / 生成。 */
+    override fun hideBubble() {
+        controller()?.hideBubble()
     }
 
     override fun status(text: String) {

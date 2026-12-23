@@ -69,6 +69,17 @@ class Live2DController internal constructor(private val web: WebView) {
         eval("window.vits && window.vits.sayAccum(${quote(jp)})")
     }
 
+    /**
+     * 隐藏气泡（由宿主气泡状态机在 audio-end / 无语音兜底 / 非角色页时调用）。
+     *
+     * `compat.js` 已接管 say/sayBi/sayAccum：app.js 里那个写死的 4200ms 自动隐藏
+     * 在同步调用期间被吞掉，改由这里调用 `window.__bubbleTts.hide()`。本方法只改
+     * DOM 显隐（加 `hidden`、清 `data-main` 与文本），**不停止任何语音/生成**。
+     */
+    fun hideBubble() {
+        eval("window.__bubbleTts && window.__bubbleTts.hide()")
+    }
+
     // ------------------------------------------------------------------
     // 口型 / 表情 / 动作 / 视图
     // ------------------------------------------------------------------
