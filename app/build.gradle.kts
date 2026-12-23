@@ -45,8 +45,8 @@ android {
         applicationId = "com.livetts.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.1"
+        versionCode = 4
+        versionName = "2.0.0"
 
         // arm64-v8a = real hardware, x86_64 = emulator (current gate).
         ndk {

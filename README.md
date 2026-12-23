@@ -26,6 +26,20 @@
 | 角色卡 `.lcard` 导入 / 切换（形象 + 台词 + 人格一起换） | ✅ |
 | 模型选择（可在 2B / 4B 之间切，默认选最快可用的） | ✅ |
 | 动画流畅度可调（60 / 45 / 30 fps） | ✅ |
+| **2.0.0：对齐鸿蒙 2.0.1** | |
+| 角色卡 v3：`language` / `viewHint` / `live2dHint`、双语 G2P 词典 | ✅ |
+| 外置 Live2D 模型库 + 卡↔模型绑定（`bindings.json`、`forCard.txt`、系统文件选择器导入） | ✅ |
+| 长程记忆 / 关系状态 / 每日日记（按卡隔离，可查看/删除） | ✅ |
+| 主动关怀（时段问候、随机小事件、安静时段） | ✅ |
+| 自然语言提醒（「明天早上八点叫我」「每天早上八点提醒我吃药」「取消…」） | ✅ |
+| 云端对话（OpenAI 兼容端点；默认本地，需自行配置并同意） | ✅ 可选 |
+| 联网智能工具（时间 / 算式 / 单位 / 天气 / 百科 / 汇率） | ✅ 可选 |
+| 隐私同意闸门 + 隐私政策 v2.0 / 用户协议 / AI 生成内容说明 | ✅ |
+| 首次启动引导（三屏 + 本地 / 联网二选一） | ✅ |
+| 常驻 AI 生成标识（按本机 / 云端回复切换）+ 首次 AI 语音提示（可关） | ✅ |
+| 中性默认人格（不内置角色）；人格编辑（按卡覆盖，可恢复默认） | ✅ |
+| 能力总览 + 静音 / 触摸互动 / 启动时恢复上次页面 | ✅ |
+| 气泡跟随 TTS 播放结束（不再 4.2 秒消失） | ✅ |
 
 真机实测（小米 15 / Snapdragon 8 Elite / Android 16，4B 模型）：
 
@@ -73,6 +87,16 @@ adb push qwen3.5-2b-q4km.gguf /sdcard/Android/data/com.livetts.android/files/mod
 
 放进去后**不用重启**：设置页有「重新扫描」。
 
+### 4. 外置 Live2D 模型（可选）
+
+角色卡可以只带人格/语音，不带 Live2D 模型。把含 `*.model3.json` 的**整个模型目录**用
+「设置 → 角色形象 → Live2D 模型库 → 导入模型文件夹…」导入（系统文件选择器，按目录复制进 App），
+或放到 `Android/data/com.livetts.android/files/live2d/<模型目录>/` 后点「重新扫描」。
+在库页里可以为当前卡绑定模型；卡内嵌的 Live2D 始终优先于绑定。
+应用会读取 `bindings.json`、`forCard.txt` 与卡上的 `live2dHint`（别名、动作组、参数签名、贴图数、推荐模型）
+给出推荐，只有高置信且唯一领先的候选才会自动绑定（标「待确认」），不会覆盖你手动选的绑定。
+详见 [docs/LIVE2D_LIBRARY_AND_BINDINGS.md](docs/LIVE2D_LIBRARY_AND_BINDINGS.md)。
+
 ---
 
 ## 构建
@@ -90,6 +114,10 @@ export JAVA_HOME=/path/to/jdk-21
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 # 没有角色资产时会自动打成「瘦包」（只含代码，体积约 100 MB）
+
+# 发布包（需要 local.properties 里配置 release 签名；未配置时回退 debug 签名）
+./gradlew assembleRelease -PlivettsSourceRoot=/path/to/liveTTS
+# 产物：app/build/outputs/apk/release/app-release.apk
 ```
 
 需要：
@@ -115,18 +143,22 @@ export JAVA_HOME=/path/to/jdk-21
 
 ## 网络行为
 
-这个 App 的核心功能全部离线。唯一会出网的是**可选的在线语音识别**：
+默认是**本地模式**：对话、语音、记忆都在本机处理，不联网。下面这些能力**默认关闭/未配置**，
+只有你主动开启或填写配置后才会出网；未同意隐私政策前不会发起任何网络请求。
 
 | 功能 | 域名 | 传什么 | 默认 | 能否关闭 |
 |---|---|---|---|---|
+| 云端对话 | 你自己填写的 OpenAI 兼容端点 | 对话文本 + 系统提示（人格、最近记忆/对话摘要、工具调用内容） | 关闭（本地模式） | 设置 → 云端对话：切回本地模式 / 清除配置与 Key |
+| 联网智能工具 | 天气（和风天气 / Open-Meteo 等）、百科（Wikipedia）、汇率（Frankfurter） | 查询词、城市名、货币对 | 关闭 | 设置 → 联网智能：总开关 / 单工具开关；按地区禁用部分境外源 |
 | 语音识别（在线） | Google 语音服务 | 你的语音 | **关闭**，需要你明确同意才启用 | 设置 → 语音输入 → 「仅离线」 |
 
-- 不启用语音输入时，**不发起任何网络请求**
-- 对话内容、语音输出、立绘、卡片内容**一律不出本机**
+- 云端 API Key 只存 Android Keystore（AES-256-GCM），不写入配置、日志、气泡或错误信息
+- 本地模式下对话内容、语音输出、立绘、卡片内容**一律不出本机**
 - 不做崩溃上报、不做统计
 - `ONNX Runtime` 自带的遥测在 Manifest 里被显式移除（`tools:node="remove"`）
 
-详见 [docs/network/NETWORK_POLICY.md](docs/network/NETWORK_POLICY.md)。
+详见 [docs/network/NETWORK_POLICY.md](docs/network/NETWORK_POLICY.md)（1.0 基线与云端/联网工具补充见
+[docs/release/RELEASE_NOTES_v2.0.0.md](docs/release/RELEASE_NOTES_v2.0.0.md)）。
 
 ---
 
@@ -138,6 +170,12 @@ export JAVA_HOME=/path/to/jdk-21
 | 卡内 TTS（`.ms`） | 角色卡里的语音是 MindSpore Lite 格式，本端走 ONNX，暂不支持 |
 | 卡内动作/表情映射 | 卡里没有对应动作组时按能力降级（只出气泡） |
 | `BATTERY` / `OPEN_APP` 意图 | 只识别不执行，日志里明确写 `skill not implemented yet` |
+| 一包两形态未拆分 | 2.0.0 仍是单个 APK（没有 local / cloud flavor）：云端相关代码都在包里，但默认本地模式，开启需手动同意并配置 |
+| 云端真实端点未做端到端验收 | 云端对话 / 联网智能工具用注入 fake 的单元测试与模拟器 UI（本地模式、未配置提示）验证过；没有用真实第三方服务与真实 Key 实测 |
+| 中文 / 多语言 TTS | 内置 ONNX 声线为日语（资产名 `hk416.*.onnx`，不是内置角色）；中文 G2P 词典已对齐，但没有中文声学模型；不支持的音素会整句回退为文字，不静默失败 |
+| 卡内 TTS（`.ms`）、3D / PMX 外观 | 不支持；Android 端忽略 `contents.anim`。Live2D 用卡内模型或外置模型库 |
+| 外置模型自动绑定为「待确认」 | 高置信唯一候选会自动绑定并直接加载（库页标「自动匹配 · 待确认」），切卡时没有弹窗二次确认；外置模型取景固定 `full` |
+| 外置模型库回落 | App 专属外部目录**实际不可读写**时（个别设备/模拟器）自动回落私有 `filesDir/live2d`，只能走「导入模型文件夹…」或 debug 的 `run-as` 放置；库页会标注「App 私有目录回落」 |
 
 ---
 
@@ -150,6 +188,11 @@ export JAVA_HOME=/path/to/jdk-21
 | [docs/ARCH.md](docs/ARCH.md) | 架构决策记录（ADR） |
 | [docs/assets/LCARD_SPEC.md](docs/assets/LCARD_SPEC.md) | 角色卡协议 |
 | [docs/network/NETWORK_POLICY.md](docs/network/NETWORK_POLICY.md) | 网络政策 |
+| [docs/COMPLIANCE_AND_ONBOARDING.md](docs/COMPLIANCE_AND_ONBOARDING.md) | 2.0.0：隐私闸门 / 法律全文 / AI 标识与首次语音提示 / 首次引导 / 中性默认人格 |
+| [docs/CAPABILITIES_AND_PERSONA.md](docs/CAPABILITIES_AND_PERSONA.md) | 2.0.0：人格编辑 / 能力总览 / 静音、触摸互动、启动恢复 |
+| [docs/BUBBLE_TTS_ANDROID.md](docs/BUBBLE_TTS_ANDROID.md) | 2.0.0：气泡跟随 TTS 播放结束 |
+| [docs/LIVE2D_LIBRARY_AND_BINDINGS.md](docs/LIVE2D_LIBRARY_AND_BINDINGS.md) | 2.0.0：外置 Live2D 模型库与卡↔模型绑定 |
+| [docs/release/RELEASE_NOTES_v2.0.0.md](docs/release/RELEASE_NOTES_v2.0.0.md) | 2.0.0 发布说明与验证记录 |
 | [docs/release/](docs/release/) | 开源合规：什么能进仓库、什么不能 |
 
 ---
