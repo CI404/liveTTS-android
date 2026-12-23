@@ -69,6 +69,10 @@ import com.livetts.android.core.LlmSession
 import com.livetts.android.core.persona.PersonaOverrides
 import com.livetts.android.core.SpeechInput
 import com.livetts.android.core.proactive.ProactiveController
+import com.livetts.android.core.live2d.AvatarTarget
+import com.livetts.android.live2d.AvatarLibrary
+import com.livetts.android.live2d.AvatarLoader
+import com.livetts.android.live2d.AvatarLog
 import com.livetts.android.live2d.Live2DController
 import com.livetts.android.live2d.Live2DPhase
 import com.livetts.android.live2d.Live2DSmoothnessRow
@@ -96,6 +100,7 @@ import com.livetts.android.core.compliance.ReplyEngine
 import com.livetts.android.reminder.ReminderResync
 import com.livetts.android.ui.LegalDoc
 import com.livetts.android.ui.LegalScreen
+import com.livetts.android.ui.Live2DModelsScreen
 import com.livetts.android.ui.OnboardingScreen
 import com.livetts.android.ui.CapabilityOverviewScreen
 import com.livetts.android.ui.PersonaEditScreen
@@ -172,6 +177,9 @@ enum class Screen(val parent: Screen?) {
 
     /** 三级：能力总览（有哪些能力、现在开/关了什么、在哪里改；从设置页进入） */
     CapabilityOverview(Settings),
+
+    /** 三级：Live2D 模型库（外置模型扫描/导入 + 当前角色卡的外观绑定；从设置页「角色形象」进入） */
+    Live2DModels(Settings),
 }
 
 /**
@@ -404,6 +412,10 @@ class MainActivity : ComponentActivity() {
         // 把上次选中的角色卡应用上（台词库 + 人格 + 记忆目录）；没有 active 卡就是中性默认人格
         val restoredCard = CardStore.applyActive(this)
         Log.i(TAG, "active card at boot: ${restoredCard?.id ?: "builtin"}")
+        // 外置 Live2D 模型库根目录（getExternalFilesDir(null)/live2d 或 filesDir/live2d）：启动即 mkdirs，
+        // 实际扫描/合并/自动匹配在 AvatarLoader 的工作线程里做（不占主线程）。
+        val live2dRoot = AvatarLibrary.root(applicationContext)
+        Log.i(AvatarLog.TAG, "library root ready: ${live2dRoot.absolutePath}")
         val report = probeBackend()
         report.forEach { Log.i(TAG, it) }
         bootReport.value = report
@@ -590,17 +602,9 @@ class MainActivity : ComponentActivity() {
                         onController = { c ->
                             live2d = c
                             live2dController = c
-                            // Phase 2：如果上次选的是角色卡，页面就绪后把卡内模型换上去
-                            // （controller 内部有"就绪前排队"，这里调用不会丢）
-                            val active = CardStore.active(context)
-                            if (active != null && active.live2dEntry != null) {
-                                Log.i(TAG, "boot: reload card model ${active.id}/${active.live2dEntry}")
-                                c.reloadModelFromCard(
-                                    active.id,
-                                    active.live2dEntry,
-                                    hint = active.viewHint,
-                                ) { ok -> Log.i(TAG, "boot card model reload: $ok") }
-                            }
+                            // 统一外观入口（boot）：后台线程同步模型库/合并绑定/自动匹配 → 解析有效外观
+                            // （卡内嵌 > 绑定模型 > 无）→ 调对应 reload。controller 内部有就绪前排队，不会丢。
+                            AvatarLoader.applyForActive(context, c, "boot")
                         },
                         onPhase = { p, text ->
                             phase = p
@@ -657,6 +661,18 @@ class MainActivity : ComponentActivity() {
 
                         Screen.PersonaEdit -> PersonaEditScreen(onBack = { screen.value = Screen.Settings })
 
+                        Screen.Live2DModels -> Live2DModelsScreen(
+                            onBack = { screen.value = Screen.Settings },
+                            onAvatarChanged = {
+                                val c = live2d
+                                if (c != null) {
+                                    AvatarLoader.applyForActive(context, c, "binding changed")
+                                } else {
+                                    AvatarLog.w("binding changed but Live2D controller not ready; will apply at next boot")
+                                }
+                            },
+                        )
+
                         Screen.CapabilityOverview -> CapabilityOverviewScreen(
                             onBack = { screen.value = Screen.Settings },
                             onOpenCloudLlm = { screen.value = Screen.CloudLlm },
@@ -668,6 +684,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenMemory = { screen.value = Screen.Memory },
                             onOpenLegal = { screen.value = Screen.Legal },
+                            onOpenLive2DModels = { screen.value = Screen.Live2DModels },
                         )
 
                         Screen.Settings -> SettingsScreen(
@@ -685,6 +702,7 @@ class MainActivity : ComponentActivity() {
                             onOpenLegal = { screen.value = Screen.Legal },
                             onOpenPersonaEdit = { screen.value = Screen.PersonaEdit },
                             onOpenCapabilities = { screen.value = Screen.CapabilityOverview },
+                            onOpenLive2DModels = { screen.value = Screen.Live2DModels },
                             selfTestLines = selfTestLines.value,
                             selfTestRunning = selfTestRunning.value,
                             onRunSelfTest = { runTtsSelfTest() },
@@ -808,6 +826,7 @@ class MainActivity : ComponentActivity() {
                 "legal" -> Screen.Legal
                 "personaedit", "persona" -> Screen.PersonaEdit
                 "capabilityoverview", "capabilities", "capability" -> Screen.CapabilityOverview
+                "live2dmodels", "live2d", "avatar", "library" -> Screen.Live2DModels
                 else -> null
             }
             if (target != null) {
@@ -903,11 +922,16 @@ class MainActivity : ComponentActivity() {
         }
         val cardWant = intent?.getStringExtra(EXTRA_DEBUG_CARD)
         if (!cardWant.isNullOrBlank()) {
+            val c = live2dController
             if (cardWant.trim().equals("builtin", ignoreCase = true)) {
                 CardStore.switchToBuiltin(this)
                 Log.i(TAG, "debug: card -> builtin, lines=${com.livetts.android.persona.LineBank.source()}")
-                live2dController?.reloadBuiltinModel { ok ->
-                    Log.i(TAG, "debug: builtin model restored ok=$ok")
+                if (c != null) {
+                    AvatarLoader.applyForActive(this, c, "debug.card=builtin") { r ->
+                        Log.i(TAG, "debug: avatar apply -> ${r.summary()}")
+                    }
+                } else {
+                    Log.w(TAG, "debug: live2d not ready, model not switched")
                 }
             } else {
                 val hit = CardStore.list(this).firstOrNull { it.id == cardWant.trim() }
@@ -921,16 +945,10 @@ class MainActivity : ComponentActivity() {
                             "persona=${ConversationController.personaSource()}, " +
                             "live2d=${hit.live2dEntry ?: "none"}",
                     )
-                    val c = live2dController
                     if (c != null) {
-                        if (hit.live2dEntry != null) {
-                            c.reloadModelFromCard(hit.id, hit.live2dEntry, hint = hit.viewHint) { ok ->
-                                Log.i(TAG, "debug: card model reload ok=$ok")
-                            }
-                        } else {
-                            c.reloadBuiltinModel { ok ->
-                                Log.i(TAG, "debug: card has no live2d, builtin restored ok=$ok")
-                            }
+                        // 与 boot / 设置页切卡 / 模型库绑定变更共用同一个外观解析入口
+                        AvatarLoader.applyForActive(this, c, "debug.card=${hit.id}") { r ->
+                            Log.i(TAG, "debug: avatar apply -> ${r.summary()}")
                         }
                     } else {
                         Log.w(TAG, "debug: live2d not ready, model not switched")
@@ -1651,6 +1669,7 @@ private fun SettingsScreen(
     onOpenLegal: () -> Unit,
     onOpenPersonaEdit: () -> Unit,
     onOpenCapabilities: () -> Unit,
+    onOpenLive2DModels: () -> Unit,
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
@@ -1765,35 +1784,37 @@ private fun SettingsScreen(
             CardStore.switchTo(context, card)
         }
         refreshCards()
-        // ---- 形象（Phase 2）：卡内 model3.json 走虚拟域加载；没有形象资源就保持内置 ----
+        // ---- 形象：统一走 AvatarLoader（卡内嵌 live2d > 绑定外置模型 > 无）；不自写加载分支 ----
         val c = live2d
+        val targetName = applied?.name ?: "默认人格"
         val personaNote = "下一轮回答会先重建 warm 快照（真机约 30 s，模拟器约 10 s）。"
-        when {
-            c == null -> {
-                cardStatus = "已切到 ${applied?.name ?: "默认人格"}：台词/人格已换；" +
-                    "Live2D 还没就绪，形象会在回到角色页时生效。"
-            }
-            applied == null -> {
-                c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: builtin model restored ok=$ok") }
-                cardStatus = "已切回默认：使用默认台词与人格，形象已清空。"
-            }
-            applied.live2dEntry == null -> {
-                c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: card has no live2d, builtin ok=$ok") }
-                cardStatus = "已切到 ${applied.name}：台词/人格已换；" +
-                    "这张卡没有形象资源，形象已清空。"
-            }
-            else -> {
-                Log.i(
-                    TAG,
-                    "switch: loading card model ${applied.id}/${applied.live2dEntry}",
-                )
-                c.reloadModelFromCard(
-                    cardId = applied.id,
-                    entry = applied.live2dEntry,
-                    hint = applied.viewHint,
-                ) { ok -> Log.i(TAG, "switch: card model reload ok=$ok") }
-                cardStatus = "已切到 ${applied.name}：台词/人格已换，形象" +
-                    "加载中（约 1~2 s）。$personaNote"
+        if (c == null) {
+            cardStatus = "已切到 $targetName：台词/人格已换；" +
+                "Live2D 还没就绪，形象会在回到角色页时生效。"
+            return
+        }
+        cardStatus = "已切到 $targetName：台词/人格已换，正在应用形象…"
+        AvatarLoader.applyForActive(context, c, "switch card=${applied?.id ?: "builtin"}") { r ->
+            val failed = r.error
+            cardStatus = if (failed != null) {
+                "已切到 $targetName：台词/人格已换；形象加载失败：$failed"
+            } else {
+                when (val t = r.target) {
+                    is AvatarTarget.Embedded -> {
+                        "已切到 $targetName：台词/人格已换，形象加载中（卡内 Live2D，约 1~2 s）。$personaNote"
+                    }
+                    is AvatarTarget.External -> {
+                        "已切到 $targetName：台词/人格已换，形象加载中（外部模型 ${r.modelName ?: t.modelId}" +
+                            (if (t.pendingConfirmation) " · 待确认" else "") + "，约 1~2 s）。$personaNote"
+                    }
+                    AvatarTarget.None -> {
+                        if (applied == null) {
+                            "已切回默认：使用默认台词与人格，形象已清空。"
+                        } else {
+                            "已切到 $targetName：台词/人格已换；这张卡没有可用外观（未绑定 Live2D 模型），形象已清空。"
+                        }
+                    }
+                }
             }
         }
     }
@@ -1928,6 +1949,20 @@ private fun SettingsScreen(
             SmallTitle("角色形象")
             Card {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // 外置 Live2D 模型库 + 当前角色卡绑定（导入/扫描/绑定/解除，三级页）
+                    BasicComponent(
+                        title = "Live2D 模型库",
+                        summary = "外置 Live2D 模型：导入模型文件夹、重新扫描、为当前角色卡绑定或解除外观",
+                        onClick = onOpenLive2DModels,
+                        endActions = {
+                            Icon(
+                                imageVector = MiuixIcons.Basic.ArrowRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        },
+                    )
+                    HorizontalDivider()
                     // A10 的"动画流畅度"（60/45/30fps，写 SharedPreferences，立刻生效不重建页面）
                     Live2DSmoothnessRow()
                     val genPrefs = context.getSharedPreferences("live2d_render", android.content.Context.MODE_PRIVATE)

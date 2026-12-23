@@ -2,6 +2,7 @@ package com.livetts.android.core
 
 import android.content.Context
 import android.util.Log
+import com.livetts.android.core.live2d.Live2dHint
 import com.livetts.android.core.memory.MemoryPrompt
 import com.livetts.android.core.persona.PersonaOverrides
 import com.livetts.android.persona.LineBank
@@ -76,6 +77,12 @@ object CardStore {
 
     ) {
         val isImportedOnDisk: Boolean get() = dir.isDirectory
+
+        /**
+         * 结构化的 `contents.live2dHint`（v3 匹配线索）。每次读取时解析这段很小的 JSON；
+         * 坏/空 → 空 hint（present=false），不改变 [live2dHint] 原始字符串的语义。
+         */
+        val live2dHintParsed: Live2dHint get() = Live2dHint.parse(live2dHint)
     }
 
     sealed interface ImportResult {

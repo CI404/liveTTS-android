@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.WebView
+import com.livetts.android.core.live2d.VirtualLive2D
 import org.json.JSONObject
 
 /**
@@ -218,6 +219,38 @@ class Live2DController internal constructor(private val web: WebView) {
         Log.i(TAG, "reloadModelFromCard: $url")
         reloadModel(url, hint, onResult)
     }
+
+    /**
+     * 切到外置模型库里的模型（卡 ↔ 模型绑定 / 自动匹配）。
+     *
+     * [modelId] 是库根下的模型目录名（`^[A-Za-z0-9._-]{1,64}$` 且非 `.`/`..`），[entry] 是扫描到的
+     * model3.json **相对模型目录**的入口文件名（如 `hk416.model3.json`）。
+     *
+     * URL 走虚拟域 `https://livetts.live2d/<modelId>/<entry>`，由 [Live2DView] 的
+     * `shouldInterceptRequest` 映射到 `<库根>/<modelId>/<entry>` 读盘（不发网络）。模型内引用的
+     * moc3 / 贴图 / 动作同样相对入口 URL 解析，自动落到同一虚拟域。
+     *
+     * [hint] 是**取景语义**（`full` / `bust`），不是模型名：JS 侧 `reloadModel(url, hint)` →
+     * `setViewHint`。外置库没有 per-model 取景元数据，默认 `full`（整幅可见，对任意比例模型最安全）；
+     * 非 `bust` 的值一律归一成 `full`。
+     */
+    fun reloadModelFromExternal(
+        modelId: String,
+        entry: String,
+        hint: String = "full",
+        onResult: ((Boolean) -> Unit)? = null,
+    ) {
+        val url = VirtualLive2D.buildUrl(modelId, entry)
+        if (url == null) {
+            AvatarLog.w("reloadModelFromExternal: invalid modelId/entry modelId='$modelId' entry='$entry'")
+            onResult?.invoke(false)
+            return
+        }
+        val safeHint = if (hint == "bust") "bust" else "full"
+        AvatarLog.i("reloadModelFromExternal: url=$url hint=$safeHint")
+        reloadModel(url, safeHint, onResult)
+    }
+
     /** No bundled character: reload the page to clear the previous card safely. */
     fun reloadBuiltinModel(onResult: ((Boolean) -> Unit)? = null) {
         eval("window.location.reload(); true", onResult = { onResult?.invoke(true) })

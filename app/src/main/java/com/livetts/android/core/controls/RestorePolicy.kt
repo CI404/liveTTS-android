@@ -25,6 +25,7 @@ object RestorePolicy {
         "Legal",
         "PersonaEdit",
         "CapabilityOverview",
+        "Live2DModels",
     )
 
     fun isRestorable(name: String?): Boolean = name != null && name in RESTORABLE_SCREENS

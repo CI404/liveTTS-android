@@ -52,6 +52,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.livetts.android.core.live2d.VirtualLive2D
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -100,6 +101,9 @@ fun Live2DView(
     // 虚拟域 https://livetts.card/<id>/<相对路径> 交给下面的 shouldInterceptRequest 读盘。
     // 不需要 INTERNET 权限：这是 WebView 内部请求拦截，不发网络。
     val cardRoot = remember { java.io.File(context.filesDir, "cards") }
+    // 外置 Live2D 模型库根（getExternalFilesDir(null)/live2d，回落 filesDir/live2d）。
+    // 外置模型经虚拟域 https://livetts.live2d/<modelId>/<相对路径> 交给拦截器读盘，不发网络。
+    val live2dLibraryRoot = remember { AvatarLibrary.root(context) }
     // targetFps <= 0 表示跟随「设置 / 动画流畅度」（默认 60fps）
     val settingsFps by Live2DRenderSettings.fpsState
     val fps = (if (targetFps > 0) targetFps else settingsFps).coerceIn(1, 120)
@@ -395,6 +399,11 @@ fun Live2DView(
                         request: WebResourceRequest,
                     ): WebResourceResponse? {
                         val url = request.url ?: return null
+                        // 外置模型库虚拟域（livetts.live2d）：与卡内虚拟域（livetts.card）分开关闭，
+                        // 映射规则/安全校验在纯函数 VirtualLive2D.resolve 里（JVM 单测覆盖）。
+                        if (url.scheme == "https" && url.host == VirtualLive2D.HOST) {
+                            return serveExternalModel(live2dLibraryRoot, url.pathSegments.orEmpty(), url.toString())
+                        }
                         if (url.scheme != "https" || url.host != CARD_HOST) return null
                         val segments = url.pathSegments.orEmpty()
                         if (segments.isEmpty()) {
@@ -703,6 +712,58 @@ private fun mimeFor(name: String): String {
 /** 404 响应 + 一行日志（页面侧会报错，但不会崩；日志里能看到到底是哪个 URL/路径）。 */
 private fun missing(url: String, why: String): WebResourceResponse {
     Log.w(Live2DController.TAG, "CARD 404 $url ($why)")
+    val headers = HashMap<String, String>()
+    headers["Access-Control-Allow-Origin"] = "*"
+    return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, null)
+}
+
+/**
+ * 外置模型虚拟域 `https://livetts.live2d/<modelId>/<相对路径>` 的响应构造。
+ * 路径解析/防穿越在 [VirtualLive2D.resolve]；这里只负责：拒绝→404 日志、文件不存在→404、
+ * 给 Cubism 所需的 MIME（`.moc3`=application/octet-stream）、ACAO `*`、`Cache-Control: no-cache`。
+ */
+private fun serveExternalModel(
+    root: java.io.File,
+    segments: List<String>,
+    url: String,
+): WebResourceResponse {
+    when (val resolved = VirtualLive2D.resolve(root, segments)) {
+        is VirtualLive2D.Resolved.Rejected -> {
+            val msg = "external 404 $url (${resolved.reason})"
+            if (resolved.reason.contains("traversal") || resolved.reason.contains("escapes")) {
+                AvatarLog.e(msg)
+            } else {
+                AvatarLog.w(msg)
+            }
+            return missingExternal()
+        }
+        is VirtualLive2D.Resolved.Allowed -> {
+            val target = resolved.target
+            if (!target.isFile) {
+                AvatarLog.w("external 404 $url (not found: ${target.absolutePath})")
+                return missingExternal()
+            }
+            return try {
+                val headers = HashMap<String, String>()
+                headers["Access-Control-Allow-Origin"] = "*"
+                headers["Cache-Control"] = "no-cache"
+                WebResourceResponse(
+                    mimeFor(target.name),
+                    null,
+                    200,
+                    "OK",
+                    headers,
+                    java.io.FileInputStream(target),
+                )
+            } catch (t: Throwable) {
+                AvatarLog.e("external read failed: $target", t)
+                missingExternal()
+            }
+        }
+    }
+}
+
+private fun missingExternal(): WebResourceResponse {
     val headers = HashMap<String, String>()
     headers["Access-Control-Allow-Origin"] = "*"
     return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, null)

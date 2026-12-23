@@ -19,6 +19,7 @@ class RestorePolicyTest {
         assertEquals("Character", RestorePolicy.HOME)
         assertEquals(Screen.Settings, Screen.PersonaEdit.parent)
         assertEquals(Screen.Settings, Screen.CapabilityOverview.parent)
+        assertEquals(Screen.Settings, Screen.Live2DModels.parent)
         assertEquals(Screen.Settings, Screen.Reminder.parent)
         assertEquals(Screen.Settings, Screen.Memory.parent)
         assertEquals(Screen.Settings, Screen.Proactive.parent)
@@ -33,6 +34,7 @@ class RestorePolicyTest {
         for (name in listOf(
             "Character", "Chat", "Settings", "Reminder", "Memory", "Proactive",
             "CloudLlm", "CloudToolsSettings", "Legal", "PersonaEdit", "CapabilityOverview",
+            "Live2DModels",
         )) {
             assertTrue("应可恢复：$name", RestorePolicy.isRestorable(name))
         }

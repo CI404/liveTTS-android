@@ -68,6 +68,7 @@ fun CapabilityOverviewScreen(
     onOpenReminder: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenLegal: () -> Unit,
+    onOpenLive2DModels: () -> Unit,
 ) {
     val context = LocalContext.current
     val filesDir = context.filesDir
@@ -249,6 +250,15 @@ fun CapabilityOverviewScreen(
 
             // ---------------- 2. 语音与互动 ----------------
             SmallTitle("语音与互动")
+            Card {
+                LinkRow(
+                    title = "Live2D 模型库",
+                    summary = "外置 Live2D 模型：导入模型文件夹、重新扫描、为当前角色卡绑定或解除外观。\n" +
+                        "模型保存在 App 专属外部目录（不随角色卡打包）；卡内嵌 live2d 始终优先于外部绑定。" +
+                        "自动匹配 / bindings.json 的待确认绑定在模型库页确认或解除。",
+                    onClick = onOpenLive2DModels,
+                )
+            }
             Card {
                 SwitchRow(
                     title = CapabilityText.TITLE_VOICE,
