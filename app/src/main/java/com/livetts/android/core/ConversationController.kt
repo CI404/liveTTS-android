@@ -11,6 +11,8 @@ import com.livetts.android.core.memory.MemoryEvents
 import com.livetts.android.core.memory.MemoryPrompt
 import com.livetts.android.core.memory.MemoryRecorder
 import com.livetts.android.core.memory.MemoryStore
+import com.livetts.android.core.nlreminder.NlReminderService
+import com.livetts.android.core.proactive.ProactiveUtterance
 import com.livetts.android.live2d.Live2DController
 import com.livetts.android.live2d.Live2DRenderSettings
 import com.livetts.android.persona.Intent
@@ -474,6 +476,48 @@ object ConversationController {
         applyRenderMode()
     }
 
+    /**
+     * 主动关怀是否可以开口：当前没有对话/播报、角色页可见、已有气泡接收方。
+     *
+     * 与鸿蒙 `VitsHost.isProactiveIdle()` 同口径：不打断正在进行的对话/播放，
+     * 也不在设置/对话/提醒页背后偷偷说话（那页看不到角色气泡）。
+     */
+    fun isProactiveIdle(): Boolean = !busyFlag.get() && !pausedByUi.get() && sink != null
+
+    /**
+     * 主动关怀台词：不打断正在进行的对话/播放；与 `IntentRouter` 直答走同一条「气泡 + 朗读」路径
+     * （气泡主行中文、副行日语；朗读按角色语言的 [ProactiveUtterance.text]），不写记忆/最近对话。
+     *
+     * @return true = 已受理（气泡已排队显示，朗读在 voice 队列里）；false = 忙/页面不可见/没接收方，本次丢弃。
+     */
+    fun sayProactive(context: Context, u: ProactiveUtterance): Boolean {
+        if (busyFlag.get() || pausedByUi.get() || sink == null) return false
+        if (!busyFlag.compareAndSet(false, true)) return false
+        val ctx = context.applicationContext
+        setStage("主动关怀")
+        convo.execute {
+            try {
+                bubble(u.textJa, u.textZh)
+                Voice.resetTurn()
+                resumeRenderingForSpeech()
+                Voice.speak(ctx, u.text)
+                Voice.awaitIdle(20_000)
+                Log.i(
+                    TAG,
+                    "[wire] proactive done: kind=${u.kind} slot=${u.slot} reason=${u.reason} " +
+                        "source=${u.source} eventId=${u.eventId}",
+                )
+            } catch (t: Throwable) {
+                Log.e(TAG, "proactive crashed", t)
+            } finally {
+                setGenerating(false)
+                setStage("")
+                busyFlag.set(false)
+            }
+        }
+        return true
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val convo = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "livetts-convo")
@@ -587,6 +631,40 @@ object ConversationController {
     private fun runTurn(ctx: Context, input: String, convCardId: String, remember: Boolean) {
         val t0 = SystemClock.elapsedRealtime()
         Log.i(TAG, "turn start: \"$input\" ${LlmSession.describe()}")
+
+        // ---- 0) 自然语言提醒 / 闹钟 / 日程（先在 IntentRouter 之前拦截）----
+        // 「下周二下午3点开会」没有「提醒」关键词，只有 NL 解析认得出；「明天下午3点天气怎么样」
+        // 不会被接管（none → 不拦截），继续走 IntentRouter → 天气直答。
+        // 命中后不进 LLM，气泡 + 朗读一句话确认/追问（与 IntentRouter 直答同一条路径）。
+        if (NlReminderService.shouldIntercept(input)) {
+            val nr = try {
+                NlReminderService.handle(ctx, input)
+            } catch (t: Throwable) {
+                Log.e(TAG, "nlreminder crashed", t)
+                bubble("ごめんね、うまくいかなかったわ。", "提醒助手出错了：${t.message}")
+                setStage("提醒失败")
+                Voice.resetTurn()
+                resumeRenderingForSpeech()
+                Voice.speak(ctx, "ごめんね、うまくいかなかったわ。")
+                Voice.awaitIdle(20_000)
+                return
+            }
+            Log.i(
+                TAG,
+                "nlreminder: action=${nr.action} handled=${nr.handled} ok=${nr.ok} " +
+                    "reason=${nr.reason} at=${nr.at} repeat=${nr.repeat}",
+            )
+            bubble(nr.confirmJa, nr.confirmText)
+            setStage("提醒")
+            Voice.resetTurn()
+            resumeRenderingForSpeech()
+            val speakStart = SystemClock.elapsedRealtime()
+            Voice.speak(ctx, nr.confirmJa)
+            Voice.awaitIdle(20_000)
+            lastTiming = "intent=nlreminder action=${nr.action} ok=${nr.ok} " +
+                "speak=${SystemClock.elapsedRealtime() - speakStart}ms total=${SystemClock.elapsedRealtime() - t0}ms"
+            return
+        }
 
         // ---- 1) 意图优先（命中就绝不进 LLM）----
         val intentT0 = SystemClock.elapsedRealtime()

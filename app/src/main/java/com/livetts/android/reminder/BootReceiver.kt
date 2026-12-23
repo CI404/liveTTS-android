@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.livetts.android.core.nlreminder.NlReminderService
 
 /**
  * 系统事件 → 重排。
@@ -43,6 +44,9 @@ class BootReceiver : BroadcastReceiver() {
                 var reOk = 0
                 for (p in future) if (ReminderScheduler.rescheduleOneShot(appContext, p)) reOk++
                 ReminderConfig.log("一次性提醒重排：future=${future.size} ok=$reOk expired=$expired")
+                // 自然语言创建的重复规则：保证每条都有未来排程（pending 或「再排」闹钟）
+                runCatching { NlReminderService.onBoot(appContext) }
+                    .onFailure { ReminderConfig.log("NL 重复提醒开机恢复异常：${it.message}") }
             } catch (t: Throwable) {
                 ReminderConfig.log("重排异常：${t.javaClass.simpleName} ${t.message}")
             } finally {

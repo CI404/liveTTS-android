@@ -63,6 +63,7 @@ import com.livetts.android.core.CardStore
 import com.livetts.android.core.Live2DSink
 import com.livetts.android.core.LlmSession
 import com.livetts.android.core.SpeechInput
+import com.livetts.android.core.proactive.ProactiveController
 import com.livetts.android.live2d.Live2DController
 import com.livetts.android.live2d.Live2DPhase
 import com.livetts.android.live2d.Live2DSmoothnessRow
@@ -76,6 +77,7 @@ import com.livetts.android.reminder.ReminderScheduler
 import com.livetts.android.tts.TtsDeviceSelfTest
 import com.livetts.android.ui.LivettsTheme
 import com.livetts.android.ui.MemoryScreen
+import com.livetts.android.ui.ProactiveSettingsScreen
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -129,6 +131,9 @@ enum class Screen(val parent: Screen?) {
 
     /** 三级：记忆与日记（从设置页进入；当前卡的状态 / 事实 / 摘要 / 最近 7 天日记） */
     Memory(Settings),
+
+    /** 三级：主动关怀（从设置页进入；问候/安静时段/随机小事件；对齐鸿蒙 2.0.1） */
+    Proactive(Settings),
 }
 
 /**
@@ -157,6 +162,12 @@ class MainActivity : ComponentActivity() {
     /** 提醒页的返回目标：设置页进入 → 回设置；点通知进入 → 回角色页 */
     private var reminderParent: Screen = Screen.Settings
 
+    /** 主动关怀：冷启问候只做一次，之后每次 onResume 走「回前台」 */
+    @Volatile
+    private var coldStartGreetDone = false
+    @Volatile
+    private var activityResumed = false
+
     /**
      * 外部注入的一句话（调试通道）。
      *
@@ -179,6 +190,12 @@ class MainActivity : ComponentActivity() {
         handleReminderIntent(intent)
         handleDebugIntent(intent)
         installReminderSayProvider()
+        // 主动关怀：读 files/proactive.json（坏 JSON/坏字段自动回落默认）；空闲判定接对话/页面状态
+        ProactiveController.init(filesDir)
+        // 空闲门：角色页可见 + 对话/播报空闲 + 有气泡接收方；任一不满足就不产出（不占坑）
+        ProactiveController.idleCheck = {
+            screen.value == Screen.Character && ConversationController.isProactiveIdle()
+        }
         // 生成期间保持动画（用户反馈"思考中人物定住"）：默认 20fps 降帧，可在设置里改回暂停
         run {
             val keep = getSharedPreferences("live2d_render", MODE_PRIVATE)
@@ -326,6 +343,8 @@ class MainActivity : ComponentActivity() {
 
                         Screen.Memory -> MemoryScreen(onBack = { screen.value = Screen.Settings })
 
+                        Screen.Proactive -> ProactiveSettingsScreen(onBack = { screen.value = Screen.Settings })
+
                         Screen.Settings -> SettingsScreen(
                             report = report,
                             onBack = { screen.value = Screen.Character },
@@ -335,6 +354,7 @@ class MainActivity : ComponentActivity() {
                                 reminderParent = Screen.Settings
                                 screen.value = Screen.Reminder
                             },
+                            onOpenProactive = { screen.value = Screen.Proactive },
                             selfTestLines = selfTestLines.value,
                             selfTestRunning = selfTestRunning.value,
                             onRunSelfTest = { runTtsSelfTest() },
@@ -350,6 +370,58 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         handleReminderIntent(intent)
         handleDebugIntent(intent)
+    }
+
+    /**
+     * 主动关怀（对齐鸿蒙 `Index.onPageShow/onPageHide/startForegroundTimer/stopForegroundTimer`）：
+     *  - 首次 onResume → 冷启问候；之后每次 onResume → 回前台问候（同一时段由 Proactive 去重）；
+     *  - 启动前台定时器（60 秒 tick）；onPause 立即停止 —— 只有 App 可见时才可能开口。
+     * 问候产物在后台线程算出，回到主线程交给 ConversationController.sayProactive（气泡 + 朗读；
+     * 对话/播放中或不在角色页会被丢弃，不打断、不占坑）。
+     */
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        if (!ProactiveController.isInitialized()) ProactiveController.init(filesDir)
+        val appCtx = applicationContext
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        // 立即试一次；Compose 的 sink 可能还没就绪（空闲门返回 false 不占坑），400ms 后再补一次
+        attemptProactiveGreet()
+        mainHandler.postDelayed({
+            if (activityResumed) attemptProactiveGreet()
+        }, 400L)
+        ProactiveController.startForegroundTimer(
+            getLang = { "ja" },
+            onUtterance = { u -> mainHandler.post { ConversationController.sayProactive(appCtx, u) } },
+        )
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        ProactiveController.stopForegroundTimer()
+        super.onPause()
+    }
+
+    /**
+     * 尝试一次主动问候：冷启（首次成功前每次都按冷启语义重试）/ 回前台（onResume 之后）。
+     * 产物在后台线程算出，回到主线程交给 [ConversationController.sayProactive]；空闲门/去重都在服务里。
+     */
+    private fun attemptProactiveGreet() {
+        val appCtx = applicationContext
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val cold = !coldStartGreetDone
+        Thread({
+            val u = try {
+                if (cold) ProactiveController.onColdStart("ja") else ProactiveController.onForeground("ja")
+            } catch (t: Throwable) {
+                Log.w(TAG, "proactive greet failed: ${t.message}")
+                null
+            }
+            if (u != null) {
+                coldStartGreetDone = true
+                mainHandler.post { ConversationController.sayProactive(appCtx, u) }
+            }
+        }, "livetts-proactive-greet").start()
     }
 
     /**
@@ -1148,6 +1220,7 @@ private fun SettingsScreen(
     onBack: () -> Unit,
     onOpenReminder: () -> Unit,
     onOpenMemory: () -> Unit,
+    onOpenProactive: () -> Unit,
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
@@ -1345,6 +1418,20 @@ private fun SettingsScreen(
                     title = "角色提醒",
                     summary = "由系统闹钟拉起通知，进程被杀也不影响",
                     onClick = onOpenReminder,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+            }
+            Card {
+                BasicComponent(
+                    title = "主动关怀",
+                    summary = "时段问候 · 随机小事件 · 安静时段；只在 App 可见时开口",
+                    onClick = onOpenProactive,
                     endActions = {
                         Icon(
                             imageVector = MiuixIcons.Basic.ArrowRight,
