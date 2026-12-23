@@ -75,6 +75,7 @@ import com.livetts.android.reminder.ReminderScreen
 import com.livetts.android.reminder.ReminderScheduler
 import com.livetts.android.tts.TtsDeviceSelfTest
 import com.livetts.android.ui.LivettsTheme
+import com.livetts.android.ui.MemoryScreen
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -101,7 +102,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 一级  角色页 Character   全屏 Live2D + 底部输入 + 轻点说话 / 长按进对话
  *   ├─ 二级 对话页 Chat     完整聊天记录（只有字，不出声）
  *   └─ 二级 设置页 Settings  ← 齿轮进入；原来首页那一堆设置卡片全在这
- *            └─ 三级 提醒页 Reminder
+ *            ├─ 三级 提醒页 Reminder
+ *            └─ 三级 记忆与日记 Memory  ← 当前卡的事实 / 摘要 / 状态 / 最近 7 天日记
  * ```
  *
  * [parent] 是返回目标：`BackHandler` 在二三级把返回键变成"回上一层"，
@@ -124,6 +126,9 @@ enum class Screen(val parent: Screen?) {
 
     /** 三级：提醒（从设置页进入） */
     Reminder(Settings),
+
+    /** 三级：记忆与日记（从设置页进入；当前卡的状态 / 事实 / 摘要 / 最近 7 天日记） */
+    Memory(Settings),
 }
 
 /**
@@ -319,10 +324,13 @@ class MainActivity : ComponentActivity() {
 
                         Screen.Reminder -> ReminderScreen(onBack = { screen.value = reminderParent })
 
+                        Screen.Memory -> MemoryScreen(onBack = { screen.value = Screen.Settings })
+
                         Screen.Settings -> SettingsScreen(
                             report = report,
                             onBack = { screen.value = Screen.Character },
                             live2d = live2d,
+                            onOpenMemory = { screen.value = Screen.Memory },
                             onOpenReminder = {
                                 reminderParent = Screen.Settings
                                 screen.value = Screen.Reminder
@@ -1139,6 +1147,7 @@ private fun SettingsScreen(
     report: List<String>,
     onBack: () -> Unit,
     onOpenReminder: () -> Unit,
+    onOpenMemory: () -> Unit,
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
@@ -1538,6 +1547,24 @@ private fun SettingsScreen(
                         color = colors.onSurfaceVariantSummary,
                     )
                 }
+            }
+
+            // ---------------- 记忆与日记（当前卡；鸿蒙 2.0.1 对齐）----------------
+            SmallTitle("记忆")
+            Card {
+                BasicComponent(
+                    title = "记忆与日记",
+                    summary = "查看她记住的事实、关系状态与最近 7 天日记；" +
+                        "只存在本机，可在面板里逐条删除或清空",
+                    onClick = onOpenMemory,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
             }
 
             SmallTitle("本地模型")

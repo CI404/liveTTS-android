@@ -5,6 +5,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.livetts.android.core.memory.CardHistory
+import com.livetts.android.core.memory.CardState
+import com.livetts.android.core.memory.MemoryEvents
+import com.livetts.android.core.memory.MemoryPrompt
+import com.livetts.android.core.memory.MemoryRecorder
+import com.livetts.android.core.memory.MemoryStore
 import com.livetts.android.live2d.Live2DController
 import com.livetts.android.live2d.Live2DRenderSettings
 import com.livetts.android.persona.Intent
@@ -188,6 +194,18 @@ object ConversationController {
     /** 当前人格来源（设置页显示用）。 */
     fun personaSource(): String = cardPersona?.let { "角色卡人格（${it.length} chars）" } ?: "内置 HK416 人格"
 
+    /**
+     * 当前对话归属的角色卡 id（记忆 / 状态 / 日记 / 最近对话都按它分目录）。
+     * 由 [CardStore.applyActive] 在冷启与切卡时同步设置；内置 HK416 用隐藏的 `.builtin`。
+     * 一轮开始时捕获到局部变量，回复途中切卡也只写回发起时那张卡。
+     */
+    @Volatile
+    private var memoryCardId: String = MemoryPrompt.BUILTIN_CARD_ID
+
+    fun setMemoryCardId(cardId: String?) {
+        memoryCardId = cardId?.trim()?.takeIf { it.isNotEmpty() } ?: MemoryPrompt.BUILTIN_CARD_ID
+    }
+
     private fun systemPromptFor(mode: NoThinkMode): String = systemCache.getOrPut(mode) {
         val card = cardPersona
         val base = PersonaPrompts.DEFAULT_PROMPT
@@ -329,15 +347,28 @@ object ConversationController {
     }
 
     /**
-     * user 段全文：`(情境)\n输入` + `/no_think`（默认）。
+     * user 段全文：`(情境)\n[记忆段]\n[最近对话段]\n输入` + `/no_think`（默认）。
      *
      * 与 [PersonaPrompts.buildUser] 逐字节相同，唯一区别是 [noThinkMode] 决定
      * 末尾的 `/no_think` 要不要 —— 那是 A/B 用的：native 拼的 `<think>\n\n</think>\n\n>`
      * 与 `/no_think` 可能重复，需要实测哪个才是"让模型不胡思乱想"的必要条件
      * （A11 记录过：删掉 `/no_think` 输出会崩成 `||| !`，所以默认必须保留）。
+     *
+     * @param memoryBlock `MemoryStore.promptBlock` 的结果（「关于用户的记忆：…」）；空串不注入
+     * @param historyBlock `CardHistory.promptBlock` 的结果（最近 2 轮）；空串不注入
+     *
+     * 记忆 / 历史按鸿蒙 §4.2 放在 user 前缀（情境 → 记忆 → 最近对话 → 用户文本），
+     * **不进 system**：system 是 warm KV 快照的边界，必须每轮逐字节一致。
+     * 两段合计预算由 [MemoryPrompt.fitBlocks] 兜底（≤241 字 / 估算 ≤300 token）。
      */
-    internal fun buildUserText(input: String, context: String): String {
-        val head = if (context.isEmpty()) "" else "($context)\n"
+    internal fun buildUserText(
+        input: String,
+        context: String,
+        memoryBlock: String = "",
+        historyBlock: String = "",
+    ): String {
+        val (mem, his) = MemoryPrompt.fitBlocks(memoryBlock, historyBlock)
+        val head = PersonaPrompts.buildUserPrefix(context, mem, his)
         val withSuffix = noThinkMode == NoThinkMode.BOTH || noThinkMode == NoThinkMode.USER_ONLY
         return if (withSuffix) head + input + PersonaPrompts.NO_THINK else head + input
     }
@@ -516,6 +547,14 @@ object ConversationController {
      * @param text 用户原话（中文/日语都行；意图层自己会判）
      */
     fun submit(context: Context, text: String) {
+        submit(context, text, remember = true)
+    }
+
+    /**
+     * @param remember 是否算作一轮真实用户对话（写最近对话 / 记忆 / 日记 / 状态）。
+     *   长按摸头 / 戳肩也走 LLM 链路，但按规范 §3.1 / §4.2 不计入、也不注入记忆与历史。
+     */
+    private fun submit(context: Context, text: String, remember: Boolean) {
         val input = text.trim()
         if (input.isEmpty()) return
         if (!busyFlag.compareAndSet(false, true)) {
@@ -524,10 +563,12 @@ object ConversationController {
             return
         }
         val ctx = context.applicationContext
+        // 在提交时捕获发起卡：回复途中切卡，落盘仍写回这张卡，不串到新卡。
+        val convCardId = memoryCardId
         setStage("思考中…")
         convo.execute {
             try {
-                runTurn(ctx, input)
+                runTurn(ctx, input, if (remember) convCardId else "", remember)
             } catch (t: Throwable) {
                 Log.e(TAG, "turn crashed", t)
                 setStage("这一轮出错了：${t.javaClass.simpleName}: ${t.message}")
@@ -543,7 +584,7 @@ object ConversationController {
         }
     }
 
-    private fun runTurn(ctx: Context, input: String) {
+    private fun runTurn(ctx: Context, input: String, convCardId: String, remember: Boolean) {
         val t0 = SystemClock.elapsedRealtime()
         Log.i(TAG, "turn start: \"$input\" ${LlmSession.describe()}")
 
@@ -619,10 +660,15 @@ object ConversationController {
                 "renderPause=$renderPauseEnabled contextMode=$contextMode",
         )
         val hm = buildUserContext()
-        val user = buildUserText(input, hm)
+        // 每轮从磁盘读本卡记忆 / 最近对话（小文件），用户删除后下一轮立即生效。
+        // 长按动作（remember=false）不注入，保持与鸿蒙长按路径一致。
+        val memBlock = if (remember) MemoryStore.promptBlock(ctx.filesDir, convCardId) else ""
+        val hisBlock = if (remember) CardHistory.promptBlock(ctx.filesDir, convCardId) else ""
+        val user = buildUserText(input, hm, memBlock, hisBlock)
         Log.i(
             TAG,
             "llm user part: contextChars=${hm.length} userChars=${user.length} " +
+                "memoryChars=${memBlock.length} historyChars=${hisBlock.length} " +
                 "mode=$contextMode noThink=$noThinkMode",
         )
         // 一次性打出**完整 prompt 的字节序列**（按 A9 的 native 模板重建）。
@@ -631,9 +677,20 @@ object ConversationController {
         // 落一份可对账的证据，格式与 PORT §2.4 一致。
         if (!promptDumpLogged) {
             promptDumpLogged = true
+            // 记忆 / 历史原文不写日志（规范 §6）：对账 dump 里只保留长度占位。
+            val dumpUser = if (remember && (memBlock.isNotEmpty() || hisBlock.isNotEmpty())) {
+                buildUserText(
+                    input,
+                    hm,
+                    if (memBlock.isEmpty()) "" else "<memory:${memBlock.length} chars>",
+                    if (hisBlock.isEmpty()) "" else "<history:${hisBlock.length} chars>",
+                )
+            } else {
+                user
+            }
             val prompt = buildString {
                 append("<|im_start|>system\n").append(system).append("<|im_end|>\n")
-                append("<|im_start|>user\n").append(user).append("<|im_end|>\n")
+                append("<|im_start|>user\n").append(dumpUser).append("<|im_end|>\n")
                 append("<|im_start|>assistant\n").append(ASSISTANT_PREFIX)
             }
             Log.i(TAG, "prompt chars=${prompt.length} bytes=<<<" +
@@ -774,20 +831,52 @@ object ConversationController {
             // 两次都不合格 → 用台词库兜底：日语台词保证"她一定会说话"，
             // 气泡副行用模型给出的中文（有就留着，没有才用台词库自带的）。
             // 绝不把旁白/独白留在气泡里，也绝不念它。
+            var fallbackLine: PersonaLine? = null
+            var fallbackZh = ""
             if (finalRaw.isNotEmpty() && isBadBilingualFormat(finalRaw)) {
                 val parsedBad = ReplyParser.parse(finalRaw, done = true)
                 val modelZh = parsedBad.zh.ifBlank {
                     if (!ReplyParser.hasKana(parsedBad.jp)) parsedBad.jp else ""
                 }
                 val line = LineBank.random()
+                fallbackLine = line
+                fallbackZh = modelZh.ifBlank { line.zh }
                 Log.w(
                     TAG,
                     "format fallback: both attempts malformed, LineBank key=${line.key} " +
                         "ja=\"${line.text}\" modelZh=\"$modelZh\" raw=<<<$finalRaw>>>",
                 )
-                bubble(line.text, modelZh.ifBlank { line.zh })
+                bubble(line.text, fallbackZh)
                 Voice.speak(ctx, line.text)
                 Voice.awaitIdle(30_000)
+            }
+            // ---- 一轮正常完成：落盘最近对话 → 记忆抽取/摘要 → 当天日记 → 角色状态 ----
+            // 只有在回复真的生成并播完之后才写；意图 / 无模型降级在更早的分支已 return，
+            // 长按（remember=false）不计入。写回提交时捕获的 convCardId，串不了新卡。
+            val finalReply = if (fallbackLine != null) {
+                // 与上面的兜底气泡同一份台词：用台词库那句当这次回复。
+                fallbackLine.text to fallbackZh
+            } else if (finalRaw.isNotEmpty()) {
+                val parsedFinal = ReplyParser.parse(finalRaw, done = true)
+                if (parsedFinal.isEmpty) {
+                    "" to ""
+                } else {
+                    normalizeBilingual(parsedFinal.jp, parsedFinal.zh)
+                }
+            } else {
+                "" to ""
+            }
+            if (remember && (finalReply.first.isNotEmpty() || finalReply.second.isNotEmpty())) {
+                val saved = MemoryRecorder.recordTurn(
+                    ctx.filesDir, convCardId, input, finalReply.first, finalReply.second,
+                )
+                if (saved) {
+                    // 只有当前仍展示这张卡时才通知面板刷新；旧卡已落盘，切回即可见。
+                    if (convCardId == memoryCardId) MemoryEvents.notifyChanged(convCardId)
+                    Log.i(TAG, "memory saved: card=$convCardId talk=${input.length} chars")
+                } else {
+                    Log.w(TAG, "memory save failed: card=$convCardId")
+                }
             }
             val llmMs = SystemClock.elapsedRealtime() - llmStart
             val total = SystemClock.elapsedRealtime() - t0
@@ -824,6 +913,7 @@ object ConversationController {
             return
         }
         val ctx = context.applicationContext
+        val tapCardId = memoryCardId
         convo.execute {
             try {
                 val line: PersonaLine = if (head) LineBank.tapHead() else LineBank.tapBody()
@@ -836,6 +926,9 @@ object ConversationController {
                 )
                 bubble(line.text, line.zh)
                 motion(group)
+                // 轻点台词也更新「最近心情」（来源与驱动 Live2D 的同一套词表）；不计对话轮数。
+                MemoryRecorder.observeMood(ctx.filesDir, tapCardId, line.text)
+                if (tapCardId == memoryCardId) MemoryEvents.notifyChanged(tapCardId)
                 Voice.resetTurn()
                 resumeRenderingForSpeech()
                 Voice.speak(ctx, line.text)
@@ -942,6 +1035,10 @@ object ConversationController {
         // 1) 立刻反应：动作/表情最先发（页面侧非阻塞），语气词从缓存播
         motion(group)
         mood(moodName)
+        // 最近心情 = 此刻驱动 Live2D 的同一个 mood 参数；不算用户对话，不写记忆 / 日记。
+        val pressCardId = memoryCardId
+        runCatching { CardState.observeMood(context.filesDir, pressCardId, moodName) }
+        if (pressCardId == memoryCardId) MemoryEvents.notifyChanged(pressCardId)
         val cachedFiller = Voice.playFiller(context)
         val filler = cachedFiller ?: "ん？"
         bubble(filler, if (filler == "ん？") "嗯？" else "嗯")
@@ -970,7 +1067,8 @@ object ConversationController {
         // 3) 后台走主链路：动作描述作为 user 文本（气泡只显示她的回复）
         val actionText = if (head) "（指揮官に頭を撫でられた）" else "（肩を叩かれた）"
         Log.i(TAG, "long-press -> llm action=\"$actionText\"")
-        submit(context, actionText)
+        // 长按动作不是用户说的话：走 LLM 但不计入对话计数 / 记忆 / 日记，也不注入记忆段。
+        submit(context, actionText, remember = false)
     }
 
     /** 当前模型/语音的一句话状态，给设置页用。 */

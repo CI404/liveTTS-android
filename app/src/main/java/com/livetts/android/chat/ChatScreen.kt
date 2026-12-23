@@ -41,6 +41,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.core.ConversationController
 import com.livetts.android.core.LlmSession
+import com.livetts.android.core.memory.MemoryEvents
+import com.livetts.android.core.memory.MemoryPrompt
+import com.livetts.android.core.memory.MemoryRecorder
+import com.livetts.android.core.memory.MemoryScope
 import com.livetts.android.persona.PersonaPrompts
 import com.livetts.android.persona.ReplyParser
 import top.yukonga.miuix.kmp.basic.Button
@@ -120,15 +124,25 @@ fun ChatScreen(onBack: () -> Unit) {
         streaming = ""
         running = true
         Log.i(TAG, "send: $text (${LlmSession.describe()})")
+        // 一轮开始时捕获当前卡：落盘写回这张卡；与角色页共用同一份记忆 / 历史注入。
+        val turnCardId = MemoryScope.cardId(context)
         // 与角色页共用同一份 system 实例（A9 快照按 system 建块，两个入口必须逐字节一致）
         val system = ConversationController.systemPrompt
         val calendar = java.util.Calendar.getInstance()
+        val (memoryBlock, historyBlock) = MemoryPrompt.blocksOf(context.filesDir, turnCardId)
         val user = PersonaPrompts.buildUser(
             text,
             PersonaPrompts.buildContext(
                 calendar.get(java.util.Calendar.HOUR_OF_DAY),
                 calendar.get(java.util.Calendar.MINUTE),
             ),
+            memoryBlock,
+            historyBlock,
+        )
+        Log.i(
+            TAG,
+            "chat prompt: card=$turnCardId memoryChars=${memoryBlock.length} " +
+                "historyChars=${historyBlock.length}",
         )
         val accepted = LlmSession.generate(system, user, listener = object : LlmSession.GenerateListener {
             override fun onPartial(text2: String) {
@@ -143,6 +157,16 @@ fun ChatScreen(onBack: () -> Unit) {
                 val parsed = ReplyParser.parse(result.raw, done = true)
                 val (showJp, showZh) = ConversationController.normalizeBilingual(parsed.jp, parsed.zh)
                 Log.i(TAG, "done: jp=\"$showJp\" zh=\"$showZh\" raw=<<<${result.raw}>>> stats=${result.stats}")
+                // 对话页只出字，但同样是一轮完成的用户对话：写最近对话 / 记忆 / 日记 / 状态。
+                // 这里在 LlmSession 的轮询线程上，落盘不占主线程；失败不影响气泡。
+                if (showJp.isNotEmpty() || showZh.isNotEmpty()) {
+                    val saved = MemoryRecorder.recordTurn(
+                        context.filesDir, turnCardId, text, showJp, showZh,
+                    )
+                    if (saved && turnCardId == MemoryScope.cardId(context)) {
+                        MemoryEvents.notifyChanged(turnCardId)
+                    }
+                }
                 main.post {
                     turns = turns + ChatTurn("HK416", showZh.ifEmpty { showJp }, showJp)
                     streaming = ""

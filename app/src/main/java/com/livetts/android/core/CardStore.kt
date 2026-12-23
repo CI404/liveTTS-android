@@ -2,6 +2,7 @@ package com.livetts.android.core
 
 import android.content.Context
 import android.util.Log
+import com.livetts.android.core.memory.MemoryPrompt
 import com.livetts.android.persona.LineBank
 import org.json.JSONObject
 import java.io.File
@@ -168,6 +169,8 @@ object CardStore {
         if (active == null) {
             LineBank.configure(null)
             ConversationController.setCardPersona(null)
+            // 内置人格也有自己的记忆 / 状态 / 日记（隔离在隐藏目录），不能沿用上一张卡。
+            ConversationController.setMemoryCardId(MemoryPrompt.BUILTIN_CARD_ID)
             Log.i(TAG, "applyActive: builtin persona + builtin lines")
             return null
         }
@@ -179,6 +182,8 @@ object CardStore {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
         ConversationController.setCardPersona(persona)
+        // 记忆 / 状态 / 日记 / 最近对话按卡目录隔离：冷启与切卡都在这里切换归属。
+        ConversationController.setMemoryCardId(active.id)
         Log.i(
             TAG,
             "applyActive: id=${active.id} name=${active.name} " +

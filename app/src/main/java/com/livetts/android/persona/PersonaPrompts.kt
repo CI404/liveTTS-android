@@ -186,18 +186,53 @@ object PersonaPrompts {
         if (withFewshot) system + fewshotTurns(system) else system
 
     /**
+     * 本轮 user 消息里、紧贴用户输入之前的动态前缀（对齐鸿蒙
+     * `PersonaEngine.buildUserPrefix(context, memoryBlock, historyBlock)`）。
+     *
+     * 顺序固定：情境 → 关于用户的记忆 → 最近的对话；空段整段省略，全空返回空串
+     * （此时 [buildUser] 与旧版逐字节一致）。每段各占一行并以 `\n` 结尾，所以：
+     *
+     * ```
+     * (今は午後。)\n关于用户的记忆：\n- 用户喜欢猫\n最近的对话（仅作参考）：\n用户：你好 → 她：你好呀\n
+     * ```
+     *
+     * 为什么这些动态内容全部放 user 而不放 system：system + few-shot 是 Android
+     * warm KV 快照的边界（`LlamaNative` 按 system 指纹缓存），放进 system 会让每轮
+     * 都重建快照；放 user 前缀则只多 prefill 这一小段。记忆段 ≤150 字、历史段 ≤90 字，
+     * 合计估算 ≤300 token（见 `MemoryPrompt`），不会挤爆 2048 上下文。
+     */
+    fun buildUserPrefix(context: String = "", memoryBlock: String = "", historyBlock: String = ""): String =
+        buildString {
+            if (context.isNotEmpty()) {
+                append('(').append(context).append(')').append('\n')
+            }
+            if (memoryBlock.isNotEmpty()) {
+                append(memoryBlock).append('\n')
+            }
+            if (historyBlock.isNotEmpty()) {
+                append(historyBlock).append('\n')
+            }
+        }
+
+    /**
      * 交给 `LlamaNative.generate(system, user)` 的 **user** 文本（JNI 默认路径）。
      *
-     * 结构（PORT §2.4，逐字节）：`(情境)\n` + 用户文本 + `/no_think`
+     * 结构（PORT §2.4 + ASSISTANT_MEMORY §4.2）：`(情境)\n` + 记忆段 + 最近对话段 +
+     * 用户文本 + `/no_think`
      *  - 情境（时间/天气）跟着本轮输入走，**不进 system**：system 恒定才能被快照复用，
      *    每轮往 system 里塞时间等于每轮全量重算。
      *  - 括号是**半角** `()`，`context` 自身以 `。` 结尾，所以是 `(今は…見えない。)\n`。
+     *  - [memoryBlock] / [historyBlock] 来自 `MemoryStore` / `CardHistory`，空串不注入；
+     *    没有记忆和历史时输出与旧版逐字节相同。
      *  - `/no_think` **紧贴**用户文本，中间没有空格。
      */
-    fun buildUser(userText: String, context: String = ""): String = buildString {
-        if (context.isNotEmpty()) {
-            append('(').append(context).append(')').append('\n')
-        }
+    fun buildUser(
+        userText: String,
+        context: String = "",
+        memoryBlock: String = "",
+        historyBlock: String = "",
+    ): String = buildString {
+        append(buildUserPrefix(context, memoryBlock, historyBlock))
         append(userText)
         append(NO_THINK)
     }
@@ -214,6 +249,8 @@ object PersonaPrompts {
         userText: String,
         system: String = DEFAULT_PROMPT,
         context: String = "",
+        memoryBlock: String = "",
+        historyBlock: String = "",
     ): String = buildString {
         append(FEWSHOT_USER)
         append(IM_END).append('\n')
@@ -221,7 +258,7 @@ object PersonaPrompts {
         append(buildFewshot(system))
         append(IM_END).append('\n')
         append(IM_START).append("user\n")
-        append(buildUser(userText, context))
+        append(buildUser(userText, context, memoryBlock, historyBlock))
     }
 
     /**
