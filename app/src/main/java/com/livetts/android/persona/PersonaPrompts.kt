@@ -85,6 +85,15 @@ object PersonaPrompts {
         "/no_think"
 
     /**
+     * 内置中性人格的「人设正文」：`あなたは親切で簡潔な会話相手。`
+     *
+     * 与 [DEFAULT_PROMPT] 第一行逐字相同。本地默认分支（ConversationController）把它作为人设本体，
+     * 双语格式 / `/no_think` / 防幻觉规则由 FORMAT_RULES 等程序段另行追加；人格编辑页在
+     * 「无卡人格且无 override」时预填的也是这句（= 实际生效的人设正文）。
+     */
+    const val NEUTRAL_PERSONA_BODY: String = "あなたは親切で簡潔な会話相手。"
+
+    /**
      * few-shot 的用户侧（PORT §2.1，逐字）。
      *
      * 只放一轮：实测 3 条 few-shot 会让小模型输出空内容（`ja="|||"`）或只剩标点。

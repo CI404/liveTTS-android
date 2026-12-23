@@ -16,6 +16,7 @@ import com.livetts.android.core.compliance.ComplianceSession
 import com.livetts.android.core.compliance.PrivacyConsent
 import com.livetts.android.core.compliance.ReplyEngine
 import com.livetts.android.core.cloud.InferenceMode
+import com.livetts.android.core.controls.UserControlsState
 import com.livetts.android.core.memory.CardHistory
 import com.livetts.android.core.memory.CardState
 import com.livetts.android.core.memory.MemoryEvents
@@ -26,10 +27,12 @@ import com.livetts.android.core.nlreminder.NlReminderService
 import com.livetts.android.core.proactive.ProactiveUtterance
 import com.livetts.android.live2d.Live2DController
 import com.livetts.android.live2d.Live2DRenderSettings
+import com.livetts.android.core.persona.PersonaOrigin
 import com.livetts.android.persona.Intent
 import com.livetts.android.persona.IntentRouter
 import com.livetts.android.persona.LineBank
 import com.livetts.android.persona.PersonaLine
+import com.livetts.android.persona.PersonaPromptAssembler
 import com.livetts.android.persona.PersonaPrompts
 import com.livetts.android.persona.ReplyParser
 import com.livetts.android.persona.TtsText
@@ -218,32 +221,56 @@ object ConversationController {
     }
 
     /**
-     * 卡内人格（`.lcard` 的 `persona.txt`）。null = 默认人格（无角色卡）。
+     * 当前生效人格正文：`override（trim 非空）> 卡内 persona.txt（trim 非空）> null（内置中性默认）`。
      *
-     * 由 [CardStore.applyActive] 在切卡时写入。切换会**清空 system 缓存**：
-     * system 变了 → A9 的 warm 快照失效 → 下一次生成本应重建（真机 ~33 s / 模拟器 ~10 s）。
-     * UI 上必须提示"正在重建人格"（设置页的卡切换文案），不能让用户以为卡死。
+     * 由 [CardStore.applyActive] 在冷启、切卡、人格编辑保存/恢复默认后写入最终文本
+     * （override 或卡人格；都没有则 null）。null = 默认人格（无角色卡 / 无卡人格 / 无 override）。
+     *
+     * 切换会**清空 system 缓存**：system 变了 → A9 的 warm 快照失效 → 下一次生成本应重建
+     * （真机 ~33 s / 模拟器 ~10 s）。UI 上必须提示"正在重建人格"（设置页的卡切换文案），
+     * 不能让用户以为卡死。native 侧按 system 字符串指纹拒绝旧快照；清空本层 `systemCache` 后
+     * 下一轮必然把新 system 交给 `LlmSession.generate`，所以不会复用旧人格的 KV。
      */
     @Volatile
     private var cardPersona: String? = null
 
-    fun setCardPersona(text: String?) {
+    /** 当前生效人格的来源（只影响展示文案；prompt 只认 [cardPersona] 文本）。 */
+    @Volatile
+    private var personaOrigin: PersonaOrigin = PersonaOrigin.DEFAULT
+
+    fun setCardPersona(text: String?, origin: PersonaOrigin = PersonaOrigin.CARD) {
         val next = text?.trim()?.takeIf { it.isNotEmpty() }
-        if (next == cardPersona) return
+        val effectiveOrigin = if (next == null) PersonaOrigin.DEFAULT else origin
+        if (next == cardPersona) {
+            // 文本没变（例如卡片人格恰好等于刚保存的 override）：不用清缓存，只更新来源标签。
+            personaOrigin = effectiveOrigin
+            Log.i(
+                TAG,
+                "card persona unchanged (${next?.length ?: 0} chars, source=$effectiveOrigin)",
+            )
+            return
+        }
         cardPersona = next
+        personaOrigin = effectiveOrigin
         systemCache.clear()
         Log.i(
             TAG,
-            "card persona -> ${if (next == null) "builtin" else "${next.length} chars"}；" +
-                "system 缓存已清空，下一轮会重建 warm 快照",
+            "card persona -> ${if (next == null) "builtin" else "${next.length} chars"}" +
+                " (source=$effectiveOrigin)；system 缓存已清空，下一轮会重建 warm 快照",
         )
     }
 
     /** 当前人格来源（设置页显示用）。 */
-    fun personaSource(): String = cardPersona?.let { "角色卡人格（${it.length} chars）" } ?: "默认台词/人格（无角色卡）"
+    fun personaSource(): String {
+        val p = cardPersona ?: return "默认台词/人格（无角色卡）"
+        return when (personaOrigin) {
+            PersonaOrigin.OVERRIDE -> "自定义人格（${p.length} chars）"
+            else -> "角色卡人格（${p.length} chars）"
+        }
+    }
 
     /**
-     * 云端对话用的人格文本：当前角色卡人格优先，否则内置默认人格。
+     * 云端对话用的人格文本：当前生效人格（override > 卡内人格）优先，否则内置默认人格。
      * 对应鸿蒙 `currentPersonaPrompt()`（personaOverride > DEFAULT_PROMPT）；格式/工具/安全段由云端 prompt 另加。
      */
     fun cloudPersonaPrompt(): String =
@@ -261,29 +288,21 @@ object ConversationController {
         memoryCardId = cardId?.trim()?.takeIf { it.isNotEmpty() } ?: MemoryPrompt.BUILTIN_CARD_ID
     }
 
+    /**
+     * system prompt = 固定格式规则 + 固定天气行 + 当前生效人格（override > 卡人格 > 内置中性默认）
+     * + 中性 few-shot。拼装逻辑抽在纯函数 [PersonaPromptAssembler] 里（JVM 单测直接断言三条路径逐字节结果）。
+     */
     private fun systemPromptFor(mode: NoThinkMode): String = systemCache.getOrPut(mode) {
-        val card = cardPersona
-        val base = PersonaPrompts.DEFAULT_PROMPT
-        val noThink = when (mode) {
-            NoThinkMode.SYSTEM_ONLY, NoThinkMode.NONE -> ""
-            else -> "\n" + PersonaPrompts.NO_THINK
-        }
-        if (card != null) {
-            // 卡内人格：正文直接用它（去掉 /no_think 的变体按 mode 处理，且不重复追加）。
-            // few-shot 固定中性示例（卡人格 + 角色化示例会互相打架，实测模型会直接复读示例）。
-            val body = if (mode == NoThinkMode.SYSTEM_ONLY || mode == NoThinkMode.NONE) {
-                card.removeSuffix(PersonaPrompts.NO_THINK).trimEnd()
-            } else {
-                card
-            }
-            val withNoThink =
-                if (body.contains(PersonaPrompts.NO_THINK)) body else body + noThink
-            FORMAT_RULES + WEATHER_LEAD + withNoThink + "\n" +
-                PersonaPrompts.fewshotTurns(card) + EXTRA_FEWSHOT_ACTION + EXTRA_FEWSHOT_ZH_INPUT
-        } else {
-            FORMAT_RULES + WEATHER_LEAD + PERSONA_BODY + noThink +
-                PersonaPrompts.fewshotTurns(base) + EXTRA_FEWSHOT_ACTION + EXTRA_FEWSHOT_ZH_INPUT
-        }
+        PersonaPromptAssembler.buildSystem(
+            effectivePersona = cardPersona,
+            stripNoThink = mode == NoThinkMode.SYSTEM_ONLY || mode == NoThinkMode.NONE,
+            formatRules = FORMAT_RULES,
+            weatherLead = WEATHER_LEAD,
+            defaultBody = PERSONA_BODY,
+            noThinkToken = PersonaPrompts.NO_THINK,
+            extraFewshotAction = EXTRA_FEWSHOT_ACTION,
+            extraFewshotZhInput = EXTRA_FEWSHOT_ZH_INPUT,
+        )
     }
 
     /**
@@ -300,7 +319,7 @@ object ConversationController {
      * 默认人格 / few-shot 变化后 system 必然不同 → 自动重建快照；切卡时 [setCardPersona] 清空本层
      * `systemCache`。这里改文案不会复用旧人格的 KV。
      */
-    private val PERSONA_BODY: String = "あなたは親切で簡潔な会話相手。"
+    private val PERSONA_BODY: String = PersonaPrompts.NEUTRAL_PERSONA_BODY
 
     /**
      * system **最前面**的硬格式规则（可判定的规则，不是风格建议）。
@@ -1529,12 +1548,28 @@ object ConversationController {
          * （m2w 占大头），长按后要等半秒才出声就不叫"立刻反应"了。
          */
         fun prefetchFillers(context: Context) {
+            // 静音：不预热、不预合成（"跳过 TTS 合成与播放"包括缓存语气词），也不置已预热标记，
+            // 以便取消静音后 warmVoice() 还能补上预合成。
+            if (UserControlsState.voiceMuted) {
+                Log.i(TAG, "filler prefetch skipped (voice muted)")
+                return
+            }
             if (fillerPrefetchStarted) return
             fillerPrefetchStarted = true
             worker.execute {
                 try {
+                    if (UserControlsState.voiceMuted) {
+                        fillerPrefetchStarted = false
+                        Log.i(TAG, "filler prefetch skipped in worker (voice muted)")
+                        return@execute
+                    }
                     val tts = ensureLocked(context)
                     for (phrase in FILLERS) {
+                        if (UserControlsState.voiceMuted) {
+                            fillerPrefetchStarted = false
+                            Log.i(TAG, "filler prefetch stopped (voice muted)")
+                            break
+                        }
                         if (fillerPcm.containsKey(phrase)) continue
                         val t0 = SystemClock.elapsedRealtime()
                         val r = tts.synthesize(phrase)
@@ -1562,6 +1597,12 @@ object ConversationController {
          * @return 选中的词；null = 缓存还没就绪（调用方退回实时合成）
          */
         fun playFiller(context: Context): String? {
+            // 静音：长按语气词也属于角色朗读 → 不取缓存、不排队、不播放。
+            // 返回 null 让调用方回落到 Voice.speak()，后者同样会被静音拦截（不会出声）。
+            if (UserControlsState.voiceMuted) {
+                Log.i(TAG, "filler skipped (voice muted)")
+                return null
+            }
             val phrase = fillerPcm.keys.randomOrNull() ?: return null
             val pcm = fillerPcm[phrase] ?: return null
             val queuedAt = SystemClock.elapsedRealtime()
@@ -1570,6 +1611,10 @@ object ConversationController {
                     // 纵深防御：未同意（且本次会话未放行）时绝不发声
                     if (!ComplianceSession.isAgreed(context.filesDir)) {
                         Log.w(TAG, "filler blocked: privacy not agreed")
+                        return@execute
+                    }
+                    if (UserControlsState.voiceMuted) {
+                        Log.i(TAG, "filler skipped in worker (voice muted): \"$phrase\"")
                         return@execute
                     }
                     // 长按的缓存语气词也是真正朗读：第一次出声前同样先播 AI 语音提示（同一 worker 串行）
@@ -1596,6 +1641,11 @@ object ConversationController {
         }
 
         fun ensureAsync(context: Context) {
+            // 静音：不建 TTS 引擎、不做 warmUp 合成（取消静音后下一次朗读或 warmVoice() 会按需创建）。
+            if (UserControlsState.voiceMuted) {
+                Log.i(TAG, "TTS warm-up skipped (voice muted)")
+                return
+            }
             if (engine != null || warming) return
             synchronized(lock) {
                 if (engine != null || warming) return
@@ -1603,6 +1653,10 @@ object ConversationController {
             }
             worker.execute {
                 try {
+                    if (UserControlsState.voiceMuted) {
+                        Log.i(TAG, "TTS warm-up skipped in worker (voice muted)")
+                        return@execute
+                    }
                     ensureLocked(context)
                 } catch (t: Throwable) {
                     createError = "${t.javaClass.simpleName}: ${t.message}"
@@ -1660,6 +1714,14 @@ object ConversationController {
         private var speechGen = 0
 
         fun speak(context: Context, jp: String) {
+            // ---- 静音唯一闸门（所有角色朗读路径：本地/云端回复、轻点/长按台词、主动问候、提醒台词、
+            // 意图直答、首次 AI 语音提示、语气词都会经过 speak / playFiller / maybePlayVoiceNotice）----
+            // 静音时不切句、不占 pending、不合成、不播放、不驱动口型；调用方的 awaitIdle() 立即返回，
+            // 对话 busy/generating 状态照常复位，气泡/历史/记忆记录不受影响。开关从下一次朗读起生效。
+            if (UserControlsState.voiceMuted) {
+                Log.i(TAG, "speak skipped (voice muted): \"$jp\"")
+                return
+            }
             val text = TtsText.normalize(jp)
             if (text.isEmpty()) return
             val segments = if (text.length <= TtsText.MAX_CHARS) {
@@ -1680,6 +1742,11 @@ object ConversationController {
                         Log.w(TAG, "speak blocked: privacy not agreed")
                         return@execute
                     }
+                    // 排队期间被静音：这一段还没开始合成 → 直接丢弃（finally 照常扣减 pending）。
+                    if (UserControlsState.voiceMuted) {
+                        Log.i(TAG, "speak skipped in worker (voice muted): \"$text\"")
+                        return@execute
+                    }
                     // **唯一发声队列**：所有经 ConversationController 的朗读（对话回复 / 点击台词 /
                     // 长按 / 主动问候 / 提醒台词 / 云端流式）都先走这里——首次真正出声前先播一次 AI 提示。
                     // 提示与本句在同一个 worker 上串行，不会并发叠音；提示不计入 turn 统计 / 口型。
@@ -1688,6 +1755,11 @@ object ConversationController {
                     for (segment in segments) {
                         if (myGen != speechGen) {
                             Log.i(TAG, "speak superseded (gen $myGen != $speechGen), drop \"${segment}\"")
+                            break
+                        }
+                        // 正在播的这一段不硬停；从下一段（下一次朗读）起生效，且不残留口型。
+                        if (UserControlsState.voiceMuted) {
+                            Log.i(TAG, "speak stopped (voice muted), drop \"${segment}\"")
                             break
                         }
                         // 单段失败不能拖垮整轮：记下来、继续下一段
@@ -1724,6 +1796,12 @@ object ConversationController {
          * 必须在 [worker] 线程调用（由 [speak] / [playFiller] 的队列任务调用，天然串行）。
          */
         private fun maybePlayVoiceNotice(context: Context): Boolean {
+            // 静音时首次提示也不播（"以下内容由人工智能生成"本身也是一次朗读），且不写 ai_voice_notice.txt；
+            // 取消静音后若尚未播过且开关开启，下一次真正朗读前仍会按原规则补播一次。
+            if (UserControlsState.voiceMuted) {
+                Log.i(TAG, "ai voice notice skipped (voice muted)")
+                return false
+            }
             val ctx = context.applicationContext
             val files = ctx.filesDir
             if (!PrivacyConsent.shouldPlayVoiceNotice(

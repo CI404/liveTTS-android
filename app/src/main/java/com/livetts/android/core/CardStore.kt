@@ -3,6 +3,7 @@ package com.livetts.android.core
 import android.content.Context
 import android.util.Log
 import com.livetts.android.core.memory.MemoryPrompt
+import com.livetts.android.core.persona.PersonaOverrides
 import com.livetts.android.persona.LineBank
 import org.json.JSONObject
 import java.io.File
@@ -158,20 +159,33 @@ object CardStore {
      *
      * - 台词库：[LineBank.configure] 传**卡目录**（它自己找 `<dir>/lines.json`；
      *   传 lines.json 文件路径会走"zip 条目"分支而失败）；
-     * - 人格：[ConversationController.setCardPersona] 读 `persona.txt`，system 变了
-     *   A9 的 warm 快照会在下一次生成时重建（真机 ~33 s / 模拟器 ~10 s）；
-     * - 没有 active 卡 → 全部回落到内置（[LineBank.configure] null + persona null）。
+     * - 人格：`override（filesDir/persona_overrides/<scope>.txt，trim 非空）> 卡内 persona.txt（trim 非空）
+     *   > 内置中性默认`（[PersonaOverrides]）。生效文本交给 [ConversationController.setCardPersona]，
+     *   system 变了 A9 的 warm 快照会在下一次生成时重建（真机 ~33 s / 模拟器 ~10 s）；
+     * - 没有 active 卡 → 台词回落到内置；人格仍可由默认作用域（`.default`）的 override 覆盖，
+     *   否则就是内置中性默认。
+     *
+     * 切卡天然隔离：每张卡的 override 存在以卡片 id 命名的独立文件里，互不影响。
      *
      * @return 生效的卡（null = 已切回内置）
      */
     fun applyActive(context: Context): Card? {
+        val filesDir = context.filesDir
         val active = active(context)
         if (active == null) {
             LineBank.configure(null)
-            ConversationController.setCardPersona(null)
+            val scope = PersonaOverrides.scopeForCard(null)
+            val override = PersonaOverrides.read(filesDir, scope)
+            val resolved = PersonaOverrides.resolveForController(override, null)
+            ConversationController.setCardPersona(resolved.text, resolved.origin)
             // 内置人格也有自己的记忆 / 状态 / 日记（隔离在隐藏目录），不能沿用上一张卡。
             ConversationController.setMemoryCardId(MemoryPrompt.BUILTIN_CARD_ID)
-            Log.i(TAG, "applyActive: builtin persona + builtin lines")
+            Log.i(
+                TAG,
+                "applyActive: builtin persona + builtin lines; " +
+                    "persona=${resolved.text?.let { "${it.length} chars" } ?: "default"} " +
+                    "source=${resolved.origin} scope=$scope",
+            )
             return null
         }
         if (active.anim != null) Log.i(TAG, "card=${active.id}: anim parsed but ignored on Android")
@@ -181,14 +195,19 @@ object CardStore {
             ?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() }
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-        ConversationController.setCardPersona(persona)
+        val scope = PersonaOverrides.scopeForCard(active.id)
+        val override = PersonaOverrides.read(filesDir, scope)
+        val resolved = PersonaOverrides.resolveForController(override, persona)
+        ConversationController.setCardPersona(resolved.text, resolved.origin)
         // 记忆 / 状态 / 日记 / 最近对话按卡目录隔离：冷启与切卡都在这里切换归属。
         ConversationController.setMemoryCardId(active.id)
         Log.i(
             TAG,
             "applyActive: id=${active.id} name=${active.name} " +
                 "lines=${active.linesFile?.name ?: "missing"} " +
-                "persona=${if (persona == null) "missing" else "${persona.length} chars"} " +
+                "persona=${resolved.text?.let { "${it.length} chars" } ?: "missing"} " +
+                "source=${resolved.origin} override=${override?.length ?: 0} " +
+                "cardPersona=${persona?.length ?: 0} scope=$scope " +
                 "linesSource=${LineBank.source()}",
         )
         return active

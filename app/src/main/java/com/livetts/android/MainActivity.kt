@@ -61,8 +61,12 @@ import java.io.File
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import com.livetts.android.core.CardStore
+import com.livetts.android.core.controls.ControlsStore
+import com.livetts.android.core.controls.RestorePolicy
+import com.livetts.android.core.controls.UserControlsState
 import com.livetts.android.core.Live2DSink
 import com.livetts.android.core.LlmSession
+import com.livetts.android.core.persona.PersonaOverrides
 import com.livetts.android.core.SpeechInput
 import com.livetts.android.core.proactive.ProactiveController
 import com.livetts.android.live2d.Live2DController
@@ -93,6 +97,8 @@ import com.livetts.android.reminder.ReminderResync
 import com.livetts.android.ui.LegalDoc
 import com.livetts.android.ui.LegalScreen
 import com.livetts.android.ui.OnboardingScreen
+import com.livetts.android.ui.CapabilityOverviewScreen
+import com.livetts.android.ui.PersonaEditScreen
 import com.livetts.android.ui.PrivacyGateScreen
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
@@ -160,6 +166,12 @@ enum class Screen(val parent: Screen?) {
 
     /** 三级：关于与法律条款（隐私政策 / 用户协议 / AI 生成内容说明全文；从设置页进入） */
     Legal(Settings),
+
+    /** 三级：人格编辑（按当前卡作用域的自定义人格 override；从设置页 → 角色卡 进入） */
+    PersonaEdit(Settings),
+
+    /** 三级：能力总览（有哪些能力、现在开/关了什么、在哪里改；从设置页进入） */
+    CapabilityOverview(Settings),
 }
 
 /**
@@ -188,6 +200,9 @@ class MainActivity : ComponentActivity() {
 
     /** 当前界面（一级默认角色页） */
     private val screen = mutableStateOf(Screen.Character)
+
+    /** Activity 重建时是否从 savedInstanceState 恢复了 MAIN 页面（有则以它为准，不重读盘上的「上次页面」） */
+    private var hadSavedInstanceState = false
 
     /** 常驻 Live2D 的控制器（composition 的 onController 里写入；调试通道用） */
     @Volatile
@@ -247,6 +262,19 @@ class MainActivity : ComponentActivity() {
         // 模型预载 / TTS 预热 / WebView——它们全部挪到同意之后的 startAfterConsent() 与 MAIN 组合里。
         // 这里只读本地标记（纯读盘），决定先显示闸门、首次引导还是主界面。
         PrivacyConsent.logger = { msg -> Log.w("LivettsPrivacy", msg) }
+        PersonaOverrides.logger = { msg -> Log.w("LivettsPersona", msg) }
+        ControlsStore.logger = { msg -> Log.w("LivettsControls", msg) }
+        // 三开关 + 上次页面：启动读盘进进程缓存（缺省/坏文件按默认值并记日志）；不涉及联网/模型/发声。
+        UserControlsState.load(filesDir)
+        // Activity 重建（旋转/深色已在 manifest 的 configChanges 里，不会重建）：优先恢复它保存的 MAIN 页面。
+        val savedScreen = savedInstanceState?.getString(STATE_SCREEN)
+        if (savedScreen != null) {
+            hadSavedInstanceState = true
+            screen.value = Screen.entries.firstOrNull { it.name == savedScreen } ?: Screen.Character
+            reminderParent = Screen.entries.firstOrNull {
+                it.name == savedInstanceState.getString(STATE_REMINDER_PARENT)
+            } ?: Screen.Settings
+        }
         phase.value = when (ComplianceSession.route(filesDir)) {
             com.livetts.android.core.compliance.AppRoute.GATE -> AppPhase.GATE
             com.livetts.android.core.compliance.AppRoute.ONBOARDING -> AppPhase.ONBOARDING
@@ -344,7 +372,9 @@ class MainActivity : ComponentActivity() {
         val seenOk = ComplianceSession.onUserFinishedOnboarding(filesDir)
         Log.i(TAG, "onboarding finished: mode=$mode seenWrite=$seenOk openSettings=$openSettings")
         screen.value = if (openSettings) Screen.Settings else Screen.Character
-        enterMain()
+        // 首次引导的落点是显式的（角色页 / 去设置导入），绝不拿盘上的「上次页面」覆盖它；
+        // 引导页本身也从不写入「上次页面」。
+        enterMain(allowRestore = false)
     }
 
     /**
@@ -391,9 +421,46 @@ class MainActivity : ComponentActivity() {
         }, "livetts-reminder-resync").start()
     }
 
-    /** 进入主界面（角色页）：处理同意前缓存的提醒/调试 intent，并在可见时启动主动关怀。 */
-    private fun enterMain() {
+    /**
+     * 进入主界面：先按「启动恢复」规则决定初始页面，再处理同意前缓存的提醒/调试 intent
+     * （intent 的显式目标优先于恢复结果），最后在可见时启动主动关怀。
+     *
+     * 启动恢复只在**本进程首次进入 MAIN** 时判定一次（[restoreConsumedInProcess]）；
+     * Activity 重建走 savedInstanceState（[hadSavedInstanceState]），不会重读盘覆盖用户当前页面。
+     * 隐私闸门 / 首次引导 / 闸门里的法律全文从不写入「上次页面」，所以永远先于恢复。
+     *
+     * @param allowRestore false = 本次进入 MAIN 有显式目标（首次引导完成后的角色页 / 去设置导入）
+     */
+    private fun enterMain(allowRestore: Boolean = true) {
         phase.value = AppPhase.MAIN
+        if (!restoreConsumedInProcess) {
+            val enabled = UserControlsState.restoreLastScreen
+            val shouldRestore = RestorePolicy.shouldRestoreFromDisk(
+                enabled = enabled,
+                hasSavedInstanceState = hadSavedInstanceState,
+                restoreConsumedInProcess = restoreConsumedInProcess,
+                explicitTarget = !allowRestore,
+            )
+            if (shouldRestore) {
+                val stored = UserControlsState.lastScreenForRestore(filesDir)
+                val restoredName = RestorePolicy.targetName(stored, enabled = true)
+                val target = restoredName?.let { name -> Screen.entries.firstOrNull { it.name == name } }
+                if (target != null) {
+                    Log.i(TAG, "restore last screen: \"${stored ?: ""}\" -> ${target.name}")
+                    reminderParent = Screen.Settings
+                    screen.value = target
+                } else {
+                    Log.i(TAG, "restore last screen: none/invalid (\"${stored ?: ""}\") -> Character")
+                }
+            } else {
+                Log.i(
+                    TAG,
+                    "restore last screen skipped: enabled=$enabled savedState=$hadSavedInstanceState " +
+                        "consumed=$restoreConsumedInProcess explicitTarget=${!allowRestore}",
+                )
+            }
+            restoreConsumedInProcess = true
+        }
         while (pendingIntents.isNotEmpty()) {
             val i = pendingIntents.removeFirst()
             handleReminderIntent(i)
@@ -484,6 +551,12 @@ class MainActivity : ComponentActivity() {
                 // ConversationController 自己的"生成暂停"继续压着。
                 LaunchedEffect(current) {
                     ConversationController.setUiHidden(current != Screen.Character)
+                    // 「上次停留的页面」随页面切换落盘（只在 MAIN 的 MainShell 里跑；闸门/引导不在其中）。
+                    // 与「启动时恢复上次页面」开关无关：关闭时保留但忽略，重新开启后按最近一次停留页面恢复。
+                    if (RestorePolicy.isRestorable(current.name)) {
+                        val recorded = UserControlsState.recordLastScreen(context.filesDir, current.name)
+                        if (!recorded) Log.w(TAG, "record last screen failed: ${current.name}")
+                    }
                 }
 
                 // 调试（仅 debuggable）：每 2 s 把口型轨迹打一行 logcat（门禁 D/C 取证用）
@@ -534,14 +607,22 @@ class MainActivity : ComponentActivity() {
                             phaseText = text
                         },
                         onTapZone = { zone ->
-                            Log.i(TAG, "tap zone=$zone")
-                            ConversationController.tapSpeak(context, head = zone != "body")
+                            if (!UserControlsState.touchInteraction) {
+                                Log.i(TAG, "tap zone=$zone ignored (touch interaction disabled)")
+                            } else {
+                                Log.i(TAG, "tap zone=$zone")
+                                ConversationController.tapSpeak(context, head = zone != "body")
+                            }
                         },
                         onLongPressZone = { zone ->
                             // 长按 = 和角色互动（不导航！）。
                             // 用户明确否掉了"长按进对话"：完整对话只走右上角「对话」按钮。
-                            Log.i(TAG, "long-press zone=$zone (interaction, no navigation)")
-                            ConversationController.longPressReaction(context, head = zone != "body")
+                            if (!UserControlsState.touchInteraction) {
+                                Log.i(TAG, "long-press zone=$zone ignored (touch interaction disabled)")
+                            } else {
+                                Log.i(TAG, "long-press zone=$zone (interaction, no navigation)")
+                                ConversationController.longPressReaction(context, head = zone != "body")
+                            }
                         },
                     )
 
@@ -574,6 +655,21 @@ class MainActivity : ComponentActivity() {
                             onBack = { screen.value = Screen.Settings },
                         )
 
+                        Screen.PersonaEdit -> PersonaEditScreen(onBack = { screen.value = Screen.Settings })
+
+                        Screen.CapabilityOverview -> CapabilityOverviewScreen(
+                            onBack = { screen.value = Screen.Settings },
+                            onOpenCloudLlm = { screen.value = Screen.CloudLlm },
+                            onOpenCloudTools = { screen.value = Screen.CloudToolsSettings },
+                            onOpenProactive = { screen.value = Screen.Proactive },
+                            onOpenReminder = {
+                                reminderParent = Screen.Settings
+                                screen.value = Screen.Reminder
+                            },
+                            onOpenMemory = { screen.value = Screen.Memory },
+                            onOpenLegal = { screen.value = Screen.Legal },
+                        )
+
                         Screen.Settings -> SettingsScreen(
                             report = bootReport.value,
                             onBack = { screen.value = Screen.Character },
@@ -587,6 +683,8 @@ class MainActivity : ComponentActivity() {
                             onOpenCloudLlm = { screen.value = Screen.CloudLlm },
                             onOpenCloudTools = { screen.value = Screen.CloudToolsSettings },
                             onOpenLegal = { screen.value = Screen.Legal },
+                            onOpenPersonaEdit = { screen.value = Screen.PersonaEdit },
+                            onOpenCapabilities = { screen.value = Screen.CapabilityOverview },
                             selfTestLines = selfTestLines.value,
                             selfTestRunning = selfTestRunning.value,
                             onRunSelfTest = { runTtsSelfTest() },
@@ -627,6 +725,16 @@ class MainActivity : ComponentActivity() {
         activityResumed = false
         ProactiveController.stopForegroundTimer()
         super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        // 只在 MAIN 记录当前页面：Activity 在同进程被重建 / 进程被回收后带 savedInstanceState 回来时，
+        // 以用户当时正在看的页为准（不重读盘上的「上次页面」，也不会把页面重置回存储值）。
+        if (phase.value == AppPhase.MAIN) {
+            outState.putString(STATE_SCREEN, screen.value.name)
+            outState.putString(STATE_REMINDER_PARENT, reminderParent.name)
+        }
+        super.onSaveInstanceState(outState)
     }
 
     /**
@@ -693,6 +801,13 @@ class MainActivity : ComponentActivity() {
                     reminderParent = Screen.Settings
                     Screen.Reminder
                 }
+                "memory" -> Screen.Memory
+                "proactive" -> Screen.Proactive
+                "cloudllm", "cloud" -> Screen.CloudLlm
+                "cloudtools", "cloudtoolssettings", "tools" -> Screen.CloudToolsSettings
+                "legal" -> Screen.Legal
+                "personaedit", "persona" -> Screen.PersonaEdit
+                "capabilityoverview", "capabilities", "capability" -> Screen.CapabilityOverview
                 else -> null
             }
             if (target != null) {
@@ -910,7 +1025,8 @@ class MainActivity : ComponentActivity() {
             "evening" -> "寝る前の挨拶をひとこと。"
             else -> "時間になったときのひとこと。"
         }
-        val system = PersonaPrompts.buildSystem(PersonaPrompts.DEFAULT_PROMPT)
+        // 与角色回复同一个人格来源（override > 卡人格 > 内置中性默认）：人格编辑立即影响提醒台词生成。
+        val system = PersonaPrompts.buildSystem(ConversationController.cloudPersonaPrompt())
         val calendar = java.util.Calendar.getInstance()
         val user = PersonaPrompts.buildUser(
             ask,
@@ -1054,6 +1170,17 @@ class MainActivity : ComponentActivity() {
          * 所以放大超时只是"最坏情况下多等一会儿"，不会阻塞 UI。
          */
         const val REMINDER_LINE_TIMEOUT_MS = 120_000L
+
+        /** Activity 重建时随 savedInstanceState 保存的当前页面 / 提醒页返回目标。 */
+        const val STATE_SCREEN = "livetts.state.screen"
+        const val STATE_REMINDER_PARENT = "livetts.state.reminder_parent"
+
+        /**
+         * 「启动时恢复上次页面」是否已在本进程做过一次判定。
+         * 冷启动（新进程）= false；本进程首次进入 MAIN 时判定一次后置 true，同进程 Activity 重建不再重读盘。
+         */
+        @Volatile
+        private var restoreConsumedInProcess = false
     }
 }
 
@@ -1522,6 +1649,8 @@ private fun SettingsScreen(
     onOpenCloudLlm: () -> Unit,
     onOpenCloudTools: () -> Unit,
     onOpenLegal: () -> Unit,
+    onOpenPersonaEdit: () -> Unit,
+    onOpenCapabilities: () -> Unit,
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
@@ -1719,6 +1848,23 @@ private fun SettingsScreen(
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // ---------------- 能力总览（靠上：用户一定要知道自己能开什么、能关什么、在哪里改） ----------------
+            SmallTitle("能力")
+            Card {
+                BasicComponent(
+                    title = "能力总览",
+                    summary = "有哪些能力、现在开/关了什么、在哪里改 —— 都在这里",
+                    onClick = onOpenCapabilities,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+            }
+
             SmallTitle("提醒")
             Card {
                 BasicComponent(
@@ -1912,6 +2058,34 @@ private fun SettingsScreen(
                         fontSize = 11.sp,
                         color = colors.onSurfaceVariantSummary,
                     )
+                    // 当前作用域的自定义人格（override）与当前卡人格；从编辑页返回本页会重新组合并重读。
+                    run {
+                        val editCard = cards.firstOrNull { it.id == activeId }
+                        val editCardPersona = editCard?.personaFile
+                            ?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() }
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                        val personaEditSummary = PersonaOverrides.summary(
+                            override = PersonaOverrides.read(
+                                context.filesDir,
+                                PersonaOverrides.scopeForCard(activeId),
+                            ),
+                            cardPersona = editCardPersona,
+                        )
+                        BasicComponent(
+                            title = "人格编辑",
+                            summary = "$personaEditSummary · 自定义人格只覆盖当前角色卡（无卡时覆盖默认人格），不改角色卡文件",
+                            onClick = onOpenPersonaEdit,
+                            endActions = {
+                                Icon(
+                                    imageVector = MiuixIcons.Basic.ArrowRight,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            },
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    }
                     if (cardStatus != null) {
                         Text(
                             text = cardStatus!!,
