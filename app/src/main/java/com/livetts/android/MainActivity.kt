@@ -1261,17 +1261,17 @@ private fun SettingsScreen(
         val personaNote = "下一轮回答会先重建 warm 快照（真机约 30 s，模拟器约 10 s）。"
         when {
             c == null -> {
-                cardStatus = "已切到 ${applied?.name ?: "内置 HK416"}：台词/人格已换；" +
+                cardStatus = "已切到 ${applied?.name ?: "默认人格"}：台词/人格已换；" +
                     "Live2D 还没就绪，形象会在回到角色页时生效。"
             }
             applied == null -> {
                 c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: builtin model restored ok=$ok") }
-                cardStatus = "已切回内置：台词/人格/形象都恢复成 HK416。"
+                cardStatus = "已切回默认：使用默认台词与人格，形象已清空。"
             }
             applied.live2dEntry == null -> {
                 c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: card has no live2d, builtin ok=$ok") }
                 cardStatus = "已切到 ${applied.name}：台词/人格已换；" +
-                    "这张卡没有形象资源，形象保持内置 HK416。"
+                    "这张卡没有形象资源，形象已清空。"
             }
             else -> {
                 Log.i(
@@ -1480,7 +1480,7 @@ private fun SettingsScreen(
                     val activeId = CardStore.activeId(context)
                     val activeName = cards.firstOrNull { it.id == activeId }?.name ?: activeId
                     Text(
-                        text = "当前：" + (activeName ?: "内置 HK416"),
+                        text = "当前：" + (activeName ?: "未选择角色卡（默认台词/人格）"),
                         fontSize = 13.sp,
                     )
                     Text(
@@ -1515,8 +1515,8 @@ private fun SettingsScreen(
                         )
                     }
                     BasicComponent(
-                        title = "内置 HK416",
-                        summary = if (activeId == null) "使用中（内置台词 + 内置人格）" else "切回内置人格/台词",
+                        title = "默认（不使用角色卡）",
+                        summary = if (activeId == null) "使用中（默认台词 + 默认人格 · 无形象）" else "切回默认台词/人格（清空形象）",
                         onClick = { if (activeId != null) switchCard(null) },
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

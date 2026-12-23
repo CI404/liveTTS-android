@@ -170,7 +170,7 @@ object ConversationController {
     val systemPrompt: String get() = systemPromptFor(noThinkMode)
 
     /**
-     * 卡内人格（`.lcard` 的 `persona.txt`）。null = 内置 HK416 人格。
+     * 卡内人格（`.lcard` 的 `persona.txt`）。null = 默认人格（无角色卡）。
      *
      * 由 [CardStore.applyActive] 在切卡时写入。切换会**清空 system 缓存**：
      * system 变了 → A9 的 warm 快照失效 → 下一次生成本应重建（真机 ~33 s / 模拟器 ~10 s）。
@@ -192,11 +192,11 @@ object ConversationController {
     }
 
     /** 当前人格来源（设置页显示用）。 */
-    fun personaSource(): String = cardPersona?.let { "角色卡人格（${it.length} chars）" } ?: "内置 HK416 人格"
+    fun personaSource(): String = cardPersona?.let { "角色卡人格（${it.length} chars）" } ?: "默认台词/人格（无角色卡）"
 
     /**
      * 当前对话归属的角色卡 id（记忆 / 状态 / 日记 / 最近对话都按它分目录）。
-     * 由 [CardStore.applyActive] 在冷启与切卡时同步设置；内置 HK416 用隐藏的 `.builtin`。
+     * 由 [CardStore.applyActive] 在冷启与切卡时同步设置；默认人格（无角色卡） 用隐藏的 `.builtin`。
      * 一轮开始时捕获到局部变量，回复途中切卡也只写回发起时那张卡。
      */
     @Volatile

@@ -528,6 +528,12 @@ private fun runSelfCheck(controller: Live2DController) {
         try {
             val o = JSONObject(json)
             val frames = o.optInt("frames", -1)
+            // 非角色页（设置/对话/提醒）渲染本来就是暂停的（paused=true, tickerRunning=false）：
+            // 这时 frames=0 是正常的，不能据此判"口型驱动没挂上"（真机在设置页切卡时误报过）。
+            if (o.optBoolean("paused", false)) {
+                Log.i(Live2DController.TAG, "PROBE paused，跳过口型驱动自检（frames=$frames）")
+                return@probeInfo
+            }
             if (frames <= 0) {
                 Log.e(
                     Live2DController.TAG,

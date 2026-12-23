@@ -12,7 +12,7 @@ import java.time.temporal.ChronoUnit
  *
  * 布局与鸿蒙 2.0.1 一致：`<filesDir>/cards/<cardId>/{memory,state,diary,history}.json`。
  * Android 的 `CardStore` 本来就把导入卡放在 `filesDir/cards/<id>/`，所以这里不需要
- * 额外迁移；没有活动卡（内置 HK416）时使用 [MemoryPrompt.BUILTIN_CARD_ID] 这个隐藏目录。
+ * 额外迁移；没有活动卡（默认人格（无角色卡））时使用 [MemoryPrompt.BUILTIN_CARD_ID] 这个隐藏目录。
  *
  * 约定（与 docs/ASSISTANT_MEMORY.md §2 对齐）：
  *  - 写：先写 `*.json.tmp` 再 rename；个别文件系统 rename 覆盖失败时退回 unlink + rename。

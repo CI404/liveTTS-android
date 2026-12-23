@@ -32,7 +32,7 @@ import java.io.File
 object MemoryPrompt {
 
     /**
-     * 没有活动角色卡时（内置 HK416）的记忆归属目录。
+     * 没有活动角色卡时（默认人格（无角色卡））的记忆归属目录。
      * 前导点让 `CardStore.list()` 自然跳过它，且 `.lcard` 的 id 规则 `[a-z0-9_-]` 不可能生成这个 id。
      */
     const val BUILTIN_CARD_ID: String = ".builtin"

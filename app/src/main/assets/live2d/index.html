@@ -37,6 +37,11 @@
      实际位置由 probe.js 用 `innerHeight - 气泡高度` 换算成 px 写 style.top；这里是 no-JS 兜底。
      宽度收到 64vw（左右各 18% 安全边），避开右上角「对话 / 设置」按钮。 */
   #bubble { top: 6.5%; bottom: auto; max-width: 64vw; }
+  #loading { position: fixed; }
+  /* ↑ 空状态提示（无角色卡）走 #loading：资产 style.css 里它是 position:absolute，
+     而 #stage 改 fixed 后 html/body 高为 0，bottom:12% 会解析成 0（真机 computedBottom=-144px，提示跑到屏幕外）。
+     fixed 后百分比以视口为基准，提示才可见。 */
+
 </style>
 <script src="../web/lib/live2dcubismcore.min.js"></script>
 <script src="../web/lib/pixi.min.js"></script>
