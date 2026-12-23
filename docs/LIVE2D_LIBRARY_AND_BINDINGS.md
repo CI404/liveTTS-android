@@ -34,9 +34,13 @@
     .tmp-import-*           导入暂存目录（隐藏；成功后 rename，失败清理）
 ```
 
-- **库根**：`AvatarLibrary.root(context)` = `File(context.getExternalFilesDir(null) ?: context.filesDir, "live2d")`；
-  外部存储不可用时回落到 `/data/user/0/com.livetts.android/files/live2d/`（App 私有，用户无法直接放文件，只能走 SAF 导入）。
-  页面顶部会显示**当前真实绝对路径**，并标明是否回落。
+- **库根**：`AvatarLibrary.root(context)` 走纯 Kotlin 的 `Live2DRoot.choose(...)`：首选
+  `getExternalFilesDir(null)/live2d`，只有当该目录**实际可读写**（`mkdirs` 成功 + 写探针读回成功）时才使用；
+  若外部存储为 null、mkdir 失败、或目录存在但 App 读写被拒（例如某 AVD 上 `getExternalFilesDir(null)`
+  返回路径但 `canRead=false`、`mkdirs`/`models.json` 写入失败），回落到 `/data/user/0/com.livetts.android/files/live2d/`
+  （App 私有，用户无法直接放文件，只能走 SAF 导入或 debug 的 `run-as`）。回落首次会记一条
+  `LivettsAvatar: external live2d dir unusable: ...; fallback to ...` 警告。
+  页面顶部会显示**当前真实绝对路径**，并标明是否回落（「App 专属外部目录」/「App 私有目录回落」）。
 - 创建时机：同意隐私政策后的 `MainActivity.startAfterConsent()`、`Live2DView` 创建时、库管理页进入/扫描/导入时（均 `mkdirs`，失败记 `LivettsAvatar` 日志）。
 - **绑定文件**：`context.filesDir/live2d_bindings.json`（真机 `/data/user/0/com.livetts.android/files/live2d_bindings.json`）。
   Android 没有鸿蒙的 `files/cards/index.json`，所以**不照抄** `index.avatarBinding` 位置；App 自己读写这个 JSON，其他批次不读写它。

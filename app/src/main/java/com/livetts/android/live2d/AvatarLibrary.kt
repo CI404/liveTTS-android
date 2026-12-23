@@ -7,6 +7,7 @@ import com.livetts.android.core.live2d.AvatarBinding
 import com.livetts.android.core.live2d.BindingState
 import com.livetts.android.core.live2d.Live2DBindings
 import com.livetts.android.core.live2d.Live2DLibrary
+import com.livetts.android.core.live2d.Live2DRoot
 import com.livetts.android.core.live2d.Live2DLibrary.SkippedModel
 import com.livetts.android.core.live2d.VirtualLive2D
 import java.io.File
@@ -16,7 +17,8 @@ import java.time.Instant
  * 外置 Live2D 模型库的 Android 门面（负责真实路径、同步与绑定落盘；扫描/匹配/合并本身在
  * `core/live2d` 的纯 Kotlin 实现里）。
  *
- * 库根：`context.getExternalFilesDir(null)/live2d`，外部存储不可用时回落 `filesDir/live2d`。
+ * 库根：`context.getExternalFilesDir(null)/live2d`；外部存储不可用、**或实际不可读写**时回落
+ * `filesDir/live2d`（判断逻辑见纯 Kotlin 的 `Live2DRoot`：mkdirs + 写探针读回）。
  * 真机上就是 `/storage/emulated/0/Android/data/com.livetts.android/files/live2d/`，与
  * `lcard-import/`、模型文件同在 App 专属外部目录下（文件管理/USB/adb 可放入；Android 11+
  * 系统文件管理器可能限制访问 Android/data，可用下方 SAF 导入或 adb）。
@@ -36,19 +38,35 @@ object AvatarLibrary {
     @Volatile
     private var cachedSkipped: List<SkippedModel> = emptyList()
 
-    /** 模型库根目录（mkdirs）。 */
+    @Volatile
+    private var fallbackWarned: Boolean = false
+
+    /**
+     * 模型库根目录（mkdirs）。
+     *
+     * 外部目录「存在但不可读写」时回落私有目录：只在第一次回落时打一条警告，避免每次扫描刷屏。
+     */
     fun root(context: Context): File {
-        val base = context.getExternalFilesDir(null) ?: context.filesDir
-        val dir = File(base, ROOT_DIR)
+        val externalBase = runCatching { context.getExternalFilesDir(null) }.getOrNull()
+        val (dir, external) = Live2DRoot.choose(externalBase, context.filesDir)
+        if (!external && externalBase != null && !fallbackWarned) {
+            fallbackWarned = true
+            AvatarLog.w(
+                "external live2d dir unusable: ${File(externalBase, ROOT_DIR).absolutePath}; " +
+                    "fallback to ${dir.absolutePath}",
+            )
+        }
         if (!dir.isDirectory) {
-            val ok = runCatching { dir.mkdirs(); dir.isDirectory }.getOrDefault(false)
-            if (!ok) AvatarLog.e("library root mkdirs failed: ${dir.absolutePath}")
+            AvatarLog.e("library root mkdirs failed: ${dir.absolutePath}")
         }
         return dir
     }
 
     /** 是否正在使用 App 专属外部目录（false = 回落到 filesDir/live2d）。 */
-    fun usesExternalStorage(context: Context): Boolean = context.getExternalFilesDir(null) != null
+    fun usesExternalStorage(context: Context): Boolean = Live2DRoot.choose(
+        externalBase = runCatching { context.getExternalFilesDir(null) }.getOrNull(),
+        privateFilesDir = context.filesDir,
+    ).second
 
     fun cachedModels(): List<Live2DLibrary.Live2DModelInfo> = cachedModels.orEmpty()
 
