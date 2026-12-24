@@ -9,63 +9,29 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
 import java.util.Locale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.clickable
-import android.Manifest
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.livetts.android.chat.ChatScreen
 import com.livetts.android.core.ConversationController
 import java.io.File
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
 import com.livetts.android.core.CardStore
 import com.livetts.android.core.Live2DSink
 import com.livetts.android.core.LlmSession
 import com.livetts.android.core.SpeechInput
 import com.livetts.android.live2d.Live2DController
 import com.livetts.android.live2d.Live2DPhase
-import com.livetts.android.live2d.Live2DSmoothnessRow
 import com.livetts.android.live2d.Live2DView
 import com.livetts.android.nativellama.LlamaNative
 import com.livetts.android.persona.PersonaPrompts
@@ -75,43 +41,8 @@ import com.livetts.android.reminder.ReminderScreen
 import com.livetts.android.reminder.ReminderScheduler
 import com.livetts.android.tts.TtsDeviceSelfTest
 import com.livetts.android.ui.LivettsTheme
-import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.SmallTopAppBar
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/**
- * 界面的四个层级（A12 按用户意见重排）。
- *
- * ---------------------------------------------------------------------------
- * 信息架构（用户原话：角色界面才是一级，其它设置才该放到 2 到 3 级）
- * ---------------------------------------------------------------------------
- * ```
- * 一级  角色页 Character   全屏 Live2D + 底部输入 + 轻点说话 / 长按进对话
- *   ├─ 二级 对话页 Chat     完整聊天记录（只有字，不出声）
- *   └─ 二级 设置页 Settings  ← 齿轮进入；原来首页那一堆设置卡片全在这
- *            └─ 三级 提醒页 Reminder
- * ```
- *
- * [parent] 是返回目标：`BackHandler` 在二三级把返回键变成"回上一层"，
- * **一级不拦截**，保持系统的"退出 App"语义。这条是 lead 真机实测修过的 bug
- * （侧滑一下直接退出 App），别改回去。
- *
- * 为什么提醒页的父级是设置页：它的唯一入口在设置页（与旧首页一致）。
- * 但"点提醒通知进来"这条路径是例外 —— 那种情况返回应该回角色页，
- * 所以 [reminderParent] 是变量，不是常量。
- */
+/** Character hosts a persistent Live2D view. Libraries return to their caller. */
 enum class Screen(val parent: Screen?) {
     /** 一级：角色页（首页） */
     Character(null),
@@ -120,7 +51,7 @@ enum class Screen(val parent: Screen?) {
     Chat(Character),
 
     /** 二级：设置（齿轮进入） */
-    Settings(Character),
+    Settings(Character), Cards(Character), Models(Character),
 
     /** 三级：提醒（从设置页进入） */
     Reminder(Settings),
@@ -138,7 +69,7 @@ enum class Screen(val parent: Screen?) {
  */
 
 /** 本机系统语音识别不可用时的引导（用户选"用键盘自带的语音输入"，零代码方案）。 */
-private const val KEYBOARD_MIC_HINT =
+internal const val KEYBOARD_MIC_HINT =
     "这台手机的系统语音识别用不了；点输入框，用键盘上的麦克风键说话。"
 class MainActivity : ComponentActivity() {
 
@@ -150,6 +81,7 @@ class MainActivity : ComponentActivity() {
     private var live2dController: Live2DController? = null
 
     /** 提醒页的返回目标：设置页进入 → 回设置；点通知进入 → 回角色页 */
+    private var libraryParent = Screen.Character
     private var reminderParent: Screen = Screen.Settings
 
     /**
@@ -189,11 +121,26 @@ class MainActivity : ComponentActivity() {
         setContent {
             LivettsTheme {
                 val current = screen.value
+                val stateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 val context = LocalContext.current
+                val parent = when (current) {
+                    Screen.Reminder -> reminderParent
+                    Screen.Cards, Screen.Models -> libraryParent
+                    else -> current.parent
+                }
+                fun openLibrary(page: Screen) {
+                    libraryParent = current
+                    screen.value = page
+                }
+                val saveKey = remember(current) {
+                    if (current == Screen.Character || current == Screen.Chat)
+                        current.name + ":" + CardStore.activeId(context)
+                    else current.name
+                }
 
                 // 二级/三级返回上一级；一级（角色页）不拦截，交给系统（退出 App 语义）。
                 BackHandler(enabled = current != Screen.Character) {
-                    val target = if (current == Screen.Reminder) reminderParent else current.parent
+                    val target = parent
                     Log.i(TAG, "back: $current -> ${target ?: "system"}")
                     if (target != null) screen.value = target
                 }
@@ -270,7 +217,7 @@ class MainActivity : ComponentActivity() {
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     Live2DView(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(top = 54.dp),
                         hint = "full",
                         onController = { c ->
                             live2d = c
@@ -303,25 +250,30 @@ class MainActivity : ComponentActivity() {
                         },
                     )
 
+                    stateHolder.SaveableStateProvider(saveKey) {
                     when (current) {
                         Screen.Character -> CharacterOverlay(
                             phase = phase,
                             phaseText = phaseText,
                             stageText = stageText,
                             noModel = llmState.value == LlmSession.State.NO_MODEL,
+                            onOpenCards = { openLibrary(Screen.Cards) },
+                            onOpenModels = { openLibrary(Screen.Models) },
                             onOpenChat = { screen.value = Screen.Chat },
                             onOpenSettings = { screen.value = Screen.Settings },
                             onSubmit = { text -> ConversationController.submit(context, text) },
                         )
 
                         // 下面三页都自带不透明 Scaffold 背景，正好盖住 Live2D 层
-                        Screen.Chat -> ChatScreen(onBack = { screen.value = Screen.Character })
+                        Screen.Chat -> ChatScreen(onBack = { screen.value = Screen.Character }, onModels = { openLibrary(Screen.Models) })
 
                         Screen.Reminder -> ReminderScreen(onBack = { screen.value = reminderParent })
 
-                        Screen.Settings -> SettingsScreen(
+                        Screen.Settings, Screen.Cards, Screen.Models -> androidx.compose.runtime.key(current) { SettingsScreen(
+                            page = current,
+                            navigate = ::openLibrary,
                             report = report,
-                            onBack = { screen.value = Screen.Character },
+                            onBack = { screen.value = parent ?: Screen.Character },
                             live2d = live2d,
                             onOpenReminder = {
                                 reminderParent = Screen.Settings
@@ -330,7 +282,8 @@ class MainActivity : ComponentActivity() {
                             selfTestLines = selfTestLines.value,
                             selfTestRunning = selfTestRunning.value,
                             onRunSelfTest = { runTtsSelfTest() },
-                        )
+                        ) }
+                    }
                     }
                 }
             }
@@ -746,1019 +699,5 @@ class MainActivity : ComponentActivity() {
         const val REMINDER_LINE_TIMEOUT_MS = 120_000L
     }
 }
-
-// =====================================================================
-// 一级：角色页
-// =====================================================================
-
-/**
- * 角色页的**覆盖层**（一级界面）：右上角两个入口 + 底部一行矮输入 + 一行状态小字。
- *
- * 它自己**不持有 Live2D**：模型那一层在 `MainActivity.setContent` 里常驻，
- * 这里只画透明的前景控件。所以从对话页/设置页回来时 WebView 不会被重建 ——
- * 用户不会再看到「正在准备 WebView… / 模型就绪」那一套加载过程。
- *
- * 手势分工（用户反馈后的定稿）：
- *  - **轻点** = 说一句（LineBank 台词 + TTS + 口型 + 动作）；
- *  - **长按** = 就地互动（动作 + 情绪 + 气泡，**不导航**）；
- *  - 完整对话只走右上角「对话」按钮这一条明确入口。
- */
-@Composable
-private fun CharacterOverlay(
-    phase: Live2DPhase,
-    phaseText: String,
-    stageText: String,
-    noModel: Boolean = false,
-    onOpenChat: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onSubmit: (String) -> Unit,
-) {
-    val colors = MiuixTheme.colorScheme
-    val context = LocalContext.current
-    var draft by remember { mutableStateOf("") }
-
-    // ---------------- 语音输入（端侧识别，A12 最后一棒）----------------
-    // 设计：**点按开始 / 再点结束**（不用长按）。角色页长按已经是"互动"，再用长按会冲突。
-    val speechAvailable = remember { SpeechInput.isAvailable(context) }
-    var speechProbed by remember { mutableStateOf(SpeechInput.cachedLanguages()) }
-    var listening by remember { mutableStateOf(false) }
-    var speechHint by remember { mutableStateOf<String?>(null) }
-    var micDenied by remember { mutableStateOf(false) }
-    // 当前设备（小米 HyperOS）没有第三方可用的识别服务 → 按钮置灰；引擎保留以便其它设备可用
-    var asrUnusable by remember {
-        mutableStateOf(SpeechInput.markedUnusable(context) || !speechAvailable)
-    }
-    var showConsent by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        if (speechAvailable) {
-            SpeechInput.probeLanguages(context) { langs ->
-                speechProbed = langs
-                Log.i(TAG, "speech languages: ${langs.map { it.toLanguageTag() }}")
-            }
-        } else {
-            Log.w(TAG, "speech: on-device recognition unavailable (isOnDeviceRecognitionAvailable=false)")
-        }
-    }
-    DisposableEffect(Unit) { onDispose { SpeechInput.destroy() } }
-
-    val speechCb = remember {
-        object : SpeechInput.Callbacks {
-            override fun onPartial(text: String) {
-                if (!listening) listening = true
-                draft = text
-            }
-
-            override fun onResult(text: String) {
-                listening = false
-                draft = ""
-                speechHint = "已识别：$text"
-                // 说完即发：用户点一次麦克风、说一句、再点一下结束，最自然的交互
-                onSubmit(text)
-            }
-
-            override fun onError(human: String, code: Int) {
-                listening = false
-                if (code == android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                    micDenied = true
-                } else if (code == android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
-                    code == android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
-                    code == 11
-                ) {
-                    // 端侧与云端都拒绝这台机器 → 记住并改走键盘麦克风引导
-                    SpeechInput.markUnusable(context)
-                    asrUnusable = true
-                    speechHint = KEYBOARD_MIC_HINT
-                    Log.w(TAG, "mic: system ASR unusable (code=$code: $human) -> keyboard guidance")
-                } else {
-                    speechHint = human
-                }
-            }
-
-            override fun onState(l: Boolean) {
-                listening = l
-            }
-
-            override fun onNeedConsent() {
-                listening = false
-                // 端侧不可用且用户没同意过：弹同意框（语音会发送到 Google 的语音服务）
-                showConsent = true
-            }
-        }
-    }
-
-    val micPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        micDenied = !granted
-        if (granted) {
-            speechHint = "正在听…（再点麦克风结束）"
-            SpeechInput.start(
-                context,
-                SpeechInput.debugLocale ?: SpeechInput.preferredLocale(context),
-                speechCb,
-            )
-        } else {
-            speechHint = "需要麦克风权限：系统设置 → 应用 → 权限 → 麦克风"
-        }
-    }
-
-    fun onMicTap() {
-        // 本机系统语音识别已确认不可用（真机 code=11/12/13）→ 不再尝试、不弹同意框，直接引导
-        if (SpeechInput.markedUnusable(context) || !speechAvailable) {
-            listening = false
-            speechHint = KEYBOARD_MIC_HINT
-            Log.i(TAG, "mic: guidance (system ASR unavailable on this device)")
-            return
-        }
-        if (listening) {
-            speechHint = "正在整理…"
-            SpeechInput.stop()
-            return
-        }
-        if (!speechAvailable) {
-            // 用户决策：本机系统语音识别用不了 → 引导用户用键盘自带的麦克风键（零代码方案）
-            speechHint = KEYBOARD_MIC_HINT
-            return
-        }
-        if (!SpeechInput.hasMicPermission(context)) {
-            speechHint = "正在申请麦克风权限…"
-            micPermission.launch(Manifest.permission.RECORD_AUDIO)
-            return
-        }
-        speechHint = "正在听…（再点麦克风结束）"
-        SpeechInput.start(
-            context,
-            SpeechInput.debugLocale ?: SpeechInput.preferredLocale(context),
-            speechCb,
-        )
-    }
-
-    // 发送：清空输入框 → 交给 ConversationController（不等待、不阻塞）
-    fun sendText() {
-        val text = draft.trim()
-        if (text.isEmpty()) return
-        draft = ""
-        Log.i(TAG, "send: $text")
-        onSubmit(text)
-    }
-
-    // 覆盖层本身**没有背景色**（否则会把下面的 Live2D 挡住）：
-    // 只有按钮/输入框这些子节点参与命中测试，其余区域的点击会落到 WebView 上。
-    Box(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 40.dp, end = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            TextButton(
-                text = "对话",
-                onClick = onOpenChat,
-                minWidth = 0.dp,
-                minHeight = 32.dp,
-                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-            )
-            TextButton(
-                text = "设置",
-                onClick = onOpenSettings,
-                minWidth = 0.dp,
-                minHeight = 32.dp,
-                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-            )
-        }
-
-        // 底部：只有 Live2D 还没就绪时才提示加载；阶段小字只在有话说时出现
-        // 键盘让位：imePadding() 加在这一列上，键盘弹起时整块（含输入条）上移，
-        // 键盘收起时 insets=0，不残留空白。
-        // 顺序：imePadding() 在 navigationBarsPadding() **之前**（反了会在键盘收起后多一条空白）；
-        // navigationBarsPadding 是给 3 按钮导航栏（模拟器）留位置，否则输入条被导航栏压住。
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
-                .imePadding()
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (noModel) {
-                // 首次体验的硬伤修复（lead）：没有本地模型时**不能静默**。
-                // 一条紧凑的常驻提示：状态 + 可操作路径 + 去设置；模型就绪后随 state 重组消失。
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surfaceVariant, RoundedCornerShape(14.dp))
-                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "本地模型未就绪",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.primary,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        TextButton(
-                            text = "去设置",
-                            onClick = onOpenSettings,
-                            minWidth = 0.dp,
-                            minHeight = 28.dp,
-                            insideMargin = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        )
-                    }
-                    Text(
-                        text = "把 qwen3.5-4b-….gguf 放到 " +
-                            "Android/data/com.livetts.android/files/models/",
-                        fontSize = 10.sp,
-                        color = colors.onSurfaceVariantSummary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (phase != Live2DPhase.READY) {
-                Text(
-                    text = phaseText,
-                    fontSize = 11.sp,
-                    color = colors.onSurfaceVariantSummary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (stageText.isNotEmpty()) {
-                Text(
-                    text = stageText,
-                    fontSize = 11.sp,
-                    color = colors.onSurfaceVariantSummary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (speechHint != null) {
-                Text(
-                    text = speechHint!!,
-                    fontSize = 11.sp,
-                    color = if (listening) colors.primary else colors.error,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().height(INPUT_HEIGHT),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 语音输入：三态 —— 空闲 / 正在听（高亮 + 文字提示）/ 不可用（置灰）
-                Box(
-                    modifier = Modifier
-                        .size(INPUT_HEIGHT)
-                        .clip(CircleShape)
-                        .background(
-                            if (listening) {
-                                colors.primary.copy(alpha = 0.18f)
-                            } else {
-                                colors.surfaceVariant
-                            },
-                        )
-                        .clickable(enabled = !asrUnusable) { onMicTap() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.foundation.Image(
-                        painter = painterResource(android.R.drawable.ic_btn_speak_now),
-                        contentDescription = if (listening) "正在听" else "语音输入",
-                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
-                            when {
-                                asrUnusable -> colors.onSurfaceVariantSummary.copy(alpha = 0.3f)
-                                listening -> colors.primary
-                                micDenied -> colors.error.copy(alpha = 0.7f)
-                                else -> colors.onSurfaceVariantSummary
-                            },
-                        ),
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(INPUT_HEIGHT)
-                        .background(colors.surfaceVariant, RoundedCornerShape(22.dp))
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        modifier = Modifier.weight(1f).height(INPUT_HEIGHT),
-                        textStyle = TextStyle(fontSize = 15.sp, color = colors.onSurface),
-                        singleLine = true,
-                        cursorBrush = SolidColor(colors.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { sendText() }),
-                        decorationBox = { inner ->
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (draft.isEmpty()) {
-                                    Text(
-                                        text = "和她说点什么…",
-                                        fontSize = 15.sp,
-                                        color = colors.onSurfaceVariantSummary,
-                                    )
-                                }
-                                inner()
-                            }
-                        },
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { sendText() },
-                    modifier = Modifier.width(64.dp).height(INPUT_HEIGHT),
-                    colors = ButtonDefaults.buttonColorsPrimary(),
-                ) {
-                    Text("发送", fontSize = 14.sp)
-                }
-            }
-        }
-        }
-
-        // 在线识别同意框（端侧不可用时才出现；文案必须明写"发送到 Google"）
-        if (showConsent) {
-            androidx.compose.ui.window.Dialog(onDismissRequest = { showConsent = false }) {
-                Card(insideMargin = PaddingValues(20.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "使用在线语音识别？",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "本机不支持离线中文/日语识别。要使用在线识别吗？" +
-                                "你的语音会被发送到 Google 的语音服务。",
-                            fontSize = 13.sp,
-                            color = colors.onSurfaceVariantSummary,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                text = "取消",
-                                onClick = {
-                                    showConsent = false
-                                    speechHint = null
-                                },
-                            )
-                            TextButton(
-                                text = "使用在线识别",
-                                onClick = {
-                                    showConsent = false
-                                    // 记住同意（SharedPreferences: asr.allowOnline）
-                                    SpeechInput.setAllowOnline(context, true)
-                                    onMicTap()
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-// =====================================================================
-// 二级：设置页（原首页的卡片全部搬到这里）
-// =====================================================================
-
-/**
- * 设置页：提醒入口、本地模型、TTS 自检、运行环境。
- *
- * 这四张卡是原来首页 [ShellScreen] 的全部内容，一张没丢，只是不再挡在角色前面。
- * 模型相关操作（加载/卸载/重新扫描）也放在这里 —— 普通用户不需要碰，出问题时才来。
- */
-@Composable
-private fun SettingsScreen(
-    report: List<String>,
-    onBack: () -> Unit,
-    onOpenReminder: () -> Unit,
-    selfTestLines: List<String>,
-    selfTestRunning: Boolean,
-    onRunSelfTest: () -> Unit,
-    /** 角色页那份常驻 Live2D 的控制器（切卡后换模型用；null = WebView 还没就绪） */
-    live2d: Live2DController? = null,
-) {
-    val colors = MiuixTheme.colorScheme
-    val context = LocalContext.current
-    var status by remember { mutableStateOf(LlmSession.status) }
-
-    // ---------------- 本地模型：可重扫（用户/推送在 App 运行期间放进去的模型） ----------------
-    var models by remember { mutableStateOf(LlmSession.listModels(context)) }
-    var modelMsg by remember { mutableStateOf<String?>(null) }
-    // 进设置页自动重扫一次：成本极低（只读目录），但能立刻发现"刚 push 进去的模型"
-    LaunchedEffect(Unit) {
-        models = LlmSession.listModels(context)
-        if (models.isNotEmpty()) Log.i(TAG, "settings: rescan found ${models.size} model(s)")
-    }
-
-
-    // ---------------- 角色卡 ----------------
-    var cards by remember { mutableStateOf(CardStore.list(context)) }
-    var cardStatus by remember { mutableStateOf<String?>(null) }
-    var importing by remember { mutableStateOf(false) }
-    val cardHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-
-    fun refreshCards() {
-        cards = CardStore.list(context)
-    }
-
-    fun finishImport(result: CardStore.ImportResult) {
-        when (result) {
-            is CardStore.ImportResult.Ok -> {
-                refreshCards()
-                cardStatus = "导入成功：${result.card.name}（${result.entries} 个条目，" +
-                    "${result.bytes / (1024 * 1024)} MB）。点卡片名字即可切换。"
-                Log.i(TAG, "card imported: id=${result.card.id} entries=${result.entries}")
-            }
-            is CardStore.ImportResult.Failed -> {
-                cardStatus = "导入失败：${result.message}"
-                Log.w(TAG, "card import failed: ${result.message}")
-            }
-        }
-    }
-
-    /** 后台解压（进度回调切主线程），导入完刷新列表。 */
-    fun startImport(file: File) {
-        if (importing) return
-        importing = true
-        cardStatus = "正在导入 ${file.name}…"
-        Thread({
-            val result = CardStore.import(context, file) { done, total ->
-                cardHandler.post { cardStatus = "解压中… $done/$total" }
-            }
-            cardHandler.post {
-                importing = false
-                finishImport(result)
-            }
-        }, "livetts-card-import").start()
-    }
-
-    /**
-     * 「扫描并导入」：**逐个**导入 importDir 下所有 `.lcard`（不是只导最后一张）。
-     * 真机上用户一次放两张卡（小卡 + 完整卡），必须都进列表；进度按 (第几张/总数) 显示。
-     */
-    fun importFromAppDir() {
-        val found = CardStore.scanImportSources(context)
-        if (found.isEmpty()) {
-            cardStatus = "没找到 .lcard。把卡放进：" + CardStore.importDir(context).absolutePath
-            return
-        }
-        if (importing) return
-        importing = true
-        cardStatus = "发现 ${found.size} 张卡，开始导入…"
-        Thread({
-            var ok = 0
-            val fails = ArrayList<String>()
-            found.forEachIndexed { index, file ->
-                cardHandler.post { cardStatus = "导入 ${index + 1}/${found.size}：${file.name}…" }
-                val result = CardStore.import(context, file) { done, total ->
-                    cardHandler.post {
-                        cardStatus = "导入 ${index + 1}/${found.size}：${file.name} ${done}/${total}"
-                    }
-                }
-                when (result) {
-                    is CardStore.ImportResult.Ok -> ok++
-                    is CardStore.ImportResult.Failed -> fails += "${file.name}: ${result.message}"
-                }
-            }
-            cardHandler.post {
-                importing = false
-                refreshCards()
-                cardStatus = if (fails.isEmpty()) {
-                    "导入完成：${ok}/${found.size} 张卡。点卡片名字即可切换。"
-                } else {
-                    "导入 ${ok}/${found.size} 张成功；失败：" + fails.joinToString("；")
-                }
-            }
-        }, "livetts-card-import-all").start()
-    }
-
-    fun switchCard(card: CardStore.Card?) {
-        val applied = if (card == null) {
-            CardStore.switchToBuiltin(context); null
-        } else {
-            CardStore.switchTo(context, card)
-        }
-        refreshCards()
-        // ---- 形象（Phase 2）：卡内 model3.json 走虚拟域加载；没有形象资源就保持内置 ----
-        val c = live2d
-        val personaNote = "下一轮回答会先重建 warm 快照（真机约 30 s，模拟器约 10 s）。"
-        when {
-            c == null -> {
-                cardStatus = "已切到 ${applied?.name ?: "内置 HK416"}：台词/人格已换；" +
-                    "Live2D 还没就绪，形象会在回到角色页时生效。"
-            }
-            applied == null -> {
-                c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: builtin model restored ok=$ok") }
-                cardStatus = "已切回内置：台词/人格/形象都恢复成 HK416。"
-            }
-            applied.live2dEntry == null -> {
-                c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: card has no live2d, builtin ok=$ok") }
-                cardStatus = "已切到 ${applied.name}：台词/人格已换；" +
-                    "这张卡没有形象资源，形象保持内置 HK416。"
-            }
-            else -> {
-                Log.i(
-                    TAG,
-                    "switch: loading card model ${applied.id}/${applied.live2dEntry}",
-                )
-                c.reloadModelFromCard(
-                    cardId = applied.id,
-                    entry = applied.live2dEntry,
-                    hint = "full",
-                ) { ok -> Log.i(TAG, "switch: card model reload ok=$ok") }
-                cardStatus = "已切到 ${applied.name}：台词/人格已换，形象" +
-                    "加载中（约 1~2 s）。$personaNote"
-            }
-        }
-    }
-
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null && !importing) {
-            importing = true
-            cardStatus = "正在读取所选文件…"
-            Thread({
-                val result = CardStore.importUri(
-                    context,
-                    open = { u -> context.contentResolver.openInputStream(u) },
-                    uri = uri,
-                )
-                cardHandler.post {
-                    importing = false
-                    finishImport(result)
-                }
-            }, "livetts-card-import-uri").start()
-        }
-    }
-
-    DisposableEffect(Unit) {
-        val off = LlmSession.addObserver { status = it }
-        onDispose { off() }
-    }
-
-    Scaffold(
-        topBar = {
-            SmallTopAppBar(
-                title = "设置",
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = MiuixIcons.Basic.ArrowRight,
-                            contentDescription = "返回",
-                            modifier = Modifier.rotate(180f).size(14.dp),
-                        )
-                    }
-                },
-            )
-        },
-        containerColor = colors.surface,
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            SmallTitle("提醒")
-            Card {
-                BasicComponent(
-                    title = "角色提醒",
-                    summary = "由系统闹钟拉起通知，进程被杀也不影响",
-                    onClick = onOpenReminder,
-                    endActions = {
-                        Icon(
-                            imageVector = MiuixIcons.Basic.ArrowRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    },
-                )
-            }
-
-            SmallTitle("角色形象")
-            Card {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // A10 的"动画流畅度"（60/45/30fps，写 SharedPreferences，立刻生效不重建页面）
-                    Live2DSmoothnessRow()
-                    val genPrefs = context.getSharedPreferences("live2d_render", android.content.Context.MODE_PRIVATE)
-                    var keepGenAnim by remember { mutableStateOf(genPrefs.getBoolean("gen_keep_anim", true)) }
-                    Text("生成回复时", fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            text = "保持动画（20fps）",
-                            onClick = {
-                                keepGenAnim = true
-                                genPrefs.edit().putBoolean("gen_keep_anim", true).apply()
-                                ConversationController.setKeepAnimatingDuringGeneration(true)
-                            },
-                        )
-                        TextButton(
-                            text = "暂停动画（最快）",
-                            onClick = {
-                                keepGenAnim = false
-                                genPrefs.edit().putBoolean("gen_keep_anim", false).apply()
-                                ConversationController.setKeepAnimatingDuringGeneration(false)
-                            },
-                        )
-                    }
-                    Text(
-                        text = if (keepGenAnim) {
-                            "当前：保持动画 —— 生成期间角色降到约 20fps，人物一直在动"
-                        } else {
-                            "当前：暂停动画 —— 生成期间画面定住，省 CPU、decode 更快"
-                        },
-                        fontSize = 10.sp,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                }
-            }
-
-
-            // ---------------- 语音输入（在线/离线策略，可选）----------------
-            var offlineOnly by remember { mutableStateOf(SpeechInput.offlineOnly(context)) }
-            SmallTitle("语音输入")
-            Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (!SpeechInput.isAvailable(context) || SpeechInput.markedUnusable(context)) {
-                        Text(
-                            text = "本机不支持系统语音识别；可用键盘上的麦克风键输入。" +
-                                "下面的选项是为有可用识别服务的设备准备的。",
-                            fontSize = 11.sp,
-                            color = colors.error,
-                        )
-                    }
-                    // 识别语言：中文（默认）/ 日本語 / 自动
-                    var asrLang by remember { mutableStateOf(SpeechInput.languageMode(context)) }
-                    Text(
-                        text = "识别语言：" + when (asrLang) {
-                            "ja" -> "日本語"
-                            "auto" -> "自动（探测到的第一个）"
-                            else -> "中文（简体）"
-                        },
-                        fontSize = 13.sp,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            text = "中文（简体）",
-                            onClick = {
-                                asrLang = "zh"
-                                SpeechInput.setLanguageMode(context, "zh")
-                            },
-                        )
-                        TextButton(
-                            text = "日本語",
-                            onClick = {
-                                asrLang = "ja"
-                                SpeechInput.setLanguageMode(context, "ja")
-                            },
-                        )
-                        TextButton(
-                            text = "自动",
-                            onClick = {
-                                asrLang = "auto"
-                                SpeechInput.setLanguageMode(context, "auto")
-                            },
-                        )
-                    }
-                    Text(
-                        text = if (offlineOnly) {
-                            "识别方式：仅离线（端侧不可用时直接提示，永不联网）"
-                        } else {
-                            "识别方式：自动（端侧优先，云端需要你同意）"
-                        },
-                        fontSize = 13.sp,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            text = "自动",
-                            onClick = {
-                                offlineOnly = false
-                                SpeechInput.setOfflineOnly(context, false)
-                            },
-                        )
-                        TextButton(
-                            text = "仅离线",
-                            onClick = {
-                                offlineOnly = true
-                                SpeechInput.setOfflineOnly(context, true)
-                            },
-                        )
-                    }
-                    Text(
-                        text = "在线识别会把你的语音发送到 Google 的语音服务；" +
-                            "选「仅离线」则永不走云端识别。不点麦克风时不发起任何网络请求。",
-                        fontSize = 10.sp,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                }
-            }
-            // ---------------- 角色卡 .lcard ----------------
-            // 导入即切换：Live2D 形象 + 台词库 + 人格（卡内 .ms 语音暂不支持）
-            SmallTitle("角色卡")
-            Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val activeId = CardStore.activeId(context)
-                    val activeName = cards.firstOrNull { it.id == activeId }?.name ?: activeId
-                    Text(
-                        text = "当前：" + (activeName ?: "内置 HK416"),
-                        fontSize = 13.sp,
-                    )
-                    Text(
-                        text = ConversationController.personaSource(),
-                        fontSize = 11.sp,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                    if (cardStatus != null) {
-                        Text(
-                            text = cardStatus!!,
-                            fontSize = 12.sp,
-                            color = if (importing) colors.onSurfaceVariantSummary else colors.primary,
-                        )
-                    }
-                    if (cards.isEmpty()) {
-                        Text(
-                            text = "还没有导入角色卡。把 .lcard 放进\n" +
-                                "${CardStore.importDir(context).absolutePath}\n" +
-                                "后点下面「扫描并导入」，或用文件选择器导入。",
-                            fontSize = 11.sp,
-                            color = colors.onSurfaceVariantSummary,
-                        )
-                    }
-                    cards.forEach { card ->
-                        val isActive = card.id == activeId
-                        BasicComponent(
-                            title = card.name + if (isActive) " · 使用中" else "",
-                            summary = "id=${card.id}" +
-                                (card.subtitle.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
-                            onClick = { if (!isActive) switchCard(card) },
-                        )
-                    }
-                    BasicComponent(
-                        title = "内置 HK416",
-                        summary = if (activeId == null) "使用中（内置台词 + 内置人格）" else "切回内置人格/台词",
-                        onClick = { if (activeId != null) switchCard(null) },
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                if (!importing) {
-                                    runCatching {
-                                        importLauncher.launch(arrayOf("application/zip", "*/*"))
-                                    }.onFailure { cardStatus = "打不开文件选择器：${it.message}" }
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColorsPrimary(),
-                        ) {
-                            Text(if (importing) "导入中…" else "导入 .lcard…", fontSize = 13.sp)
-                        }
-                        Button(
-                            onClick = { if (!importing) importFromAppDir() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("扫描并导入", fontSize = 13.sp)
-                        }
-                    }
-                    Text(
-                        text = "导入后立即切换：角色形象（Live2D）+ 台词库 + 人格。" +
-                            "卡内 MindSpore 语音（.ms）暂不支持，仍用内置语音。",
-                        fontSize = 10.sp,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                }
-            }
-
-            SmallTitle("本地模型")
-            Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(modelLine(status), fontSize = 13.sp)
-                    if (status.state == LlmSession.State.LOADING && status.modelName != null) {
-                        // 切换/重载期间必须给用户一个明确的进度提示，否则像是卡死
-                        Text(
-                            text = "正在加载 ${status.modelName}…（会先释放旧模型）",
-                            fontSize = 12.sp,
-                            color = colors.primary,
-                        )
-                    }
-                    val path = status.modelPath
-                    if (path != null) {
-                        Text(
-                            text = path,
-                            fontSize = 11.sp,
-                            color = colors.onSurfaceVariantSummary,
-                        )
-                    }
-                    if (status.info.isNotEmpty()) {
-                        Text(
-                            text = status.info,
-                            fontSize = 11.sp,
-                            color = colors.onSurfaceVariantSummary,
-                        )
-                    }
-                    if (status.hint.isNotEmpty()) {
-                        Text(text = status.hint, fontSize = 11.sp, color = colors.error)
-                    }
-                    Text(
-                        text = "加载耗时 ${status.loadMs} ms · 本进程加载 ${status.loadCount} 次 · " +
-                            "RSS ${status.rssMb} MB" +
-                            if (status.generating) " · 生成中" else "",
-                        fontSize = 11.sp,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                    Text(
-                        text = ConversationController.describeVoice(),
-                        fontSize = 11.sp,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                    // 上一轮的耗时分解（debug 信息放这里，不放角色首页）
-                    Text(
-                        text = "上一轮：" + ConversationController.lastTiming.ifEmpty { "—" },
-                        fontSize = 11.sp,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-
-                    // ---- 模型选择（对标鸿蒙的 ModelPicker）----
-                    // 为什么要有：以前是"自动挑最大的 gguf"，用户手机里同时有 2B/4B 时
-                    // 没法选小的（省内存/更快）。列表来自 LlmSession.listModels()（四路径扫描），
-                    // 点击切换走 LlmSession.switchModel()（先生成检查 → free → load → 失败回滚），
-                    // 选择写进 SharedPreferences，下次启动沿用。
-                    // 列表来自 LlmSession.listModels()（四路径扫描，任意时刻可重扫）：
-                    // 进设置页自动扫一次 + 「重新扫描」按钮，用户/推送在 App 运行期间放进去的模型
-                    // 不用重启就能看到（用户报过"模型找不到了"）。
-                    if (models.isNotEmpty()) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Text(
-                                text = "可选模型（点击加载 / 切换）",
-                                fontSize = 12.sp,
-                                color = colors.onSurfaceVariantSummary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(
-                                text = "重新扫描",
-                                onClick = {
-                                    models = LlmSession.listModels(context)
-                                    modelMsg = "扫描完成：${models.size} 个模型"
-                                    Log.i(TAG, "model rescan: ${models.map { it.name }}")
-                                },
-                                minWidth = 0.dp,
-                                minHeight = 28.dp,
-                                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            )
-                        }
-                        // 默认策略（用户决策"先快"）：无偏好时取最小的；最小的那个标「推荐：更快」
-                        // 推荐标记只给"能用的"模型：坏文件不参与（否则 broken.gguf 会被推荐）
-                        val fastestPath = models.filter { it.problem == null }
-                            .minByOrNull { it.sizeMb }?.path
-                        models.forEach { model ->
-                            val selected = model.path == status.modelPath
-                            val isFastest = model.path == fastestPath
-                            val summary = buildString {
-                                append("${model.sizeMb} MB")
-                                when {
-                                    selected -> append(" · 使用中")
-                                    else -> append(" · 点击加载")
-                                }
-                                if (isFastest) append(" · 推荐：更快（默认）")
-                                else if (!selected) append(" · 质量更好但更慢")
-                                if (model.problem != null) append(" · ⚠ ${model.problem}")
-                            }
-                            BasicComponent(
-                                title = model.name,
-                                summary = summary,
-                                onClick = {
-                                    if (selected) return@BasicComponent
-                                    val p = model.problem
-                                    if (p != null) {
-                                        // 坏文件必须说清楚是"文件不完整"，不能装作找不到
-                                        modelMsg = "这个模型文件不完整（${model.sizeMb} MB）：$p"
-                                        Log.w(TAG, "model rejected: ${model.name} $p")
-                                        return@BasicComponent
-                                    }
-                                    val accepted = LlmSession.switchModel(context, model.path)
-                                    modelMsg = if (accepted) {
-                                        "正在加载 ${model.name}…"
-                                    } else {
-                                        "切换被拒绝（生成中或另一个加载在跑），稍后再试"
-                                    }
-                                    Log.i(
-                                        TAG,
-                                        "model switch requested: ${model.name} accepted=$accepted",
-                                    )
-                                },
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "没有找到模型文件。点「重新扫描」可以重试；" +
-                                "把 .gguf 放进 models/ 后不用重启。",
-                            fontSize = 11.sp,
-                            color = colors.onSurfaceVariantSummary,
-                        )
-                    }
-                    if (modelMsg != null) {
-                        Text(
-                            text = modelMsg!!,
-                            fontSize = 11.sp,
-                            color = colors.primary,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { LlmSession.ensureLoaded(context, force = true) },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColorsPrimary(),
-                        ) {
-                            Text(if (status.state == LlmSession.State.LOADING) "加载中…" else "重新加载", fontSize = 13.sp)
-                        }
-                        Button(
-                            onClick = { LlmSession.free() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("卸载模型", fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-
-            SmallTitle("TTS 自检")
-            Card(insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "两段式 VITS（text2dur -> mel2wav）/ ONNX Runtime 1.32.0",
-                        fontSize = 13.sp,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                    Button(
-                        onClick = onRunSelfTest,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColorsPrimary(),
-                    ) {
-                        Text(if (selfTestRunning) "TTS 自检中…" else "跑 TTS 设备自检（出声）")
-                    }
-                    if (selfTestLines.isNotEmpty()) {
-                        HorizontalDivider()
-                        selfTestLines.forEach { line ->
-                            Text(
-                                text = line,
-                                fontSize = 11.sp,
-                                color = colors.onSurfaceVariantSummary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            SmallTitle("运行环境")
-            Card {
-                val rows = report.map { line ->
-                    val parts = line.split(" = ", limit = 2)
-                    parts[0] to parts.getOrElse(1) { "" }
-                }
-                rows.forEachIndexed { index, (key, value) ->
-                    if (index > 0) {
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                    }
-                    BasicComponent(title = key, summary = value)
-                }
-            }
-
-            Button(
-                onClick = onBack,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColorsPrimary(),
-            ) {
-                Text("回到角色页")
-            }
-        }
-    }
-}
-
-// =====================================================================
-// 共用
-// =====================================================================
-
-private fun modelLine(status: LlmSession.Status): String = when (status.state) {
-    LlmSession.State.NEW -> "模型：还没检查"
-    LlmSession.State.NO_MODEL -> "模型：没找到 .gguf（去设置页看该放哪）"
-    LlmSession.State.LOADING -> "模型：加载中…（2B 在模拟器上十几秒）"
-    LlmSession.State.READY ->
-        "模型：已加载 ${status.modelName} ${status.modelMb} MB · 常驻（切页不卸载）"
-    LlmSession.State.FAILED -> "模型加载失败：${status.error}"
-}
-
-/** 单行输入高度：44 dp = Android 触摸目标下限，明显比之前的 56+ dp 输入区矮。 */
-private val INPUT_HEIGHT = 44.dp
 
 private const val TAG = "LivettsShell"

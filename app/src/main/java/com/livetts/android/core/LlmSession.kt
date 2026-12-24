@@ -407,8 +407,8 @@ object LlmSession {
                         modelName = if (rollbackOk) File(previousPath!!).name else target.name,
                         modelPath = if (rollbackOk) previousPath else null,
                         info = if (rollbackOk) info else "",
-                        error = "切换失败（已回滚到原模型）: $err" +
-                            if (rollbackOk) "" else "；回滚也失败: $rollbackErr",
+                        error = if (rollbackOk) null else "切换失败: $err，恢复失败: $rollbackErr",
+                        hint = if (rollbackOk) "新模型加载失败，已恢复原模型：$err" else "",
                         rssMb = rss,
                         loadMs = if (rollbackOk) snapshot.loadMs else 0L,
                         generating = false,

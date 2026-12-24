@@ -77,7 +77,11 @@ val hasOnnxAssets: Boolean = onnxSrcDir?.isDirectory == true
 val hasCardAssets: Boolean = cardModelsDir?.isDirectory == true
 val externalAssetsRequested: Boolean =
     providers.gradleProperty("livettsExternalAssets").getOrElse("true").toBoolean()
-val externalAssetsEnabled: Boolean = externalAssetsRequested && (hasWebAssets || hasOnnxAssets)
+// Newer HarmonyOS trees no longer ship the legacy WebView and HK416 assets.
+val snapshotDir = rootProject.file("assets-link")
+val useSnapshot = !File(webSrcDir, "model_data.js").isFile || !hasCardAssets || !hasOnnxAssets
+val externalAssetsEnabled = externalAssetsRequested && (!useSnapshot || snapshotDir.isDirectory)
+
 
 if (externalAssetsRequested && !externalAssetsEnabled) {
     logger.lifecycle(
@@ -91,7 +95,9 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
     group = "livetts"
     description = "Stage web/ and ONNX TTS assets from the source project into build/stagedAssets."
 
-    if (hasWebAssets) {
+    if (useSnapshot) {
+        from(snapshotDir)
+    } else if (hasWebAssets) {
         from(webSrcDir!!) { into("web") }
     }
     // TTS: A2 proved the two-stage v2 exports (text2dur -> mel2wav) are bit
@@ -99,7 +105,7 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
     // files ship; v2/ also holds *_io.npz / *.bin test vectors which must not
     // end up in the APK. Both ONNX files are fp32 (verified: zero float16
     // initializers), the fp16 switch in the MindSpore build was runtime only.
-    if (hasOnnxAssets) {
+    if (!useSnapshot && hasOnnxAssets) {
         from(onnxSrcDir!!) {
             include("hk416.text2dur.onnx", "hk416.mel2wav.onnx")
             into("vits/onnx")
@@ -108,7 +114,7 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
     // G2P data: small files, still taken from the source project so the repo
     // never carries a second copy. Without these TtsEngine.create() throws
     // TtsSetupException at runtime while the APK still builds fine.
-    if (hasCardAssets) {
+    if (!useSnapshot && hasCardAssets) {
         from(File(cardModelsDir!!, "meta.json")) { into("vits") }
         from(File(cardModelsDir, "tts")) {
             include("accent_dict.json", "kana_phoneme.json")
@@ -121,8 +127,10 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
         // Guard: a build that stages the ONNX models but not the G2P data
         // produces an APK that installs, starts, and then fails in
         // TtsEngine.create(). Fail the build instead of shipping that gap.
-        if (hasOnnxAssets) {
+        if (hasOnnxAssets || useSnapshot) {
             val g2pAssets = listOf(
+                "web/index.html", "web/model_data.js", "web/app.js",
+                "vits/onnx/hk416.text2dur.onnx", "vits/onnx/hk416.mel2wav.onnx",
                 "vits/meta.json",
                 "vits/tts/accent_dict.json",
                 "vits/tts/kana_phoneme.json",
@@ -141,7 +149,7 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
             logger.lifecycle("staged TTS G2P assets: meta.json + accent_dict.json + kana_phoneme.json")
         }
 
-        if (!hasWebAssets) {
+        if (!hasWebAssets && !useSnapshot) {
             return@doLast
         }
         // Guard: the stale E:/liveTTS/web/app.js is a silent-failure trap.
@@ -297,6 +305,6 @@ dependencies {
 
 // release 构建的 lint 任务需要先完成资产同步，否则 Gradle 报隐式依赖错误。
 if (externalAssetsEnabled) {
-    tasks.matching { it.name.startsWith("lint") || it.name.contains("LintVital") }
+    tasks.matching { it.name.contains("lint", ignoreCase = true) }
         .configureEach { dependsOn("stageExternalAssets") }
 }

@@ -238,6 +238,7 @@ object LineBank {
                 val f = File(file, "lines.json")
                 if (f.isFile) f.readText(StandardCharsets.UTF_8) else return emptyList()
             }
+            file.isFile && file.extension.equals("json", true) -> file.readText(StandardCharsets.UTF_8)
             file.isFile -> readZipEntry(file, ENTRY_LINES) ?: return emptyList()
             else -> return emptyList()
         }

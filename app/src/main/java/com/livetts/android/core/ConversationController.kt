@@ -515,13 +515,13 @@ object ConversationController {
      *
      * @param text 用户原话（中文/日语都行；意图层自己会判）
      */
-    fun submit(context: Context, text: String) {
+    fun submit(context: Context, text: String): Boolean {
         val input = text.trim()
-        if (input.isEmpty()) return
+        if (input.isEmpty()) return false
         if (!busyFlag.compareAndSet(false, true)) {
-            Log.i(TAG, "submit ignored (busy): $input")
+            Log.i(TAG, "submit ignored (busy)")
             setStage("上一条还没说完")
-            return
+            return false
         }
         val ctx = context.applicationContext
         setStage("思考中…")
@@ -541,9 +541,11 @@ object ConversationController {
                 Log.i(TAG, "turn idle: ${LlmSession.describe()}")
             }
         }
+        return true
     }
 
     private fun runTurn(ctx: Context, input: String) {
+        val dialogue = Dialogue.forCard(CardStore.activeId(ctx))
         val t0 = SystemClock.elapsedRealtime()
         Log.i(TAG, "turn start: \"$input\" ${LlmSession.describe()}")
 
@@ -575,6 +577,7 @@ object ConversationController {
                 }
                 else -> Unit
             }
+            dialogue.record(input, ja, zh)
             bubble(ja, zh)
             setStage("意图：${route.intent.id}")
             Voice.resetTurn()
@@ -619,7 +622,7 @@ object ConversationController {
                 "renderPause=$renderPauseEnabled contextMode=$contextMode",
         )
         val hm = buildUserContext()
-        val user = buildUserText(input, hm)
+        val user = buildUserText(dialogue.prompt(input), hm)
         Log.i(
             TAG,
             "llm user part: contextChars=${hm.length} userChars=${user.length} " +
@@ -785,9 +788,14 @@ object ConversationController {
                     "format fallback: both attempts malformed, LineBank key=${line.key} " +
                         "ja=\"${line.text}\" modelZh=\"$modelZh\" raw=<<<$finalRaw>>>",
                 )
+                dialogue.record(input, line.text, modelZh.ifBlank { line.zh })
                 bubble(line.text, modelZh.ifBlank { line.zh })
                 Voice.speak(ctx, line.text)
                 Voice.awaitIdle(30_000)
+            } else if (finalRaw.isNotBlank()) {
+                val reply = ReplyParser.parse(finalRaw, done = true)
+                val (jp, zh) = normalizeBilingual(reply.jp, reply.zh)
+                dialogue.record(input, jp, zh)
             }
             val llmMs = SystemClock.elapsedRealtime() - llmStart
             val total = SystemClock.elapsedRealtime() - t0

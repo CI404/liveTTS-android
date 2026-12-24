@@ -203,7 +203,7 @@ class Live2DController internal constructor(private val web: WebView) {
             onResult?.invoke(false)
             return
         }
-        val url = "https://livetts.card/$cardId/$rel"
+        val url = "https://livetts.card/$cardId/" + android.net.Uri.encode(rel, "/")
         Log.i(TAG, "reloadModelFromCard: $url")
         reloadModel(url, hint, onResult)
     }

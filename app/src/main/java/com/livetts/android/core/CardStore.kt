@@ -31,7 +31,7 @@ import java.util.zip.ZipFile
  * ```
  * 校验（照抄规格 §3 的必填项）：
  *  - `format` 必须严格等于 `lcard`；
- *  - `version` 必须是 1..2（>2 = 需要更新的 App，<1 = 坏卡）；
+ *  - `version` 必须是 1..3（>3 = 需要更新的 App，<1 = 坏卡）；
  *  - `id` 必须匹配 `^[a-z0-9_-]{1,32}$`（**它同时是落盘目录名**，所以绝不能放过 `..`/`/`）；
  *  - `name` 非空；
  *  - `contents` 必须是对象；`contents.lines` / `contents.persona` 声明了就必须真实存在。
@@ -114,23 +114,27 @@ object CardStore {
     // ------------------------------------------------------------------
 
     /** 扫 `filesDir/cards/<id>/manifest.json`（**只读，不加载**）。 */
-    fun list(context: Context): List<Card> {
+    fun list(context: Context, only: String? = null): List<Card> {
         val root = cardsDir(context)
         val out = ArrayList<Card>()
-        root.listFiles()?.forEach { dir ->
+        (if (only == null) root.listFiles() else arrayOf(File(root, only)))?.forEach { dir ->
             if (!dir.isDirectory || dir.name.startsWith(".")) return@forEach
             val manifest = File(dir, "manifest.json")
             if (!manifest.isFile) return@forEach
             val parsed = runCatching { parseManifest(manifest.readText(Charsets.UTF_8)) }
             parsed.onFailure { Log.w(TAG, "listCards: bad manifest in ${dir.name}: ${it.message}") }
             val info = parsed.getOrNull() ?: return@forEach
+            if (info.id != dir.name) return@forEach
+            val binding = File(dir, ".bound/entry.txt")
+            val bound = if (binding.isFile) runCatching { binding.readText() }.getOrNull()
+                ?.takeIf { zipSlipReason(it) == null && File(dir, ".bound/$it").isFile } else null
             out += Card(
                 id = info.id,
                 name = info.name,
                 subtitle = info.subtitle,
                 dir = dir,
                 linesFile = info.linesPath?.let { File(dir, it) }?.takeIf { it.isFile },
-            live2dEntry = info.live2dPath?.let { File(dir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
+                live2dEntry = bound?.let { ".bound/$it" } ?: info.live2dPath?.let { File(dir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
                 personaFile = info.personaPath?.let { File(dir, it) }?.takeIf { it.isFile },
             )
         }
@@ -138,7 +142,8 @@ object CardStore {
     }
 
     fun active(context: Context): Card? = activeId(context)?.let { id ->
-        list(context).firstOrNull { it.id == id }
+        if (!ID_RE.matches(id)) return@let null
+        list(context, id).firstOrNull { it.id == id }
     }
 
     /**
@@ -160,7 +165,7 @@ object CardStore {
             Log.i(TAG, "applyActive: builtin persona + builtin lines")
             return null
         }
-        LineBank.configure(active.dir.absolutePath)
+        LineBank.configure(active.linesFile?.absolutePath ?: active.dir.absolutePath)
         val persona = active.personaFile
             ?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() }
             ?.trim()
@@ -217,6 +222,7 @@ object CardStore {
      *
      * @param onProgress (已复制条目, 总条目)；从**工作线程**回调，调用方自己切主线程
      */
+    @Synchronized
     fun import(
         context: Context,
         lcard: File,
@@ -251,6 +257,7 @@ object CardStore {
                 // ---- 2) 读 manifest（必须在根目录）----
                 val manifestEntry = zip.getEntry("manifest.json")
                     ?: return ImportResult.Failed("不是角色卡：压缩包根目录没有 manifest.json")
+                require(manifestEntry.size in 1..(2L shl 20)) { "清单大小无效" }
                 val manifestText = zip.getInputStream(manifestEntry)
                     .bufferedReader(Charsets.UTF_8).use { it.readText() }
                 val info = try {
@@ -260,6 +267,10 @@ object CardStore {
                 }
                 // ---- 3) 解压到临时目录（全部成功才改名）----
                 val root = cardsDir(context)
+                if (entries.any { it.name.split('/').contains(".bound") } ||
+                    (JSONObject(manifestText).optInt("version") == 3 && entries.any { it.name.endsWith(".model3.json", true) || it.name.endsWith(".moc3", true) }))
+                    return ImportResult.Failed("请将 Live2D 模型单独打包绑定")
+                if (info.id == activeId(context)) return ImportResult.Failed("请先切换到内置角色，再更新当前卡片")
                 val finalDir = File(root, info.id)
                 val tmpDir = File(root, ".tmp-${info.id}-${System.currentTimeMillis()}")
                 tmpDir.deleteRecursively()
@@ -299,11 +310,9 @@ object CardStore {
                             return ImportResult.Failed("卡片缺少人格文件：$it")
                         }
                     }
+                    info.live2dPath?.let { require(File(tmpDir, it).isFile) { "卡片缺少外观入口" } }
                     // ---- 5) 原子替换 ----
-                    if (finalDir.exists()) finalDir.deleteRecursively()
-                    if (!tmpDir.renameTo(finalDir)) {
-                        return ImportResult.Failed("无法把卡片移动到 ${finalDir.absolutePath}")
-                    }
+                    LocalImports.replaceDirectory(tmpDir, finalDir)
                     val card = Card(
                         id = info.id,
                         name = info.name,
@@ -337,7 +346,7 @@ object CardStore {
         suggestedName: String = "imported.lcard",
     ): ImportResult {
         val cache = File(context.cacheDir, "lcard-import").apply { mkdirs() }
-        val tmp = File(cache, suggestedName.substringAfterLast('/').ifEmpty { "imported.lcard" })
+        val tmp = runCatching { File.createTempFile("card-", ".lcard", cache) }.getOrElse { return ImportResult.Failed("无法创建缓存文件") }
         return try {
             open(uri)?.use { input ->
                 FileOutputStream(tmp).use { out -> copyTo(input, out) }
@@ -371,7 +380,7 @@ object CardStore {
         require(format == "lcard") { "不是角色卡（format=$format，应为 lcard）" }
         val version = root.optInt("version", 0)
         require(version >= 1) { "manifest 的 version 非法（$version）" }
-        require(version <= 2) { "这张卡需要更新的 App（version=$version）" }
+        require(version <= 3) { "这张卡需要更新的 App（version=$version）" }
         val id = root.optString("id", "").trim()
         require(id.isNotEmpty()) { "manifest 缺少 id" }
         require(ID_RE.matches(id)) { "manifest 的 id 非法：$id（只允许小写字母/数字/_-）" }
@@ -380,15 +389,25 @@ object CardStore {
         require(!root.isNull("contents")) { "manifest 缺少 contents" }
         val contents = root.optJSONObject("contents")
             ?: throw IllegalArgumentException("manifest 缺少 contents")
+        val avatar = contents.optJSONObject("avatar")
+        if (version == 3) {
+            require(!contents.has("live2d") && !avatar?.optString("type").equals("live2d", true) &&
+                !contents.optJSONObject("anim")?.optString("type").equals("live2d", true)) {
+                "v3 卡请单独绑定 Live2D 模型"
+            }
+        }
+        fun path(value: String?): String? = value?.takeIf { it.isNotBlank() }?.also {
+            require(zipSlipReason(it) == null) { "卡内路径无效" }
+        }
         return ManifestInfo(
             id = id,
             name = name,
             subtitle = root.optString("subtitle", ""),
-            linesPath = contents.optString("lines", "").ifEmpty { null },
+            linesPath = path(contents.optString("lines", "")),
             // v1 用 contents.live2d.entry，v2 用 contents.avatar.entry（LCARD_SPEC §3.1）
-            live2dPath = contents.optJSONObject("live2d")?.optString("entry", "")?.ifEmpty { null }
-                ?: contents.optJSONObject("avatar")?.optString("entry", "")?.ifEmpty { null },
-            personaPath = contents.optString("persona", "").ifEmpty { null },
+            live2dPath = if (version == 3) null else path(contents.optJSONObject("live2d")?.optString("entry"))
+                ?: path(avatar?.takeIf { it.optString("type", "live2d").equals("live2d", true) }?.optString("entry")),
+            personaPath = path(contents.optString("persona", "")),
         )
     }
 

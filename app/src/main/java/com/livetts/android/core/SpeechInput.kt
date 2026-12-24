@@ -383,6 +383,7 @@ object SpeechInput {
     }
 
     /** 两条路径共用的启动逻辑（监听器、状态机、结果/错误映射都在这）。 */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
     private fun begin(
         context: Context,
         r: SpeechRecognizer,
@@ -401,8 +402,12 @@ object SpeechInput {
         recognizer = r
         r.setRecognitionListener(object : RecognitionListener {
             private fun done() {
+                if (recognizer !== r) return
+                recognizer = null
+                cb = null
+                runCatching { r.destroy() }
                 listening = false
-                cb?.onState(false)
+                callbacks.onState(false)
             }
 
             override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -416,6 +421,7 @@ object SpeechInput {
             override fun onEndOfSpeech() = Unit
 
             override fun onError(error: Int) {
+                if (recognizer !== r) return
                 val human = humanErrorFor(path, error)
                 // 端侧失败（语言包未就绪/不支持）→ 已同意在线识别则**自动回退云端重试一次**。
                 // 不触发回退：NO_MATCH / SPEECH_TIMEOUT（那是"没听清"，换引擎也没用）、
@@ -455,7 +461,7 @@ object SpeechInput {
                         SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
                     } catch (t: Throwable) {
                         Log.e(TAG, "[fallback] create cloud recognizer failed", t)
-                        cb?.onError("端侧识别不可用，在线识别也启动失败：${t.message}", error)
+                        callbacks.onError("端侧识别不可用，在线识别也启动失败：${t.message}", error)
                         return
                     }
                     begin(context, cloud, locale, callbacks, path = "cloud", alreadyFellBack = true)
@@ -463,25 +469,27 @@ object SpeechInput {
                 }
                 Log.w(TAG, "[$path] onError code=$error -> $human")
                 done()
-                cb?.onError(human, error)
+                callbacks.onError(human, error)
             }
 
             override fun onResults(results: Bundle?) {
+                if (recognizer !== r) return
                 val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val text = list?.firstOrNull()?.trim().orEmpty()
                 Log.i(TAG, "[$path] onResults: \"$text\"")
                 done()
                 if (text.isEmpty()) {
-                    cb?.onError(humanError(SpeechRecognizer.ERROR_NO_MATCH), SpeechRecognizer.ERROR_NO_MATCH)
+                    callbacks.onError(humanError(SpeechRecognizer.ERROR_NO_MATCH), SpeechRecognizer.ERROR_NO_MATCH)
                 } else {
-                    cb?.onResult(text)
+                    callbacks.onResult(text)
                 }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (recognizer !== r) return
                 val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val text = list?.firstOrNull().orEmpty()
-                if (text.isNotEmpty()) cb?.onPartial(text)
+                if (text.isNotEmpty()) callbacks.onPartial(text)
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -494,6 +502,8 @@ object SpeechInput {
             callbacks.onState(true)
             Log.i(TAG, "startListening path=$path locale=${locale.toLanguageTag()} intentLang=$langTag")
         } catch (t: Throwable) {
+            if (recognizer !== r) return
+            destroy()
             Log.e(TAG, "startListening failed (path=$path)", t)
             listening = false
             callbacks.onState(false)
@@ -504,7 +514,13 @@ object SpeechInput {
         if (!listening) return
         val r = recognizer ?: return
         Log.i(TAG, "stopListening")
-        runCatching { r.stopListening() }
+        val owner = cb
+        runCatching { r.stopListening() }.onFailure {
+            if (recognizer === r) { destroy(); owner?.onState(false); owner?.onError("停止识别失败，请重试", -1) }
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (recognizer === r) { destroy(); owner?.onState(false); owner?.onError("识别超时，请重试", -1) }
+        }, 8000)
     }
 
     /** 取消并释放（页面销毁 / 切页）。 */
