@@ -263,6 +263,11 @@
 - `node scripts/check-avatars.cjs "E:\liveTTS\_device_backup\20261219\files\cards\pmx_hk416_v3\pmx\HK416_V081.pmx"`
   （设备备份里的真实 PMX，3,741,230 B，只读）→ `GltfAdapter OK`、`SpineAdapter OK`、`PmxAdapter OK`：
   **仅解析/逻辑更新通过，不涉及 WebView / WebGL / 贴图 / 画面**。
+- `node scripts/check-scene-bubble.cjs`（本次新增的离线校验脚本，Node `vm` + 最小 DOM/stub 适配器，跑的是真实的
+  `scene.js`）→ 输出 `gltf/spine #message bubble contract OK`、`pmx #bubble takeover contract OK`：覆盖
+  `sayBi`（主/副行 + 「AI 生成」标识）、`sayAccum`（累积/双语终态不累积）、`hide()/visible()/info()`、
+  glTF/Spine 页不排任何气泡定时器、PMX 页 `window.vits.say*` 被包装且只吞 4200ms 定时器（其它定时器照常触发）、
+  `setRenderPaused`/`__probe.setTargetFps` 生效、触摸分区 `head/body` 单击与 500ms 长按。**不涉及 WebView / 真机**。
 
 ### 2.3 C. 小项
 
@@ -317,8 +322,9 @@
 | `node --check scene.js` | 通过 |
 | `node scripts/check-avatars.cjs` | `GltfAdapter OK`、`SpineAdapter OK`（合成样本，无头解析/更新/释放） |
 | `node scripts/check-avatars.cjs <真实 PMX>` | 用设备备份中的 `pmx_hk416_v3/pmx/HK416_V081.pmx`（3,741,230 B，只读）→ `PmxAdapter OK`；仅解析，不渲染画面 |
+| `node scripts/check-scene-bubble.cjs` | 通过：`gltf/spine #message bubble contract OK`、`pmx #bubble takeover contract OK`（Node vm + 最小 DOM/stub 适配器跑真实 `scene.js`，验证气泡契约与渲染暂停/帧率/触摸分区；不涉及 WebView） |
 | 真机 / 模拟器 | **未做**（按约定不连设备、无 adb）；未安装 APK、未验证任何画面/音频/触摸/切卡体验 |
-| lint | 未运行（不在 lead 指定的验收命令内）；AAR 的 manifest 合并已被 `assembleDebug` 验证可打包，但未做 lint 规则复核 |
+| lint | 尝试 `gradlew lintDebug`：在 `:app:stageExternalAssets` 处因主库**既有**的 Gradle 隐式依赖校验失败（`generateDebugLintReportModel` 使用了 `stageExternalAssets` 的输出但未声明依赖），lint 任务未实际执行；未改构建逻辑（不在本次范围）。AAR 的 manifest 合并已被 `assembleDebug` 验证可打包，但 lint 规则复核留待 lead |
 
 ---
 
@@ -380,6 +386,7 @@
 - `app/src/test/java/com/livetts/android/tts/G2PLoadCardTest.kt`
 - `app/src/test/java/com/livetts/android/core/CardSceneAvatarTest.kt`
 - `scripts/check-avatars.cjs`
+- `scripts/check-scene-bubble.cjs`（离线校验 `scene.js` 气泡契约）
 - `docs/GPT_2026_12_26_INTEGRATION.md`（本文件）
 - `docs/release/RELEASE_NOTES_v2.1.0.md`（草稿）
 

@@ -87,9 +87,14 @@ CardStore 的 `.bound` 外观 zip 绑定与「v3 禁止卡内 Live2D」策略、
 - `node --check app/src/main/assets/character/scene.js` 通过；`node scripts/check-avatars.cjs` 输出
   `GltfAdapter OK` / `SpineAdapter OK`；对设备备份中的真实 PMX（`HK416_V081.pmx`）追加 `PmxAdapter OK`
   （仅 Node 无头解析，不渲染画面）。
+- `node scripts/check-scene-bubble.cjs` 通过（Node vm + 最小 DOM/stub 适配器跑真实 `scene.js`）：
+  `gltf/spine #message bubble contract OK`、`pmx #bubble takeover contract OK`（主/副行 + 「AI 生成」标识、
+  `hide/visible/info`、无固定气泡定时器、PMX 只吞 4200ms 定时器、暂停/帧率/触摸分区）；不涉及 WebView。
+  该离线校验脚本随仓库提供（`scripts/check-scene-bubble.cjs`，开发用，不进 APK）。
 - **未做真机/模拟器验收**（按约定无 adb、不连设备）：PMX/glTF/GLB/Spine 实际 WebView 渲染、贴图与性能，
   场景气泡与 `BubbleSync` 的实机时序，卡内 `.ms` 的实际加载/推理/音质/延迟/回退日志，全部待设备确认。
-- 未运行 lint（不在本次指定验收命令内）。
+- lint：尝试 `gradlew lintDebug` 时在主库既有的 `:app:stageExternalAssets` 与 `generateDebugLintReportModel` 的 Gradle
+  隐式依赖校验处失败（lint 未实际执行，与本次改动无关，未改构建逻辑）；发布前如需 lint 复核，需要 lead 先处理该构建配置。
 
 ## 升级 / 兼容注意
 
