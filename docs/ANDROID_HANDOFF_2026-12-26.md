@@ -2,10 +2,10 @@
 
 ## 使用這個版本
 
-- 開發副本 E:\workspace\LiveTTS-Android，分支 android/harmony-ui。接續 5369ff5，原 E:\liveTTS-Android 的 master e32ce48 未動。沒有推送或正式發布。
-- E:\workspace\LiveTTS-Android-20261226-debug.apk，包名 com.livetts.android，維持 1.0.1 (3)，281416210 bytes。SHA-256 為 639B6478939F7C490ADD1C35C35C9A791B5037C21E199926637A5990F8841368。
+- 開發副本 <local-path>，分支 android/harmony-ui。接續 5369ff5，原 <local-path> 的 master e32ce48 未動。沒有推送或正式發布。
+- <local-path>，包名 com.livetts.android，維持 1.0.1 (3)，281416210 bytes。SHA-256 為 639B6478939F7C490ADD1C35C35C9A791B5037C21E199926637A5990F8841368。
 - 交付 APK 已以原本機 Android debug 憑證重簽，apksigner 驗證成功，憑證 SHA-256 為 17a803fda7147437e0b245eca6b4fd62fe23a69271d85e8108fc79dd92c4fd0e。Gradle 隔離環境自行產出的 app-debug.apk 簽名不同。若手機簽名不符請停止安裝，保留資料。
-- E:\workspace\LiveTTS-Android-20261226.patch 涵蓋從 e32ce48 起兩輪程式與圖標改動，含 Android AAR 與渲染器。沿用上一份交接說明的 assets-link/web、assets-link/vits 快照，這兩個目錄沒有放進補丁。原倉庫若需合併，先把該倉庫的 app/build/stagedAssets/web 與 vits 複製到 assets-link 下再建置，以免 clean 清掉舊資源。
+- <local-path> 涵蓋從 e32ce48 起兩輪程式與圖標改動，含 Android AAR 與渲染器。沿用上一份交接說明的 assets-link/web、assets-link/vits 快照，這兩個目錄沒有放進補丁。原倉庫若需合併，先把該倉庫的 app/build/stagedAssets/web 與 vits 複製到 assets-link 下再建置，以免 clean 清掉舊資源。
 
 ## 已接入的路徑
 

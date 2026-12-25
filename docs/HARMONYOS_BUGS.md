@@ -1,4 +1,4 @@
-# 鸿蒙端（E:\liveTTS）待修 Bug 清单
+# 鸿蒙端（<local-path>）待修 Bug 清单
 
 > 来源：2026-12-11 Android 移植期间对代码的核实（A3 规格审计 + 逐条 grep/read 复核）。
 > **每条都已定位到文件:行号**，未核实的猜测已剔除。
@@ -141,8 +141,8 @@
 ### BUG-11 · 两份 `app.js` 分叉，改错一份静默无效
 
 - **位置**：
-  - `E:\liveTTS\web\app.js` —— **324 行（旧版）**
-  - `E:\liveTTS\entry\src\main\resources\rawfile\web\app.js` —— **686 行（真在用的）**
+  - `<local-path>` —— **324 行（旧版）**
+  - `<local-path>` —— **686 行（真在用的）**
 - **问题**：两个目录其余文件（`index.html`/`lib/**`/`live2d/**`/`model_data.js`）逐字节相同，**只有 `app.js`（和 `style.css`）不同**。任何人改在 `web\` 那份都不会生效，且现象是「改了半天没反应」。
 - **修法**：删除根目录 `web\`（或改成只读镜像 + `README` 大字标注），只保留 `rawfile\web\` 一份作为唯一真源。**这项建议优先做**，成本极低、收益很高。
 

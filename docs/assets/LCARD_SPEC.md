@@ -1,8 +1,8 @@
 # LCARD_SPEC —— 角色卡协议（Android 版规格）
 
-> 权威来源：**代码**（`E:\liveTTS\entry\src\main\ets\services\CardManager.ets`，2120 行）
+> 权威来源：**代码**（`<local-path>`，2120 行）
 > 与**真实卡包**（`_cards\hk416_full.lcard`、`_cards\xya_v2.lcard` 的 zip 条目实测）。
-> `E:\liveTTS\docs\LCARD_FORMAT.md`（474 行）只作参考：**凡与代码不一致处，本文以代码为准并在 §10 列出差别**。
+> `<local-path>`（474 行）只作参考：**凡与代码不一致处，本文以代码为准并在 §10 列出差别**。
 >
 > 行号口径：`CardManager.ets` 行号按 2026-12-11 工作副本（2120 行，LF 换行）实测。
 > 本文只写「照着就能实现」的规格，不含 Android 实现代码（除签名示例）。

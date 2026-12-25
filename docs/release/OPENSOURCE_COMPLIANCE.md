@@ -49,7 +49,7 @@
 
 ## 1. `pixi.min.js`
 
-**文件**：`E:\liveTTS\entry\src\main\resources\rawfile\web\lib\pixi.min.js`，456,133 B。
+**文件**：`<local-path>`，456,133 B。
 
 **文件头原文（实测读出）**：
 
@@ -245,7 +245,7 @@ window.LIVE2D_MODEL_URL = "data:application/json;base64,eyJWZXJzaW9uIjozLCJGaWxl
 | 文件 | 状态 |
 |---|---|
 | `_cards\hk416_full.lcard`（113 MB，内含 `vits/*.ms` 与 `vits/tts/*.json`） | 第三方，不可入库 |
-| `E:\liveTTS\vits\onnx\v2\hk416.text2dur.onnx`（26.9 MB）、`hk416.mel2wav.onnx`（88.4 MB） | 同源，不可入库 |
+| `<local-path>`（26.9 MB）、`hk416.mel2wav.onnx`（88.4 MB） | 同源，不可入库 |
 | `.lcard` 内的 `accent_dict.json` / `kana_phoneme.json`（G2P 词典） | **需用户自行确认**：如果是从开源项目（例如 OpenJTalk / pyopenjtalk 系）来的，通常有其许可（多为修改版 BSD），应当按其许可署名；如果是卡作者自己整理的，则同 HK416 一样无授权 |
 
 **"换格式不是洗白"**：`.ms` 转 `.onnx` 只改变容器，不改变权利。这一点必须写进 README，否则会有贡献者 PR 一句"我们把 `.ms` 换成 `.onnx` 了，可以入库了吧"。
@@ -264,7 +264,7 @@ window.LIVE2D_MODEL_URL = "data:application/json;base64,eyJWZXJzaW9uIjozLCJGaWxl
 
 ## 5. Qwen3.5 GGUF：许可来自文件内部，不是我的记忆
 
-**做法**：直接解析 `E:\liveTTS\models\persona\qwen3.5-4b-ud-q3kxl.gguf` 的 GGUF 头（magic `GGUF`，version 3，426 个张量，46 个元数据键）。
+**做法**：直接解析 `<local-path>` 的 GGUF 头（magic `GGUF`，version 3，426 个张量，46 个元数据键）。
 实测读出的键值：
 
 ```

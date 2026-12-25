@@ -66,7 +66,7 @@ HyperSentinel: ->pid:18433, processName:"com.livetts.android",
 
 ## 3. 数据来源与复现
 
-- 拉取方式：`adb -s 53abbb42 exec-out run-as com.livetts.android cat files/tts-say.wav > x.wav`
+- 拉取方式：`adb -s <device-serial> exec-out run-as com.livetts.android cat files/tts-say.wav > x.wav`
   （PowerShell 的 `>` 会写成 UTF-16 破坏 WAV，必须用 `cmd /c` 做二进制重定向）
 - 数值校验：`docs/tts/evidence/verify_wav.py`
 - 输入文字要在 App 里注入时，**必须先禁用输入法**（`ime disable <id>`），

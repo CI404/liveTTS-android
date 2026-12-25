@@ -1,24 +1,24 @@
 # 交接说明（给下一个人）
 
 > 最后更新：2026-12-12 04:30
-> 仓库：`E:\liveTTS-Android`　分支 `master`　62 个提交　工作区干净
+> 仓库：`<local-path>`　分支 `master`　62 个提交　工作区干净
 
 ---
 
 ## 1. 三十秒上手
 
 ```powershell
-cd E:\liveTTS-Android
+cd <local-path>
 
 # 构建（JAVA_HOME 必须指向工程内的 JDK 21，机器上其它 JDK 都是 25，Gradle 8.x 不认）
-$env:JAVA_HOME = 'E:\liveTTS-Android\jdk\jdk-21'
+$env:JAVA_HOME = '<local-path>'
 cmd /c "gradlew.bat assembleDebug"
 
 # 产物
 app\build\outputs\apk\debug\app-debug.apk     # 约 231 MB
 
-# 装到真机（小米 15，adb serial 53abbb42）
-adb -s 53abbb42 install -r app\build\outputs\apk\debug\app-debug.apk
+# 装到真机（小米 15，adb serial <device-serial>）
+adb -s <device-serial> install -r app\build\outputs\apk\debug\app-debug.apk
 
 # 单元测试（286 用例，必须全绿）
 cmd /c "gradlew.bat test"
@@ -78,17 +78,17 @@ cmd /c "gradlew.bat test"
 
 ```bash
 # 1) 冷启动应走磁盘快照（2B 约 1.8s 加载，首轮 prefill ~1.3s）
-adb -s 53abbb42 logcat -c
-adb -s 53abbb42 shell 'am start -n com.livetts.android/.MainActivity --es livetts.debug.chat "你好"'
-sleep 12 && adb -s 53abbb42 logcat -d -s LlamaJni:* -s LivettsWire:*
+adb -s <device-serial> logcat -c
+adb -s <device-serial> shell 'am start -n com.livetts.android/.MainActivity --es livetts.debug.chat "你好"'
+sleep 12 && adb -s <device-serial> logcat -d -s LlamaJni:* -s LivettsWire:*
 # 期望：warm=snapshot reuse=263 / prefill≈1300ms / decode≈50ms/token / 有 raw output
 
 # 2) 长按应「先ん？再现场生成」（两次长按要拿到不同回复）
-adb -s 53abbb42 shell 'input swipe 600 1150 600 1150 800'
+adb -s <device-serial> shell 'input swipe 600 1150 600 1150 800'
 
 # 3) 提醒应真的注册到系统
-adb -s 53abbb42 shell 'am start -n com.livetts.android/.MainActivity --es livetts.debug.chat "明天早上八点叫我"'
-adb -s 53abbb42 shell 'dumpsys alarm | grep REMINDER_FIRE_ONESHOT'
+adb -s <device-serial> shell 'am start -n com.livetts.android/.MainActivity --es livetts.debug.chat "明天早上八点叫我"'
+adb -s <device-serial> shell 'dumpsys alarm | grep REMINDER_FIRE_ONESHOT'
 ```
 
 调试通道只在 debuggable 构建生效：

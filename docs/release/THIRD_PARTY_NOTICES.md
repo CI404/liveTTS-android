@@ -165,7 +165,7 @@ in this repository and are NOT covered by this project's license.
 
 ```powershell
 # 1) Gradle 依赖清单（用于核对本文件 §1.1 是否漏项）
-Set-Location 'E:\liveTTS-Android'
+Set-Location '<local-path>'
 .\gradlew :app:dependencies --configuration releaseRuntimeClasspath > deps.txt
 Get-Content deps.txt | Select-String -Pattern '^\+---|^\\---' | Select-Object -First 80
 

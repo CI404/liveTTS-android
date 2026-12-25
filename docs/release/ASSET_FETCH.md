@@ -25,7 +25,7 @@
 ## 1. 资产放在哪（先看这张目录图）
 
 ```
-E:\liveTTS-Android\
+<local-path>
 ├── app\src\main\assets\           ← 打进 APK 的东西（小文件）
 │   ├── web\                       ← 前端（A/B/C 都在这里）
 │   │   ├── index.html             [仓库自带]
@@ -43,9 +43,9 @@ E:\liveTTS-Android\
 ```
 
 > 注意：本项目**不复制** GB 级资产。A1 的实现方式是从外部目录"暂存（stage）"到 `build\stagedAssets\`
-> 再进 APK；所以"放哪"取决于 `app\build.gradle.kts` 里的 `livettsSourceRoot`（默认 `E:/liveTTS`）。
+> 再进 APK；所以"放哪"取决于 `app\build.gradle.kts` 里的 `livettsSourceRoot`（默认 `<local-path>`）。
 > 自己使用时最简单的做法是：**把上面这些文件直接放进 `app\src\main\assets\` 对应位置**，
-> 并用 `-PlivettsExternalAssets=false` 关闭外部暂存（这样就不会去读 `E:/liveTTS`）。
+> 并用 `-PlivettsExternalAssets=false` 关闭外部暂存（这样就不会去读 `<local-path>`）。
 
 ---
 
@@ -328,7 +328,7 @@ if ($LASTEXITCODE -ne 0) {
 ## 7. 一键自检（手动版）
 
 ```powershell
-Set-Location 'E:\liveTTS-Android'
+Set-Location '<local-path>'
 $assets = 'app\src\main\assets'
 
 function Check($path, $minBytes, $desc) {

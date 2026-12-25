@@ -1,4 +1,4 @@
-APK: E:\liveTTS-Android\app\build\outputs\apk\debug\app-debug.apk
+APK: <local-path>
 SIZE: 231534640 bytes = 220.81 MiB (display) = 231.53 MB (decimal)
 SHA256: 129118BC3E599912F37CF2074FCA4061F8A2E559D607A5A9A46D11710684DE8C
 BASELINE (before ORT, A2 measurement): 150,230,736 B; ORT expected +81,509,592 B

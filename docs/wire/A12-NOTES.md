@@ -226,8 +226,8 @@
 
 ```powershell
 # 0) 构建 + 安装（JAVA_HOME 必须指向仓库里的 JDK21）
-$env:JAVA_HOME = (Resolve-Path E:\liveTTS-Android\jdk\jdk-21).Path
-cd E:\liveTTS-Android; .\gradlew.bat :app:assembleDebug --console=plain
+$env:JAVA_HOME = (Resolve-Path <local-path>).Path
+cd <local-path> .\gradlew.bat :app:assembleDebug --console=plain
 adb -s emulator-5554 install -r app\build\outputs\apk\debug\app-debug.apk
 
 # 1) 先禁用输入法（规矩 6）
@@ -259,7 +259,7 @@ adb -s emulator-5554 logcat -d -v time --pid=$p
 
 ## 10. 第二轮（真机反馈后的结构性修复，2026-12-12 01:40~01:44）
 
-证据：`docs/wire/a12-real-evidence.txt`（真机 53abbb42 / 小米 15 / 4B），截图 a12-22 / a12-27 / a12-28。
+证据：`docs/wire/a12-real-evidence.txt`（真机 <device-serial> / 小米 15 / 4B），截图 a12-22 / a12-27 / a12-28。
 
 ### 10.1 Live2D 提成常驻层（用户："返回角色页又要重新加载模型"）
 

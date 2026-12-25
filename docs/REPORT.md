@@ -323,7 +323,7 @@ ChatML 逐字节对齐 docs/assets/PERSONA_PORT.md §2.4
 
 ### 5.1 构建
 ```powershell
-$env:JAVA_HOME = 'E:\liveTTS-Android\jdk\jdk-21'
+$env:JAVA_HOME = '<local-path>'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-apk.ps1
 # 产物：app\build\outputs\apk\debug\app-debug.apk  （约 231 MB）
 ```
@@ -333,13 +333,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-apk.ps1
 
 ### 5.2 资产
 ```
-Live2D  ← E:\liveTTS\entry\src\main\resources\rawfile\web   （⚠ 不是项目根的 web\，那份是旧版）
-ONNX    ← E:\liveTTS\vits\onnx\v2                            （只两个文件，全 fp32）
-G2P     ← E:\liveTTS\entry\src\main\resources\rawfile\models\hk416
+Live2D  ← <local-path>   （⚠ 不是项目根的 web\，那份是旧版）
+ONNX    ← <local-path>                            （只两个文件，全 fp32）
+G2P     ← <local-path>
 GGUF    不入 assets，推送：
         adb push <模型>.gguf /sdcard/Android/data/com.livetts.android/files/models/
 ```
-Gradle 通过 `-PlivettsSourceRoot` / `LIVETTS_SRC` / 默认 `E:/liveTTS` 定位源资产，**找不到时降级成瘦包而不是报错**。
+Gradle 通过 `-PlivettsSourceRoot` / `LIVETTS_SRC` / 默认 `<local-path>` 定位源资产，**找不到时降级成瘦包而不是报错**。
 
 ### 5.3 调试通道（仅 debuggable）
 ```bash

@@ -7,7 +7,7 @@
 
 | 项 | 值 |
 |---|---|
-| 仓库 / 分支 | `E:\liveTTS-Android` / `master` |
+| 仓库 / 分支 | `<local-path>` / `master` |
 | 设备 | `emulator-5554`，Android 13（API 33），`x86_64`，启动参数含 `-no-audio`（听不到声音，只能靠数据） |
 | APK | `app-debug.apk`，231,534,640 B（231.53 MB 十进制 / 220.81 MiB） |
 | APK SHA256 | `129118BC3E599912F37CF2074FCA4061F8A2E559D607A5A9A46D11710684DE8C` |

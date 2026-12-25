@@ -1,10 +1,10 @@
 # A6 Miuix 迁移 · 合并说明
 
-- 实验副本：`E:\liveTTS-Android-miuix`（git 自建，基线 commit `f50378c`）
+- 实验副本：`<local-path>`（git 自建，基线 commit `f50378c`）
 - 成果提交：`eebd184`（feat(ui): 换用 Miuix 0.8.8 重写首页与提醒页）
-- 完整补丁：`E:\liveTTS-Android-miuix\probe\patches\0001-feat-ui-Miuix-0.8.8-MIUI-HyperOS.patch`
+- 完整补丁：`<local-path>`
   （`git apply -R --check` 已通过，说明与 `eebd184` 完全一致）
-- APK：`E:\liveTTS-Android-miuix\app\build\outputs\apk\debug\app-debug.apk`
+- APK：`<local-path>`
   （153,806,966 B / 146.68 MB，md5 D869B3F2A85508312B0992177A6073FD）
 
 ## 1. 为什么是 0.8.8，不是 0.9.x

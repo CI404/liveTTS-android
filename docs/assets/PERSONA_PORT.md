@@ -1,8 +1,8 @@
 # PERSONA_PORT —— 人格层移植规格（Android / Kotlin）
 
-> 源文件（只读，均在 `E:\liveTTS\entry\src\main\ets\services\`）：
+> 源文件（只读，均在 `<local-path>`）：
 > `PersonaEngine.ets`(651 行)、`IntentRouter.ets`(246 行)、`TtsText.ets`(129 行)、`G2P.ets`(312 行)，
-> 以及采样参数所在的 `E:\liveTTS\entry\src\main\cpp\napi_init.cpp`(1148 行) 与调用编排 `pages\Index.ets`(2383 行)。
+> 以及采样参数所在的 `<local-path>`(1148 行) 与调用编排 `pages\Index.ets`(2383 行)。
 >
 > 本文是**可执行规格**：所有 prompt 文本、正则、常量都按代码原文抄录，不做「参考原实现」式描述。
 > 行号按 2026-12-11 工作副本实测。**参数与正则必须原样保留**（理由见 §12）；

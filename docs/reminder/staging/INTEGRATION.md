@@ -37,14 +37,14 @@ S1~S6 本身不会破坏构建（新文件不与任何现有代码冲突），�
 
 ## 2. 集成步骤（按顺序执行）
 
-> 所有命令都以仓库根 `E:\liveTTS-Android` 为工作目录。
+> 所有命令都以仓库根 `<local-path>` 为工作目录。
 > 建议先 `git -C . status` 确认干净，出问题好回滚。
 
 ### S1 · 复制提醒包（9 个文件）
 
 ```powershell
-$stage = 'E:\liveTTS-Android\docs\reminder\staging'
-$app   = 'E:\liveTTS-Android\app\src\main'
+$stage = '<local-path>'
+$app   = '<local-path>'
 
 New-Item -ItemType Directory -Force "$app\java\com\livetts\android\reminder" | Out-Null
 Copy-Item "$stage\com\livetts\android\reminder\*.kt" "$app\java\com\livetts\android\reminder\" -Force
@@ -152,7 +152,7 @@ private fun handleReminderIntent(intent: Intent?) {
 ### S8 · 编译（**需 A1 提供 gradlew.bat**）
 
 ```powershell
-cd E:\liveTTS-Android
+cd <local-path>
 pwsh -File scripts\build-apk.ps1              # 默认 assembleDebug
 # 或直接装到模拟器：
 pwsh -File scripts\build-apk.ps1 -Task installDebug
@@ -234,7 +234,7 @@ adb shell dumpsys alarm | Select-String $pkg -Context 2,4
 ## 6. 回滚
 
 ```powershell
-cd E:\liveTTS-Android
+cd <local-path>
 git checkout -- app/src/main/AndroidManifest.xml   # 还原 Manifest
 Remove-Item -Recurse -Force app\src\main\java\com\livetts\android\reminder
 Remove-Item -Force app\src\main\java\com\livetts\android\LivettsApp.kt

@@ -2,10 +2,10 @@
 
 ## 範圍和交付
 
-- 基線為 E:\liveTTS-Android 的 master e32ce48。原倉庫在寫入範圍之外，未改動。可寫工作副本在 E:\workspace\LiveTTS-Android，分支 android/harmony-ui。未推送。
-- 安裝檔 E:\workspace\LiveTTS-Android-Harmony-debug.apk，com.livetts.android 1.0.1 (3)，arm64-v8a 和 x86_64。保留版本號，僅供測試。SHA-256 為 07F0F65F30398B849E5BE8D7A59E3A4BC0B5DAEBE7E86688E9F1B26211719074。
+- 基線為 <local-path> 的 master e32ce48。原倉庫在寫入範圍之外，未改動。可寫工作副本在 <local-path>，分支 android/harmony-ui。未推送。
+- 安裝檔 <local-path>，com.livetts.android 1.0.1 (3)，arm64-v8a 和 x86_64。保留版本號，僅供測試。SHA-256 為 07F0F65F30398B849E5BE8D7A59E3A4BC0B5DAEBE7E86688E9F1B26211719074。
 - 上述交付 APK 已使用本機原有 Android debug 簽名，與原倉庫 app/build/outputs/apk/debug/app-debug.apk 的憑證相同。隔離 Gradle 環境直接產出的 app-debug.apk 使用另一張調試憑證，不要混用。若手機已裝正式版或其他憑證的版本，請勿卸載清資料。
-- E:\workspace\LiveTTS-Android-Harmony.patch 是相對基線的 Git 二進位補丁，包含圖標和測試，未包含本機資產、簽名或 SDK。合併前先在目標倉庫建立分支。原倉庫的 app/build/stagedAssets 必須先另外保存在 assets-link 下，避免 clean 刪除唯一的資源副本。
+- <local-path> 是相對基線的 Git 二進位補丁，包含圖標和測試，未包含本機資產、簽名或 SDK。合併前先在目標倉庫建立分支。原倉庫的 app/build/stagedAssets 必須先另外保存在 assets-link 下，避免 clean 刪除唯一的資源副本。
 
 ## 操作與結構
 
@@ -20,15 +20,15 @@
 工作副本 assets-link/web 和 assets-link/vits 已從原 Android 建置快照複製，為 Git 忽略項。新版鴻蒙樹不再提供完整舊版 WebView 與 HK416 模型，Gradle 會選用這份快照。無資產環境可能產生空殼包，請檢查 APK 中的 web/model_data.js、兩個 ONNX 和詞典。勿公開傳送未確認分發權的角色素材。
 
 ```powershell
-Set-Location E:\workspace\LiveTTS-Android
-$env:JAVA_HOME = 'E:\liveTTS-Android\jdk\jdk-21'
-$env:GRADLE_USER_HOME = 'E:\workspace\gradle-home'
-$env:ANDROID_USER_HOME = 'E:\workspace\android-home'
-$gradle = (Get-ChildItem C:\Users\CI404\.gradle\wrapper\dists\gradle-8.11.1-bin -Recurse -Filter gradle.bat)[0].FullName
+Set-Location <local-path>
+$env:JAVA_HOME = '<local-path>'
+$env:GRADLE_USER_HOME = '<local-path>'
+$env:ANDROID_USER_HOME = '<local-path>'
+$gradle = (Get-ChildItem <local-path> -Recurse -Filter gradle.bat)[0].FullName
 & $gradle --offline assembleDebug testDebugUnitTest lintDebug
 ```
 
 - Debug 建置成功，單元測試 158 通過、0 跳過，包含 9 項新增測試。Lint 0 錯誤、67 警告，見 app/build/reports/lint-results-debug.html。警告涉及提醒權限、常駐引擎引用、未使用資源等，仍需後續確認。
-- 另對 E:\liveTTS\_cards 中 12 份實卡使用編譯後的 CardStore 解析清單並檢查引用的台詞、人格和 Live2D 入口。這不涵蓋解壓、渲染或發聲。apksigner 驗證通過。
+- 另對 <local-path> 中 12 份實卡使用編譯後的 CardStore 解析清單並檢查引用的台詞、人格和 Live2D 入口。這不涵蓋解壓、渲染或發聲。apksigner 驗證通過。
 - ADB 無 Android 真機。虛擬機硬體加速不可用，軟體模擬器在 Android 啟動前以 0xC0000005 退出。未安裝、未做畫面驗收。優先驗證窄屏與橫屏鍵盤、切卡與返回、錄音拒權和超時、模型載入失敗恢復、語音口型、提醒和連續對話。
 - 回退可切回基線 e32ce48。若已有真機安裝此調試包，保留資料覆蓋回原同簽名調試包，先切回內建角色，以免舊版不能識別 v3。

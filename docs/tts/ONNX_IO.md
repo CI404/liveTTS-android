@@ -36,11 +36,11 @@
 
 ### 0.1 必须先纠正的三个资产事实
 
-**(a) `E:\liveTTS\vits\onnx\hk416\hk416.text2dur.onnx` 不存在。**
+**(a) `<local-path>` 不存在。**
 
 ```
-E:\liveTTS\vits\onnx\hk416\ 实际只有: hk416.dp.onnx  hk416.encp.onnx  hk416.mel2wav.onnx
-整机唯一的 text2dur:      E:\liveTTS\vits\onnx\v2\hk416.text2dur.onnx   (28,245,258 B)
+<local-path> 实际只有: hk416.dp.onnx  hk416.encp.onnx  hk416.mel2wav.onnx
+整机唯一的 text2dur:      <local-path>   (28,245,258 B)
 ```
 
 所以「用 hk416 目录那 4 个文件」这条路走不通，**A 组的 text2dur 只能取 `v2\` 的**。
@@ -48,7 +48,7 @@ E:\liveTTS\vits\onnx\hk416\ 实际只有: hk416.dp.onnx  hk416.encp.onnx  hk416.
 
 **(b) 整机没有任何 fp16 的 ONNX。**
 
-对 `E:\liveTTS` 全盘扫 `*.onnx`，正式资产只有 8 个（其余在 `_scratch\` 里是实验残留）：
+对 `<local-path>` 全盘扫 `*.onnx`，正式资产只有 8 个（其余在 `_scratch\` 里是实验残留）：
 
 ```
 2.57 MB  vits\onnx\hk416\hk416.dp.onnx
@@ -202,7 +202,7 @@ A 链是 `sid`（模型内部自己 `Gather` 成 `g`），B 链是外部喂 `g`�
 
 ## 8. 验证：与导出方留下的参考张量逐位比对
 
-`E:\liveTTS\vits\onnx\` 里自带两组参考张量，是**独立于我们代码**的 ground truth：
+`<local-path>` 里自带两组参考张量，是**独立于我们代码**的 ground truth：
 
 - `hk416\test_io.npz`（540,136 B）：B 链的输入与全部中间/输出
 - `v2\v2_io.npz`（487,186 B）：A 链的输入与全部中间/输出

@@ -4,7 +4,7 @@
 
 ## ADR-001 · Live2D 用 WebView 复用现有 `web/`
 
-- **决策**：Android 端不重写 Live2D 渲染，直接把 `E:\liveTTS\web\` 作为 `assets/web/` 加载到 `WebView`。
+- **决策**：Android 端不重写 Live2D 渲染，直接把 `<local-path>` 作为 `assets/web/` 加载到 `WebView`。
 - **原因**：`web/` 已是完整的 pixi + Cubism4 渲染层（含 moc3、4096 贴图、motion3、physics3），HarmonyOS 版已验证可跑；重写等于白扔。
 - **备选**：① 原生 OpenGL/Cubism SDK for Native —— 成本高、需 lic 授权、丢现有数据；② Live2D 官方 Android SDK —— 一样要重写绑定层。
 - **后果**：JS 桥必须与 HarmonyOS 版协议一致（`entry/src/main/resources/rawfile/web/app.js` 为权威）；WebView 内存与帧率是瓶颈点，需实测。
@@ -25,7 +25,7 @@
 
 ## ADR-004 · 大资产不复制，用 Gradle `sourceSets` 挂载
 
-- **决策**：Live2D 与 ONNX 资产通过 `android.sourceSets.main.assets.srcDirs += [...]` 指向 `E:\liveTTS\...`；GGUF 不走 assets。
+- **决策**：Live2D 与 ONNX 资产通过 `android.sourceSets.main.assets.srcDirs += [...]` 指向 `<local-path>`；GGUF 不走 assets。
 - **原因**：模型 2.4 GB + 卡 113 MB，复制既慢又占磁盘；assets 打进 APK 会撑爆。
 - **后果**：GGUF 需「首次启动导入」流程（从 `Download/` 或 SAF 选择 → 拷到 `filesDir/persona/`）；与鸿蒙版的「资源目录自动发现」思路一致但实现更简单。
 

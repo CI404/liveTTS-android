@@ -41,8 +41,8 @@ import kotlin.math.sin
  * Live2D 专用自测页（只在 debug 手测用，不参与正式流程）。
  *
  * 启动方式：
- *   adb -s 53abbb42 shell am start -n com.livetts.android/.live2d.Live2DTestActivity
- *   adb -s 53abbb42 shell am start -n com.livetts.android/.live2d.Live2DTestActivity \
+ *   adb -s <device-serial> shell am start -n com.livetts.android/.live2d.Live2DTestActivity
+ *   adb -s <device-serial> shell am start -n com.livetts.android/.live2d.Live2DTestActivity \
  *       --es scenario mouth --es hint full --es fps 30
  *
  * hint 取值：full（默认，整幅立绘完整可见）/ bust（半身特写，1080x2400 竖屏上会裁掉头顶）。
