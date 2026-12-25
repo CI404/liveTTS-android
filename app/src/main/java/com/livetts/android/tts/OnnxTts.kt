@@ -51,6 +51,13 @@ import kotlin.math.sqrt
 class OnnxTts(
     private val context: Context,
     private val config: TtsRuntimeConfig = TtsRuntimeConfig(),
+    /**
+     * Card voice mode: only the text2dur encoder session is materialised/opened,
+     * because the card's MindSpore Lite decoder (`mel2wav.ms`) replaces the ONNX
+     * vocoder. Used by [CardVoice] for the one HK416 encoder export that the Lite
+     * runtime cannot load (see CardVoice.open).
+     */
+    private val encoderOnly: Boolean = false,
 ) : AutoCloseable {
 
     private val lock = Any()
@@ -99,13 +106,13 @@ class OnnxTts(
         val text2DurFile = materialize(
             config.text2DurAsset, TtsConfig.TEXT2DUR_BYTES, TtsConfig.TEXT2DUR_SHA256
         )
-        val mel2WavFile = materialize(
+        val mel2WavFile = if (encoderOnly) null else materialize(
             config.mel2WavAsset, TtsConfig.MEL2WAV_BYTES, TtsConfig.MEL2WAV_SHA256
         )
 
         try {
             text2DurSession = createSession(env, text2DurFile, TEXT2DUR_CONTRACT)
-            mel2WavSession = createSession(env, mel2WavFile, MEL2WAV_CONTRACT)
+            if (mel2WavFile != null) mel2WavSession = createSession(env, mel2WavFile, MEL2WAV_CONTRACT)
         } catch (e: Exception) {
             // Do not leave half a pipeline behind: the caller may retry open().
             closeSessionsQuietly()
@@ -436,7 +443,7 @@ class OnnxTts(
         return target
     }
 
-    private fun sha256(file: File): String {
+    internal fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buffer = ByteArray(1 shl 20)

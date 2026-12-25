@@ -1513,6 +1513,13 @@ object ConversationController {
     /** 当前模型/语音的一句话状态，给设置页用。 */
     fun describeVoice(): String = Voice.describe()
 
+    /**
+     * 切换角色声音（[CardStore.applyActive] 在冷启 / 切卡 / 切回内置时调用）。
+     * null = 内置 ONNX 语音；非 null = 卡内 MindSpore Lite `.ms` 语音目录。
+     * 只排队切引擎，不合成、不播放，因此不绕过合规闸门 / 静音 / 首次 AI 语音提示。
+     */
+    fun setVoice(dir: java.io.File?) = Voice.select(dir)
+
     /** 预热 TTS（进角色页时调一次；幂等，失败只是第一次说话慢一点）。 */
     fun warmVoice(context: Context) {
         Voice.ensureAsync(context.applicationContext)
@@ -1624,6 +1631,60 @@ object ConversationController {
         @Volatile
         private var engine: TtsEngine? = null
 
+        /** 当前选中的卡内语音目录；null = 内置 ONNX。只在 [worker] 上改写（[select] 排队）。 */
+        @Volatile
+        private var voiceDir: java.io.File? = null
+
+        /** 最近一次 [select] 请求的目标（调用线程写，用来识别重复 select / 连续切卡）。 */
+        @Volatile
+        private var selectedVoiceDir: java.io.File? = null
+
+        /**
+         * 切换角色声音。只做状态切换（关闭旧引擎、清空属于旧声音的语气词缓存），
+         * 实际重建在下次 [ensureLocked] 时按新 [voiceDir] 进行；正在朗读的旧段由
+         * [speechGen] 门闩丢弃。同一个声音重复 select 是空操作（不清语气词缓存）。
+         */
+        fun select(dir: java.io.File?) {
+            if (selectedVoiceDir == dir) return
+            selectedVoiceDir = dir
+            speechGen++
+            fillerPcm.clear()
+            worker.execute {
+                fillerPcm.clear()
+                fillerPrefetchStarted = false
+                if (voiceDir != dir) {
+                    Log.i(
+                        TAG,
+                        "voice select: ${voiceDir?.absolutePath ?: "builtin"} -> ${dir?.absolutePath ?: "builtin"}",
+                    )
+                    runCatching { engine?.close() }
+                        .onFailure { Log.w(TAG, "closing previous TTS engine failed: ${it.message}") }
+                    engine = null
+                    voiceDir = dir
+                    createError = null
+                }
+            }
+        }
+
+        /**
+         * 卡内声音加载或合成失败：关闭卡内引擎、清空旧声音缓存，退回内置 ONNX 语音。
+         * 只在 [worker] 线程调用（[ensureLocked] / [speakSegment]）；下一次 [ensureLocked]
+         * 会按 [voiceDir] == null 重新创建内置引擎。状态行如实提示用户，不静默失败。
+         */
+        private fun fallback() {
+            Log.w(
+                TAG,
+                "card voice unusable (${voiceDir?.absolutePath ?: "?"}); falling back to builtin ONNX voice",
+            )
+            runCatching { engine?.close() }
+                .onFailure { Log.w(TAG, "closing card voice engine failed: ${it.message}") }
+            engine = null
+            voiceDir = null
+            fillerPcm.clear()
+            fillerPrefetchStarted = false
+            createError = null
+            main.post { sink?.status("角色声音不兼容，已使用内置语音") }
+        }
 
         @Volatile
         private var createError: String? = null
@@ -1809,15 +1870,35 @@ object ConversationController {
                 intraOpThreads = ORT_INTRA_OP_THREADS,
                 interOpThreads = 1,
             )
-            val created = TtsEngine.create(context.applicationContext, runtime = runtime)
+            val requestedVoice = voiceDir
+            val created = try {
+                TtsEngine.create(context.applicationContext, runtime = runtime, voiceDir = requestedVoice)
+            } catch (t: Throwable) {
+                if (requestedVoice == null) throw t
+                Log.w(TAG, "card voice create failed: ${t.javaClass.simpleName}: ${t.message}", t)
+                fallback()
+                return ensureLocked(context)
+            }
             val createMs = SystemClock.elapsedRealtime() - t0
             val warmT0 = SystemClock.elapsedRealtime()
-            created.warmUp()
+            try {
+                created.warmUp()
+            } catch (t: Throwable) {
+                runCatching { created.close() }
+                if (requestedVoice == null) throw t
+                Log.w(TAG, "card voice warm-up failed: ${t.javaClass.simpleName}: ${t.message}", t)
+                fallback()
+                return ensureLocked(context)
+            }
             val warmMs = SystemClock.elapsedRealtime() - warmT0
             engine = created
             Log.i(TAG, "TTS ORT threads: intra=$ORT_INTRA_OP_THREADS inter=1")
             createError = null
-            Log.i(TAG, "TTS ready: create=${createMs}ms warmUp=${warmMs}ms")
+            Log.i(
+                TAG,
+                "TTS ready: voice=${requestedVoice?.let { "card:${it.name}" } ?: "builtin"} " +
+                    "create=${createMs}ms warmUp=${warmMs}ms",
+            )
             return created
         }
 
@@ -1900,7 +1981,8 @@ object ConversationController {
                         }
                         // 单段失败不能拖垮整轮：记下来、继续下一段
                         try {
-                            if (speakSegment(context, tts, segment)) hadAudio = true
+                            // 卡内声音合成失败时 speakSegment 会回退并替换 engine：后续段用新引擎。
+                            if (speakSegment(context, engine ?: tts, segment)) hadAudio = true
                         } catch (t: Throwable) {
                             Log.e(TAG, "segment failed: \"$segment\" (${segments.size} segs)", t)
                             main.post { sink?.status("语音失败：${t.message}") }
@@ -2008,7 +2090,15 @@ object ConversationController {
         /** @return 本段是否真的把非空 PCM 送进 AudioOut 并正常返回（played，不一定完整到结尾）。 */
         private fun speakSegment(context: Context, tts: TtsEngine, segment: String): Boolean {
             val t0 = SystemClock.elapsedRealtime()
-            val result: SynthesisResult = tts.synthesize(segment)
+            val result: SynthesisResult = try {
+                tts.synthesize(segment)
+            } catch (t: Throwable) {
+                // 卡内声音推理失败（不支持的算子 / x86_64 无原生库 / 图不兼容）：回退内置 ONNX 重试本段。
+                if (voiceDir == null) throw t
+                Log.w(TAG, "card voice synthesis failed: ${t.javaClass.simpleName}: ${t.message}", t)
+                fallback()
+                ensureLocked(context).synthesize(segment)
+            }
             val synthMs = SystemClock.elapsedRealtime() - t0
             if (result.pcm.isEmpty()) {
                 Log.w(TAG, "synth empty (${result.note}): \"$segment\"")

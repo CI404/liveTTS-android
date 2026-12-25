@@ -37,6 +37,44 @@ class G2P(
         Log.i(TtsConfig.TAG, "G2P loaded=$loaded issues=$loadIssues")
     }
 
+    /**
+     * Card voice ([CardVoice], a MindSpore Lite `.ms` voice shipped inside the
+     * character card): the kana table and accent dictionary come from the card's
+     * own voice directory (`meta.kanaTable` / `meta.accentDict`, relative to
+     * [dir]); the ja/zh word dictionaries still come from the APK assets via
+     * [readAsset]. Bilingual routing ([configureCard]) is unchanged.
+     *
+     * Unlike the asset path above, a missing/corrupt card dictionary is fatal:
+     * the caller ([TtsEngine.create]) then throws and `ConversationController`
+     * falls back to the built-in ONNX voice instead of silently producing no audio.
+     */
+    internal fun loadCard(dir: java.io.File, meta: VitsMeta, readAsset: (String) -> String?) {
+        fun read(name: String): String {
+            val file = java.io.File(dir, name)
+            require(file.canonicalPath.startsWith(dir.canonicalPath + java.io.File.separator)) {
+                "card voice dictionary escapes the voice directory: $name"
+            }
+            require(file.isFile) { "card voice dictionary missing: $name" }
+            require(file.length() in 1..(8L shl 20)) { "card voice dictionary has an invalid size: $name" }
+            return file.readText()
+        }
+        val cardKana = read(meta.kanaTable.ifBlank { "tts/kana_phoneme.json" })
+        val cardAccent = read(meta.accentDict.ifBlank { "tts/accent_dict.json" })
+        loadDictionaries { path ->
+            when (path) {
+                TtsConfig.ASSET_KANA_TABLE -> cardKana
+                TtsConfig.ASSET_ACCENT_DICT -> cardAccent
+                else -> readAsset(path)
+            }
+        }
+        val cardIssues = loadIssues.filter {
+            it.startsWith(TtsConfig.ASSET_KANA_TABLE + ":") || it.startsWith(TtsConfig.ASSET_ACCENT_DICT + ":")
+        }
+        if (cardIssues.isNotEmpty()) {
+            throw TtsSetupException("card voice dictionaries are invalid: ${cardIssues.joinToString("; ")}")
+        }
+    }
+
     val loadIssues = mutableListOf<String>()
     var language: String = "ja"
         private set

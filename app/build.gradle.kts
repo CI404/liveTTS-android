@@ -129,6 +129,13 @@ kotlin {
 }
 
 dependencies {
+    // Card voice (CardVoice.kt): MindSpore Lite 2.6.0 Android CPU runtime for the
+    // `.ms` graphs shipped inside a character card. Local AAR, arm64-v8a + armeabi-v7a
+    // native libraries only — there is no x86_64 build; on such devices the card voice
+    // fails to load and ConversationController falls back to the built-in ONNX voice.
+    // Source and SHA-256: docs/GPT_2026_12_26_INTEGRATION.md.
+    implementation(files("libs/mindspore-lite-2.6.0.aar"))
+
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")

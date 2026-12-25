@@ -22,7 +22,9 @@ import java.util.zip.ZipFile
  * ✅ 列表 + 切换 UI（设置页「角色卡」）
  * ✅ 切换立即生效：台词库 [LineBank] 换掉、人格文本换掉（下次生成用新 system）、持久化
  * ✅ v1/v2 卡内 Live2D 经虚拟域加载；v3 外置库 bindings 留待后续支持。
- * ❌ 卡内 TTS（卡里是 MindSpore `.ms`，我们用 ONNX，见 docs/assets/LCARD_SPEC.md §8）
+ * ✅ 卡内 TTS：`contents.voice` / `contents.vits` 指向的 MindSpore Lite `.ms` 语音目录
+ *    （[Card.cardVoiceDir] → [ConversationController.setVoice]；arm64、两阶段 22050Hz；
+ *    加载/推理失败自动回退内置 ONNX 语音）
  *
  * ---------------------------------------------------------------------------
  * 协议（docs/assets/LCARD_SPEC.md §3，别自己发明）
@@ -77,6 +79,18 @@ object CardStore {
 
     ) {
         val isImportedOnDisk: Boolean get() = dir.isDirectory
+
+        /**
+         * 卡内 MindSpore Lite 语音目录（含 `meta.json`、`.ms` 与 G2P 词典）；null = 用内置 ONNX。
+         *
+         * 只有 [voice] / [voiceDir] 声明了语音、目录是**卡内安全相对路径**（不允许 `..`、
+         * 绝对路径、盘符、反斜杠，规范化后仍必须在卡目录内）且 `meta.json` 真实存在时才返回。
+         * [voiceDir] 缺省按 `vits`（与 [TtsEngine] 读取 accent_dict 的默认一致）。
+         * 目录存在不代表模型可用（可能是不兼容的 `.ms` 或 x86_64 设备）：加载/推理失败时
+         * [ConversationController] 会回退内置 ONNX 语音。
+         */
+        val cardVoiceDir: File?
+            get() = resolveCardVoiceDir(dir, voiceDir, voice != null)
 
         /**
          * 结构化的 `contents.live2dHint`（v3 匹配线索）。每次读取时解析这段很小的 JSON；
@@ -147,7 +161,7 @@ object CardStore {
                 subtitle = info.subtitle,
                 language = info.language, viewHint = info.viewHint, live2dHint = info.live2dHint,
                 voice = info.voice, voiceDir = info.voiceDir, anim = info.anim,
-                voiceNote = if (info.voice != null) "卡内语音不用于 Android（MindSpore .ms 不支持）；沿用宿主声音（日语 ONNX）" else "沿用宿主声音（日语 ONNX）",
+                voiceNote = voiceNoteFor(dir, info),
                 dir = dir,
                 linesFile = info.linesPath?.let { File(dir, it) }?.takeIf { it.isFile },
                 live2dEntry = info.live2dPath?.let { File(dir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
@@ -179,6 +193,9 @@ object CardStore {
     fun applyActive(context: Context): Card? {
         val filesDir = context.filesDir
         val active = active(context)
+        // 角色声音随卡切换：卡内 MindSpore Lite `.ms` 语音（不兼容/缺失时回退内置 ONNX）；
+        // 内置角色传 null。必须在设置台词/人格之前排队，切卡后的第一次朗读用新声音。
+        ConversationController.setVoice(active?.cardVoiceDir)
         if (active == null) {
             LineBank.configure(null)
             val scope = PersonaOverrides.scopeForCard(null)
@@ -354,7 +371,7 @@ object CardStore {
                         subtitle = info.subtitle,
                         language = info.language, viewHint = info.viewHint, live2dHint = info.live2dHint,
                         voice = info.voice, voiceDir = info.voiceDir, anim = info.anim,
-                        voiceNote = if (info.voice != null) "卡内语音不用于 Android（MindSpore .ms 不支持）；沿用宿主声音（日语 ONNX）" else "沿用宿主声音（日语 ONNX）",
+                        voiceNote = voiceNoteFor(finalDir, info),
                         dir = finalDir,
                         linesFile = info.linesPath?.let { File(finalDir, it) }?.takeIf { it.isFile },
                         live2dEntry = info.live2dPath?.let { File(finalDir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
@@ -468,6 +485,29 @@ object CardStore {
         if (norm.split('/').any { it == ".." }) return "含 .. 路径段"
         return null
     }
+
+    /**
+     * 解析卡内语音目录。纯函数，供 [Card.cardVoiceDir] 与单元测试共用：
+     * 语音目录必须是卡目录内的安全相对路径且含 `meta.json`，否则 null（回退内置语音）。
+     */
+    internal fun resolveCardVoiceDir(cardDir: File, voiceDir: String?, hasVoice: Boolean): File? {
+        if (!hasVoice) return null
+        val rel = voiceDir?.takeIf { it.isNotBlank() } ?: "vits"
+        if (zipSlipReason(rel) != null) return null
+        val root = runCatching { cardDir.canonicalFile }.getOrNull() ?: return null
+        val dir = runCatching { File(root, rel).canonicalFile }.getOrNull() ?: return null
+        if (dir != root && !dir.path.startsWith(root.path + File.separator)) return null
+        return dir.takeIf { File(it, "meta.json").isFile }
+    }
+
+    private fun voiceNoteFor(cardDir: File, info: ManifestInfo): String =
+        if (resolveCardVoiceDir(cardDir, info.voiceDir, info.voice != null) != null) {
+            "卡内语音：MindSpore Lite（.ms；arm64，两阶段 22050Hz；不兼容时回退内置 ONNX 语音）"
+        } else if (info.voice != null) {
+            "卡内语音缺少 meta.json（或路径无效），沿用宿主声音（日语 ONNX）"
+        } else {
+            "沿用宿主声音（日语 ONNX）"
+        }
 
     private fun copyTo(input: InputStream, out: FileOutputStream) {
         val buf = ByteArray(64 * 1024)

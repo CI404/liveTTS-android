@@ -2175,7 +2175,7 @@ private fun SettingsScreen(
                     }
                     Text(
                         text = "导入后立即切换：角色形象（Live2D）+ 台词库 + 人格。" +
-                            "卡内 MindSpore 语音（.ms）暂不支持，仍用内置语音。",
+                            "卡内 MindSpore 语音（.ms，arm64）可用；不兼容时回退内置 ONNX 语音。",
                         fontSize = 10.sp,
                         color = colors.onSurfaceVariantSummary,
                     )
