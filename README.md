@@ -40,6 +40,10 @@
 | 中性默认人格（不内置角色）；人格编辑（按卡覆盖，可恢复默认） | ✅ |
 | 能力总览 + 静音 / 触摸互动 / 启动时恢复上次页面 | ✅ |
 | 气泡跟随 TTS 播放结束（不再 4.2 秒消失） | ✅ |
+| **2.1.0 草稿：并入 GPT 2026-12-26 分支**（详见 [并入记录](docs/GPT_2026_12_26_INTEGRATION.md)） | |
+| 卡内 MindSpore Lite 语音（角色卡内 `.ms`，arm64，两阶段 22050 Hz；加载或合成失败会自动回退内置 ONNX 语音） | ✅ 需真机验收 |
+| 多引擎外观场景渲染：PMX / glTF / GLB / Spine JSON（`assets/character/`，随 APK 打包） | ✅ 新后端，需真机实测 |
+| 气泡（含场景卡）仍跟随 TTS 播放结束；场景气泡带「AI 生成」标识 | ✅ |
 
 真机实测（小米 15 / Snapdragon 8 Elite / Android 16，4B 模型）：
 
@@ -167,13 +171,13 @@ export JAVA_HOME=/path/to/jdk-21
 | 限制 | 说明 |
 |---|---|
 | **App 内麦克风按钮置灰** | 部分机型（实测小米 HyperOS）的系统语音识别服务对第三方 App 不可用。可以用**键盘自带的语音键**输入。引擎代码保留，换设备即可启用 |
-| 卡内 TTS（`.ms`） | 角色卡里的语音是 MindSpore Lite 格式，本端走 ONNX，暂不支持 |
+| 卡内 TTS（`.ms`） | 支持 arm64（`arm64-v8a`）上的卡内 MindSpore Lite 2.6 `.ms`：仅日语假名表/重音词典、两阶段 22050 Hz / hop 256 / hidden 192 / sid 0；**x86_64 没有 MindSpore 原生库 → 自动回退内置 ONNX 语音**。中文专用音素、三段式模型、其它采样率未支持；卡内词典缺失/损坏也会回退。只有**抛异常**的加载/推理失败才触发回退；G2P 符号不匹配导致合成结果为空时走「没合成出声音」提示而不回退 |
 | 卡内动作/表情映射 | 卡里没有对应动作组时按能力降级（只出气泡） |
 | `BATTERY` / `OPEN_APP` 意图 | 只识别不执行，日志里明确写 `skill not implemented yet` |
 | 一包两形态未拆分 | 2.0.0 仍是单个 APK（没有 local / cloud flavor）：云端相关代码都在包里，但默认本地模式，开启需手动同意并配置 |
 | 云端真实端点未做端到端验收 | 云端对话 / 联网智能工具用注入 fake 的单元测试与模拟器 UI（本地模式、未配置提示）验证过；没有用真实第三方服务与真实 Key 实测 |
 | 中文 / 多语言 TTS | 内置 ONNX 声线为日语（资产名 `hk416.*.onnx`，不是内置角色）；中文 G2P 词典已对齐，但没有中文声学模型；不支持的音素会整句回退为文字，不静默失败 |
-| 卡内 TTS（`.ms`）、3D / PMX 外观 | 不支持；Android 端忽略 `contents.anim`。Live2D 用卡内模型或外置模型库 |
+| 3D / PMX / glTF / GLB / Spine 外观 | 新增多引擎场景后端（`assets/character/`）：`contents.anim`/`contents.avatar` 的 `type` 为 `pmx` 走 `pmx.html`，`gltf`/`glb`/`spine` 走 `scene.html`；**尚未在 Android 真机 / WebView 上验收渲染、贴图与性能**。Spine 仅支持 JSON 骨架（不含二进制 `.skel`）；glTF/Spine 后端暂无表情/动作映射。卡内 Live2D 仍优先；场景卡不使用外置 Live2D 绑定。只有模型/入口文件真实存在且路径安全时才启用场景渲染 |
 | 外置模型自动绑定为「待确认」 | 高置信唯一候选会自动绑定并直接加载（库页标「自动匹配 · 待确认」），切卡时没有弹窗二次确认；外置模型取景固定 `full` |
 | 外置模型库回落 | App 专属外部目录**实际不可读写**时（个别设备/模拟器）自动回落私有 `filesDir/live2d`，只能走「导入模型文件夹…」或 debug 的 `run-as` 放置；库页会标注「App 私有目录回落」 |
 
@@ -192,6 +196,8 @@ export JAVA_HOME=/path/to/jdk-21
 | [docs/CAPABILITIES_AND_PERSONA.md](docs/CAPABILITIES_AND_PERSONA.md) | 2.0.0：人格编辑 / 能力总览 / 静音、触摸互动、启动恢复 |
 | [docs/BUBBLE_TTS_ANDROID.md](docs/BUBBLE_TTS_ANDROID.md) | 2.0.0：气泡跟随 TTS 播放结束 |
 | [docs/LIVE2D_LIBRARY_AND_BINDINGS.md](docs/LIVE2D_LIBRARY_AND_BINDINGS.md) | 2.0.0：外置 Live2D 模型库与卡↔模型绑定 |
+| [docs/GPT_2026_12_26_INTEGRATION.md](docs/GPT_2026_12_26_INTEGRATION.md) | 2.1.0 草稿：并入 GPT 2026-12-26 分支（卡内 MindSpore Lite 语音 / 多引擎渲染后端 / 小项修复 / 未并入清单与风险） |
+| [docs/release/RELEASE_NOTES_v2.1.0.md](docs/release/RELEASE_NOTES_v2.1.0.md) | 2.1.0 发布说明草稿（版本号 / APK 由 lead 决定） |
 | [docs/release/RELEASE_NOTES_v2.0.0.md](docs/release/RELEASE_NOTES_v2.0.0.md) | 2.0.0 发布说明与验证记录 |
 | [docs/release/](docs/release/) | 开源合规：什么能进仓库、什么不能 |
 
