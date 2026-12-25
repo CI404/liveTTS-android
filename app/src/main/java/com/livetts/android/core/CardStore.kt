@@ -64,6 +64,8 @@ object CardStore {
          * `Live2DController.reloadModelFromCard()`，经 WebView 的虚拟域拦截器加载。
          */
         val live2dEntry: String? = null,
+        val avatarType: String? = null,
+        val voice: File? = null,
     ) {
         val isImportedOnDisk: Boolean get() = dir.isDirectory
     }
@@ -133,6 +135,8 @@ object CardStore {
                 name = info.name,
                 subtitle = info.subtitle,
                 dir = dir,
+                voice = info.voicePath?.let { File(dir, it) }?.takeIf { File(it, "meta.json").isFile },
+                avatarType = info.avatarType?.takeIf { info.avatarPath != null && File(dir, info.avatarPath).isFile },
                 linesFile = info.linesPath?.let { File(dir, it) }?.takeIf { it.isFile },
                 live2dEntry = bound?.let { ".bound/$it" } ?: info.live2dPath?.let { File(dir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
                 personaFile = info.personaPath?.let { File(dir, it) }?.takeIf { it.isFile },
@@ -159,6 +163,7 @@ object CardStore {
      */
     fun applyActive(context: Context): Card? {
         val active = active(context)
+        ConversationController.setVoice(active?.voice)
         if (active == null) {
             LineBank.configure(null)
             ConversationController.setCardPersona(null)
@@ -310,6 +315,7 @@ object CardStore {
                             return ImportResult.Failed("卡片缺少人格文件：$it")
                         }
                     }
+                    if (info.avatarType != null) require(info.avatarPath != null && File(tmpDir, info.avatarPath).isFile) { "卡片缺少外观模型" }
                     info.live2dPath?.let { require(File(tmpDir, it).isFile) { "卡片缺少外观入口" } }
                     // ---- 5) 原子替换 ----
                     LocalImports.replaceDirectory(tmpDir, finalDir)
@@ -371,6 +377,9 @@ object CardStore {
         val linesPath: String?,
         val personaPath: String?,
         val live2dPath: String?,
+        val avatarType: String?,
+        val avatarPath: String?,
+        val voicePath: String?,
     )
 
     /** 按规格 §3 校验 manifest；任何一条不满足都抛 [IllegalArgumentException]（消息给用户看）。 */
@@ -399,7 +408,13 @@ object CardStore {
         fun path(value: String?): String? = value?.takeIf { it.isNotBlank() }?.also {
             require(zipSlipReason(it) == null) { "卡内路径无效" }
         }
+        val anim = contents.optJSONObject("anim") ?: avatar
+        val type = anim?.optString("type")?.lowercase()?.takeIf { it in listOf("pmx", "gltf", "glb", "spine") }
+        val voice = contents.optJSONObject("voice") ?: contents.optJSONObject("vits")
         return ManifestInfo(
+            avatarType = type,
+            avatarPath = path(anim?.optString("model")?.ifBlank { anim.optString("entry") }),
+            voicePath = path(voice?.optString("dir", "vits")),
             id = id,
             name = name,
             subtitle = root.optString("subtitle", ""),

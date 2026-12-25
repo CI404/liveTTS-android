@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.core.*
+import com.livetts.android.core.Companion as Assistant
 import com.livetts.android.persona.ReplyParser
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -41,17 +42,23 @@ fun ChatScreen(onBack: () -> Unit, onModels: () -> Unit) {
     val running = pending.isNotEmpty()
     DisposableEffect(Unit) {
         val off = LlmSession.addObserver { status = it }
-        LlmSession.ensureLoaded(context)
+        if (!CloudChat.enabled) LlmSession.ensureLoaded(context)
         onDispose { off() }
     }
     fun send() {
         val input = draft.trim()
         if (input.isEmpty() || pending.isNotEmpty()) return
-        if (!status.isLoaded) { notice = "请先选择本地模型"; return }
+        Assistant.local(context,card?.id,input)?.let {
+            dialogue.record(input,"",it)
+            draft = ""
+            notice = ""
+            return
+        }
+        val cloud = CloudChat.enabled
+        if (!cloud && !status.isLoaded) { notice = "请先选择本地模型"; return }
         if (ConversationController.busy) { notice = "角色还在回复，请稍候"; return }
-        val prompt = ConversationController.buildUserText(dialogue.prompt(input), ConversationController.buildUserContext())
-        val accepted = LlmSession.generate(ConversationController.systemPrompt, prompt,
-            listener = object : LlmSession.GenerateListener {
+        val prompt = ConversationController.buildUserText(Assistant.prompt(context,card?.id,dialogue.prompt(input)), ConversationController.buildUserContext())
+        val listener = object : LlmSession.GenerateListener {
                 override fun onPartial(text: String) {
                     val reply = ReplyParser.parse(text, done = false)
                     val (jp, zh) = ConversationController.normalizeBilingual(reply.jp, reply.zh)
@@ -71,7 +78,9 @@ fun ChatScreen(onBack: () -> Unit, onModels: () -> Unit) {
                         }
                     }
                 }
-            })
+            }
+        val accepted = if (cloud) CloudChat.generate(ConversationController.systemPrompt,input,listener)
+            else LlmSession.generate(ConversationController.systemPrompt,prompt,listener=listener)
         if (accepted) {
             notice = ""
             pending = input
@@ -84,7 +93,7 @@ fun ChatScreen(onBack: () -> Unit, onModels: () -> Unit) {
             TextButton(text = "返回", onClick = onBack)
             Column(Modifier.weight(1f)) {
                 Text(name, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (status.isLoaded) "本地 · 文字对话" else if (status.state == LlmSession.State.LOADING) "正在加载…" else "尚未加载模型",
+                Text(if (CloudChat.enabled) "云端 · 仅发送本轮" else if (status.isLoaded) "本地 · 文字对话" else if (status.state == LlmSession.State.LOADING) "正在加载…" else "尚未加载模型",
                     fontSize = 12.sp, color = colors.onSurfaceSecondary)
             }
             TextButton(text = "模型", onClick = onModels)
@@ -111,7 +120,7 @@ fun ChatScreen(onBack: () -> Unit, onModels: () -> Unit) {
                         field()
                     }
                 })
-            Button(onClick = { if (running) LlmSession.stop() else send() }, colors = ButtonDefaults.buttonColorsPrimary()) {
+            Button(onClick = { if (running) ConversationController.stop() else send() }, colors = ButtonDefaults.buttonColorsPrimary()) {
                 Text(if (running) "停止" else "发送")
             }
         }

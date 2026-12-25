@@ -87,6 +87,18 @@ class G2P(
         )
     }
 
+    internal fun loadCard(dir: java.io.File, meta: VitsMeta) {
+        fun read(name: String): String {
+            val file = java.io.File(dir, name)
+            require(file.canonicalPath.startsWith(dir.canonicalPath + java.io.File.separator))
+            require(file.length() in 1..(8L shl 20))
+            return file.readText()
+        }
+        loadKanaTable(read(meta.kanaTable.ifBlank { "tts/kana_phoneme.json" }))
+        loadAccentDict(read(meta.accentDict.ifBlank { "tts/accent_dict.json" }))
+        loaded = true
+    }
+
     private fun loadKanaTable(json: String) {
         val rows = try {
             JSONArray(json)

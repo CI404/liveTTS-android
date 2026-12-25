@@ -99,7 +99,7 @@ internal fun CardLibrary(cards: List<CardStore.Card>, importing: Boolean, status
             modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColorsPrimary()) { Text("导入角色卡") }
         Button(onClick = { if (!busy) { message = ""; scan() } }, modifier = Modifier.weight(1f)) { Text("扫描导入") }
     }
-    Text(message.ifBlank { status ?: "支持 .lcard v1–v3，使用内置声音。外观可绑定 Live2D ZIP，暂不渲染 3D。" },
+    Text(message.ifBlank { status ?: "支持 .lcard v1–v3，支持 PMX、glTF、Spine 和独立 Live2D ZIP。兼容的双阶段语音优先使用卡内模型。" },
         color = colors.onSurfaceSecondary, fontSize = 14.sp)
     val entries = listOf<CardStore.Card?>(null) + cards
     val columns = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 680) 2 else 1
@@ -121,8 +121,10 @@ internal fun CardLibrary(cards: List<CardStore.Card>, importing: Boolean, status
                         card == null -> "内置角色 · Live2D"
                         bound -> "已绑定 Live2D"
                         card.live2dEntry != null -> "卡内 Live2D"
+                        card.avatarType != null -> card.avatarType.uppercase()
                         else -> "使用内置形象"
                     }, color = colors.onSurfaceVariantSummary, fontSize = 13.sp)
+                    if (card?.voice != null) Text("卡内语音 · 不兼容时使用内置声音", fontSize = 12.sp, color = colors.onSurfaceSecondary)
                     if (card != null && !current) {
                         Row {
                             TextButton(text = if (bound) "解除绑定" else "绑定外观", onClick = {
@@ -155,6 +157,7 @@ internal fun CardLibrary(cards: List<CardStore.Card>, importing: Boolean, status
                                 check(CardStore.activeId(ctx) != card.id)
                                 check(card.dir.deleteRecursively()) { "删除未完成" }
                                 Dialogue.remove(card.id)
+                                com.livetts.android.core.Companion.clear(ctx,card.id)
                             }
                         })
                     }

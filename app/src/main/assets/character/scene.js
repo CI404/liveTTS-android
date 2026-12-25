@@ -1,0 +1,103 @@
+'use strict';
+(async function () {
+  const params = new URLSearchParams(location.search);
+  const id = params.get('card');
+  if (!/^[a-z0-9_-]{1,32}$/.test(id)) throw Error("无效角色");
+  const base = 'https://livetts.card/' + id + '/';
+  const url = path => {
+    const u = new URL(path.split('/').map(encodeURIComponent).join('/'),base);
+    if (!u.href.startsWith(base)) throw Error('资源超出角色目录');
+    return u.href;
+  };
+  async function read(path, method='json') {
+    const r = await fetch(url(path));
+    if (!r.ok) throw Error('缺少文件 ' + path);
+    return r[method]();
+  }
+  const {contents} = await read('manifest.json');
+  const a = contents.anim || contents.avatar;
+  const model = a.model || a.entry;
+  const folder = model.substring(0,model.lastIndexOf('/')+1);
+  const paths = await read('__images__');
+  window.androidFps = Number(params.get('fps')) || 30;
+  window.__probe = {setTargetFps(n) { window.androidFps = Math.max(1,n); }};
+  const pause = b => {window.androidPaused = b;};
+  if (a.type.toLowerCase() === 'pmx') {
+    const b64 = async path => {
+      if (!path) return '';
+      const blob = await read(path,'blob');
+      return new Promise((resolve,reject)=>{
+        const f = new FileReader();
+        f.onload = () => resolve(f.result.split(',')[1]);
+        f.onerror = () => reject(f.error);
+        f.readAsDataURL(blob);
+      });
+    };
+    const baked = {};
+    for (const [key,path] of Object.entries({rig:a.rig,expressions:a.expressions,materials:a.materials,idle:a.idleBaked}))
+      if (path) baked[key] = await read(path).catch(()=>null);
+    window.__ZIYAN_PMX_PATHS = paths;
+    window.__ZIYAN_PMX_DATA = {pmx:await b64(model),tex:paths.map(url),baked,
+      idle:await b64(a.idleVmd),motion:await b64(a.motionVmd)};
+    for (let tries=0; !window.ZiYanHost.ready && tries<200; tries++) await new Promise(r=>setTimeout(r,50));
+    if (!window.ZiYanHost.ready) throw Error('引擎初始化超时');
+    window.vits.setRenderPaused = pause;
+    window.ZiYanHost.loadModel({type:'pmx',baseDir:folder,modelName:model,viewHint:a.viewHint || 'full'});
+    return;
+  }
+  const canvas = document.querySelector('canvas'), message=document.querySelector('#message');
+  const spine = a.type.toLowerCase() === 'spine';
+  const adapter = spine ? new ZiYanEngine.SpineAdapter() : new ZiYanEngine.GltfAdapter();
+  const dpr = Math.min(devicePixelRatio,1.5);
+  await adapter.init({canvas,width:innerWidth,height:innerHeight,dpr});
+  const resize = () => adapter.resize(innerWidth,innerHeight,dpr);
+  resize();
+  addEventListener('resize',resize);
+  if (spine) {
+    const textures = Object.create(null);
+    for (const path of paths) {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.src = url(path);
+      try { await img.decode(); } catch { continue; }
+      textures[path] = textures[path.split('/').pop()] = img;
+    }
+    const atlas = a.atlas ? await read(a.atlas,'text') : undefined;
+    await adapter.load({skeleton:await read(model),atlas,textures,animation:a.animation});
+  } else {
+    const json = /\.gltf$/i.test(model);
+    const source = await read(model,json?'json':'arrayBuffer');
+    const buffers = {};
+    for (const [i,b] of (source.buffers || []).entries()) {
+      if (b.uri && !b.uri.startsWith('data:')) buffers[b.uri] = buffers[i] = new Uint8Array(await read(folder+b.uri,'arrayBuffer'));
+    }
+    await adapter.load({source,buffers,animation:a.animation});
+  }
+  let last=0, lip=[], start=0, step=20, timer, hold;
+  function sayBi(zh,jp) {
+    clearTimeout(timer);
+    message.textContent=[zh,jp].filter(Boolean).join('\n');
+    timer=setTimeout(()=>message.textContent='',6000);
+  }
+  window.vits = {sayBi,sayAccum:t=>sayBi(t),setRenderPaused:pause,
+    startLipSync(env,ms){lip=typeof env==='string'?JSON.parse(env):env;start=performance.now();step=ms||20;},
+    stopLipSync(){lip=[];},setMood(m){adapter.setExpression?.(m);},playMotion(m){adapter.playAnimation?.(m);}};
+  canvas.onpointerdown=e=>{
+    const zone=e.clientY<innerHeight*0.44?'head':'body';
+    hold=setTimeout(()=>{hold=null;vitsHost.onLongPress(zone);},500);
+    canvas.onpointerup=()=>{if(hold){clearTimeout(hold);hold=null;vitsHost.onTap(zone);}};
+  };
+  canvas.onpointercancel=()=>{clearTimeout(hold);hold=null;};
+  function frame(now) {
+    if (!window.androidPaused && now-last>=1000/Math.min(window.androidFps,30)-1) {
+      const mouthOpen=lip[Math.floor((now-start)/step)]||0;
+      adapter.update(Math.min(100,now-last),{mouthOpen,speaking:mouthOpen>0});
+      adapter.render();
+      last=now;
+    }
+    requestAnimationFrame(frame);
+  }
+  message.textContent='';
+  frame(performance.now());
+  vitsHost.onReady();
+})().catch(e=>{console.error(e);vitsHost.onError('角色加载失败：'+e.message);});

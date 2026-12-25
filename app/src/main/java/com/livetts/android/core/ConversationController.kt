@@ -429,8 +429,6 @@ object ConversationController {
         else -> RenderMode.IDLE
     }
 
-    /** 每进程只打一次完整 prompt 字节串（取证用，见 runTurn）。 */
-    private var promptDumpLogged = false
 
     /**
      * 页面切换：不在角色页时暂停渲染。
@@ -461,9 +459,9 @@ object ConversationController {
     }
 
     /** 把当前 [RenderMode] 下发给页面（只在模式真的变化时过桥）。 */
-    private fun applyRenderMode() {
+    fun applyRenderMode(force: Boolean = false) {
         val mode = computeRenderMode()
-        if (appliedMode.getAndSet(mode) == mode) return
+        if (appliedMode.getAndSet(mode) == mode && !force) return
         val s = sink
         Log.i(
             TAG,
@@ -515,9 +513,16 @@ object ConversationController {
      *
      * @param text 用户原话（中文/日语都行；意图层自己会判）
      */
+    fun greet(ctx: Context,id: String?) {
+        if (busy || CloudChat.generating || LlmSession.generating) return
+        val (zh,jp) = Companion.greeting(ctx,id) ?: return
+        bubble(jp,zh)
+        Voice.speak(ctx.applicationContext,jp)
+    }
+
     fun submit(context: Context, text: String): Boolean {
         val input = text.trim()
-        if (input.isEmpty()) return false
+        if (input.isEmpty() || CloudChat.generating || LlmSession.generating) return false
         if (!busyFlag.compareAndSet(false, true)) {
             Log.i(TAG, "submit ignored (busy)")
             setStage("上一条还没说完")
@@ -545,9 +550,16 @@ object ConversationController {
     }
 
     private fun runTurn(ctx: Context, input: String) {
-        val dialogue = Dialogue.forCard(CardStore.activeId(ctx))
+        val id = CardStore.activeId(ctx)
+        val dialogue = Dialogue.forCard(id)
+        Companion.local(ctx,id,input)?.let {
+            dialogue.record(input,"",it)
+            bubble("",it)
+            return
+        }
+        val cloud = CloudChat.enabled
         val t0 = SystemClock.elapsedRealtime()
-        Log.i(TAG, "turn start: \"$input\" ${LlmSession.describe()}")
+        Log.i(TAG, "turn start: chars=${input.length} ${LlmSession.describe()}")
 
         // ---- 1) 意图优先（命中就绝不进 LLM）----
         val intentT0 = SystemClock.elapsedRealtime()
@@ -570,9 +582,12 @@ object ConversationController {
                     ja = ejp
                     zh = ezh
                 }
-                Intent.BATTERY, Intent.OPEN_APP -> {
+                Intent.BATTERY -> { zh = Companion.battery(ctx); ja = "" }
+                Intent.OPEN_APP -> {
+                    zh = "当前版本暂不支持打开其他应用"
+                    ja = ""
                     // 这两个还没有执行侧：如实记日志，台词仍是占位（不假成功）
-                    Log.w(TAG, "skill not implemented yet: ${route.intent.id} input=\"$input\"")
+                    Log.w(TAG, "skill not implemented yet: ${route.intent.id} chars=${input.length}")
                     onSkill?.let { hook -> main.post { runCatching { hook(route.intent, input) } } }
                 }
                 else -> Unit
@@ -591,7 +606,7 @@ object ConversationController {
                 "tts=${Voice.summaryText()} total=${total}ms"
             Log.i(
                 TAG,
-                "[wire] turn done (intent): input=\"$input\" intent=${route.intent.id} " +
+                "[wire] turn done (intent): chars=${input.length} intent=${route.intent.id} " +
                     "ja=\"$ja\" zh=\"$zh\" " +
                     "intentMs=$intentMs speakMs=$speakMs ${Voice.summaryText()} total=${total}ms",
             )
@@ -603,13 +618,13 @@ object ConversationController {
         // 全新用户打开 App 是"形象正常 + TTS 就绪 + 没有本地模型"。此时用户打字发送，
         // 旧行为是 `generate refused` 只写进日志，界面什么都不发生 —— 最糟的失败方式。
         // 现在：角色口吻说一句 + 状态行给出可操作提示，然后直接返回，不进 LLM 流程。
-        if (LlmSession.status.state == LlmSession.State.NO_MODEL) {
+        if (!cloud && LlmSession.status.state == LlmSession.State.NO_MODEL) {
             Log.w(TAG, "turn refused: NO_MODEL，给用户明确提示（不再静默）")
             bubble("まだ準備ができてないの。", "人家还没准备好呢。需要先放一个本地模型。")
             setStage("需要先放一个本地模型：设置 → 本地模型（或把 .gguf 放进 models/）")
             Voice.resetTurn()
             Voice.speak(ctx, "まだ準備ができてないの。")
-            Log.i(TAG, "[wire] turn done (no model): input=\"$input\"")
+            Log.i(TAG, "[wire] turn done (no model): chars=${input.length}")
             return
         }
 
@@ -622,26 +637,12 @@ object ConversationController {
                 "renderPause=$renderPauseEnabled contextMode=$contextMode",
         )
         val hm = buildUserContext()
-        val user = buildUserText(dialogue.prompt(input), hm)
+        val user = if (cloud) input else buildUserText(Companion.prompt(ctx,id,dialogue.prompt(input)), hm)
         Log.i(
             TAG,
             "llm user part: contextChars=${hm.length} userChars=${user.length} " +
                 "mode=$contextMode noThink=$noThinkMode",
         )
-        // 一次性打出**完整 prompt 的字节序列**（按 A9 的 native 模板重建）。
-        // native 侧也有一套（`prompt cost:` / `prompt bytes:`，见 llama_jni.cpp 的
-        // LogPromptCostOnce），但它只在 .so 重新编译后才在设备上；这里先在 Kotlin 侧
-        // 落一份可对账的证据，格式与 PORT §2.4 一致。
-        if (!promptDumpLogged) {
-            promptDumpLogged = true
-            val prompt = buildString {
-                append("<|im_start|>system\n").append(system).append("<|im_end|>\n")
-                append("<|im_start|>user\n").append(user).append("<|im_end|>\n")
-                append("<|im_start|>assistant\n").append(ASSISTANT_PREFIX)
-            }
-            Log.i(TAG, "prompt chars=${prompt.length} bytes=<<<" +
-                prompt.replace("\n", "\\n") + ">>>")
-        }
         Voice.resetTurn()
         val llmStart = SystemClock.elapsedRealtime()
         var firstSentenceMs = -1L
@@ -664,7 +665,7 @@ object ConversationController {
             val listener = object : LlmSession.GenerateListener {
                 override fun onPartial(text: String) {
                     // ---- 格式兜底：两个检查点，早停 ----
-                    if (guard && !text.contains(ReplyParser.SEPARATOR)) {
+                    if (!cloud && guard && !text.contains(ReplyParser.SEPARATOR)) {
                         val kana = ReplyParser.hasKana(text)
                         val hit1 = text.length >= CHAR_CHECKPOINT_1 && !kana
                         val hit2 = text.length >= CHAR_CHECKPOINT_2
@@ -737,12 +738,14 @@ object ConversationController {
                     }
                 }
             }
-            if (!LlmSession.generate(system, userText, LlamaNativeMaxTokens, listener)) return null
+            val accepted = if (cloud) CloudChat.generate(system, userText, listener)
+                else LlmSession.generate(system, userText, LlamaNativeMaxTokens, listener)
+            if (!accepted) return null
             val doneInTime =
                 doneLatch.await(TURN_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             if (!doneInTime) {
                 Log.w(TAG, "attempt #$attemptNo timeout after ${TURN_TIMEOUT_MS} ms; stopping")
-                LlmSession.stop()
+                if (cloud) CloudChat.stop() else LlmSession.stop()
             }
             Voice.awaitIdle(60_000)
             return resultRef.get()
@@ -757,12 +760,15 @@ object ConversationController {
                 val attemptUser = if (attempt == 1) user else user + RETRY_HINT
                 val result = attemptLlm(attempt, guard = attempt < MAX_LLM_ATTEMPTS, userText = attemptUser)
                 if (result == null) {
+                    if (cloud) { bubble("", "云端会话已关闭或仍在回复"); return }
                     setStage("本地模型未就绪：设置 → 本地模型")
                     Log.w(TAG, "LLM refused: ${LlmSession.describe()}")
                     bubble("まだ準備ができてないの。", "人家还没准备好呢。需要先放一个本地模型。")
                     return
                 }
+                if (cloud && result.error != null) { bubble("", result.error); return }
                 finalRaw = result.raw
+                if (cloud) break
                 val bad = isBadBilingualFormat(result.raw)
                 Log.i(
                     TAG,
@@ -777,7 +783,7 @@ object ConversationController {
             // 两次都不合格 → 用台词库兜底：日语台词保证"她一定会说话"，
             // 气泡副行用模型给出的中文（有就留着，没有才用台词库自带的）。
             // 绝不把旁白/独白留在气泡里，也绝不念它。
-            if (finalRaw.isNotEmpty() && isBadBilingualFormat(finalRaw)) {
+            if (!cloud && finalRaw.isNotEmpty() && isBadBilingualFormat(finalRaw)) {
                 val parsedBad = ReplyParser.parse(finalRaw, done = true)
                 val modelZh = parsedBad.zh.ifBlank {
                     if (!ReplyParser.hasKana(parsedBad.jp)) parsedBad.jp else ""
@@ -806,7 +812,7 @@ object ConversationController {
                 "${Voice.summaryText()} llm=$llmMs total=${total}ms"
             Log.i(
                 TAG,
-                "[wire] turn done (llm): input=\"$input\" intent=${route.intent.id} " +
+                "[wire] turn done (llm): chars=${input.length} intent=${route.intent.id} " +
                     "intentMs=$intentMs firstToken=${stat.first} prefill=${stat.prefill} " +
                     "decode=${stat.decode} firstSentenceMs=$firstSentenceMs " +
                     "${Voice.summaryText()} llmTotal=${llmMs}ms total=${total}ms stats=[$stats]",
@@ -863,7 +869,7 @@ object ConversationController {
 
     /** 停掉生成（不打断正在播的音频：TTS 队列会把这一句播完）。 */
     fun stop() {
-        LlmSession.stop()
+        if (CloudChat.generating) CloudChat.stop() else LlmSession.stop()
     }
 
 
@@ -982,6 +988,8 @@ object ConversationController {
     }
 
     /** 当前模型/语音的一句话状态，给设置页用。 */
+    fun setVoice(dir: java.io.File?) = Voice.select(dir)
+
     fun describeVoice(): String = Voice.describe()
 
     /** 预热 TTS（进角色页时调一次；幂等，失败只是第一次说话慢一点）。 */
@@ -1047,11 +1055,6 @@ object ConversationController {
         return !ReplyParser.hasKana(jpSlot)
     }
 
-    /**
-     * native 拼的 assistant 前缀（`llama_jni.cpp` 的 `kAssistantPrefix`，默认 think=full）。
-     * 只用于在 Kotlin 侧还原"完整 prompt 长什么样"的取证日志；真正的拼装永远在 native。
-     */
-    private const val ASSISTANT_PREFIX = "<think>\n\n</think>\n\n"
 
     /**
      * system prompt 开头那行**固定**的天气说明。
@@ -1094,6 +1097,29 @@ object ConversationController {
 
         @Volatile
         private var engine: TtsEngine? = null
+        private var voiceDir: java.io.File? = null
+
+        fun select(dir: java.io.File?) {
+            speechGen++
+            fillerPcm.clear()
+            worker.execute {
+                fillerPcm.clear()
+                fillerPrefetchStarted = false
+                if (voiceDir != dir) {
+                    engine?.close()
+                    engine = null
+                    voiceDir = dir
+                }
+            }
+        }
+
+        private fun fallback() {
+            engine?.close()
+            engine = null
+            voiceDir = null
+            fillerPcm.clear()
+            main.post { sink?.status("角色声音不兼容，已使用内置语音") }
+        }
 
 
         @Volatile
@@ -1229,10 +1255,21 @@ object ConversationController {
                 intraOpThreads = ORT_INTRA_OP_THREADS,
                 interOpThreads = 1,
             )
-            val created = TtsEngine.create(context.applicationContext, runtime = runtime)
+            val created = try {
+                TtsEngine.create(context.applicationContext, runtime = runtime, voiceDir = voiceDir)
+            } catch (e: Throwable) {
+                if (voiceDir == null) throw e
+                fallback()
+                return ensureLocked(context)
+            }
             val createMs = SystemClock.elapsedRealtime() - t0
             val warmT0 = SystemClock.elapsedRealtime()
-            created.warmUp()
+            try { created.warmUp() } catch (e: Throwable) {
+                created.close()
+                if (voiceDir == null) throw e
+                fallback()
+                return ensureLocked(context)
+            }
             val warmMs = SystemClock.elapsedRealtime() - warmT0
             engine = created
             Log.i(TAG, "TTS ORT threads: intra=$ORT_INTRA_OP_THREADS inter=1")
@@ -1310,7 +1347,13 @@ object ConversationController {
 
         private fun speakSegment(context: Context, tts: TtsEngine, segment: String) {
             val t0 = SystemClock.elapsedRealtime()
-            val result: SynthesisResult = tts.synthesize(segment)
+            val result: SynthesisResult = try {
+                (engine ?: tts).synthesize(segment)
+            } catch (e: Throwable) {
+                if (voiceDir == null) throw e
+                fallback()
+                ensureLocked(context).synthesize(segment)
+            }
             val synthMs = SystemClock.elapsedRealtime() - t0
             if (result.pcm.isEmpty()) {
                 Log.w(TAG, "synth empty (${result.note}): \"$segment\"")

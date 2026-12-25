@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.livetts.android.chat.ChatScreen
 import com.livetts.android.core.ConversationController
 import java.io.File
+import com.livetts.android.core.CloudChat
 import com.livetts.android.core.CardStore
 import com.livetts.android.core.Live2DSink
 import com.livetts.android.core.LlmSession
@@ -121,6 +122,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             LivettsTheme {
                 val current = screen.value
+                var active by remember { mutableStateOf(restoredCard) }
                 val stateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 val context = LocalContext.current
                 val parent = when (current) {
@@ -170,7 +172,7 @@ class MainActivity : ComponentActivity() {
                 DisposableEffect(Unit) {
                     ConversationController.sink = sink
                     // 两件重活只在这一层排一次（幂等）：模型与 TTS 都是进程级单例
-                    LlmSession.ensureLoaded(context)
+                    if (!CloudChat.enabled) LlmSession.ensureLoaded(context)
                     ConversationController.warmVoice(context)
                     Log.i(
                         TAG,
@@ -187,6 +189,21 @@ class MainActivity : ComponentActivity() {
                 // 不在角色页时暂停 Live2D 渲染：否则对话页/设置页背后还在空转烧 CPU
                 // （这正是 decode 变慢的元凶之一）。回到角色页恢复；生成中则由
                 // ConversationController 自己的"生成暂停"继续压着。
+                var resumed by remember { mutableStateOf(false) }
+                DisposableEffect(Unit) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumed = true
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) resumed = false
+                    }
+                    lifecycle.addObserver(observer)
+                    onDispose { lifecycle.removeObserver(observer) }
+                }
+                LaunchedEffect(resumed, current, active?.id, phase) {
+                    if (resumed && current == Screen.Character && phase == Live2DPhase.READY) {
+                        kotlinx.coroutines.delay(1800)
+                        ConversationController.greet(context,active?.id)
+                    }
+                }
                 LaunchedEffect(current) {
                     ConversationController.setUiHidden(current != Screen.Character)
                 }
@@ -216,7 +233,10 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
+                    val scene = active?.takeIf { it.live2dEntry == null && it.avatarType != null }
+                    androidx.compose.runtime.key(active?.id, scene?.avatarType) {
                     Live2DView(
+                        scene = scene,
                         modifier = Modifier.fillMaxSize().statusBarsPadding().padding(top = 54.dp),
                         hint = "full",
                         onController = { c ->
@@ -224,17 +244,18 @@ class MainActivity : ComponentActivity() {
                             live2dController = c
                             // Phase 2：如果上次选的是角色卡，页面就绪后把卡内模型换上去
                             // （controller 内部有"就绪前排队"，这里调用不会丢）
-                            val active = CardStore.active(context)
-                            if (active != null && active.live2dEntry != null) {
-                                Log.i(TAG, "boot: reload card model ${active.id}/${active.live2dEntry}")
+                            val selected = active
+                            if (selected != null && selected.live2dEntry != null) {
+                                Log.i(TAG, "boot: reload card model ${selected.id}/${selected.live2dEntry}")
                                 c.reloadModelFromCard(
-                                    active.id,
-                                    active.live2dEntry,
+                                    selected.id,
+                                    selected.live2dEntry,
                                     hint = "full",
                                 ) { ok -> Log.i(TAG, "boot card model reload: $ok") }
                             }
                         },
                         onPhase = { p, text ->
+                            if (p == Live2DPhase.READY) ConversationController.applyRenderMode(force = true)
                             phase = p
                             phaseText = text
                         },
@@ -250,13 +271,14 @@ class MainActivity : ComponentActivity() {
                         },
                     )
 
+                    }
                     stateHolder.SaveableStateProvider(saveKey) {
                     when (current) {
                         Screen.Character -> CharacterOverlay(
                             phase = phase,
                             phaseText = phaseText,
                             stageText = stageText,
-                            noModel = llmState.value == LlmSession.State.NO_MODEL,
+                            noModel = !CloudChat.enabled && llmState.value == LlmSession.State.NO_MODEL,
                             onOpenCards = { openLibrary(Screen.Cards) },
                             onOpenModels = { openLibrary(Screen.Models) },
                             onOpenChat = { screen.value = Screen.Chat },
@@ -274,7 +296,7 @@ class MainActivity : ComponentActivity() {
                             navigate = ::openLibrary,
                             report = report,
                             onBack = { screen.value = parent ?: Screen.Character },
-                            live2d = live2d,
+                            onSelected = { active = it },
                             onOpenReminder = {
                                 reminderParent = Screen.Settings
                                 screen.value = Screen.Reminder

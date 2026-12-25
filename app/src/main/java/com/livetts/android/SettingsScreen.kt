@@ -30,7 +30,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import com.livetts.android.core.CardStore
 import com.livetts.android.core.LlmSession
 import com.livetts.android.core.SpeechInput
-import com.livetts.android.live2d.Live2DController
 import com.livetts.android.live2d.Live2DSmoothnessRow
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
@@ -61,8 +60,8 @@ internal fun SettingsScreen(
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
-    /** 角色页那份常驻 Live2D 的控制器（切卡后换模型用；null = WebView 还没就绪） */
-    live2d: Live2DController? = null,
+    /** Parent recreates the stage only when the selected character changes. */
+    onSelected: (CardStore.Card?) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
     val context = LocalContext.current
@@ -143,7 +142,7 @@ internal fun SettingsScreen(
     }
 
     fun switchCard(card: CardStore.Card?) {
-        if (ConversationController.busy || LlmSession.generating || importing) {
+        if (ConversationController.busy || com.livetts.android.core.CloudChat.generating || LlmSession.generating || importing) {
             cardStatus = "请等当前操作完成后再切换角色"
             return
         }
@@ -152,37 +151,8 @@ internal fun SettingsScreen(
         } else {
             CardStore.switchTo(context, card)
         }
-        // ---- 形象（Phase 2）：卡内 model3.json 走虚拟域加载；没有形象资源就保持内置 ----
-        val c = live2d
-        val personaNote = "首次回复可能需要稍等。"
-        when {
-            c == null -> {
-                cardStatus = "已切到 ${applied?.name ?: "内置 HK416"}：台词/人格已换；" +
-                    "Live2D 还没就绪，形象会在回到角色页时生效。"
-            }
-            applied == null -> {
-                c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: builtin model restored ok=$ok") }
-                cardStatus = "已切回内置：台词/人格/形象都恢复成 HK416。"
-            }
-            applied.live2dEntry == null -> {
-                c.reloadBuiltinModel { ok -> Log.i(TAG, "switch: card has no live2d, builtin ok=$ok") }
-                cardStatus = "已切到 ${applied.name}：台词/人格已换；" +
-                    "这张卡没有形象资源，形象保持内置 HK416。"
-            }
-            else -> {
-                Log.i(
-                    TAG,
-                    "switch: loading card model ${applied.id}/${applied.live2dEntry}",
-                )
-                c.reloadModelFromCard(
-                    cardId = applied.id,
-                    entry = applied.live2dEntry,
-                    hint = "full",
-                ) { ok -> Log.i(TAG, "switch: card model reload ok=$ok") }
-                cardStatus = "已切到 ${applied.name}：台词/人格已换，形象" +
-                    "加载中（约 1~2 s）。$personaNote"
-            }
-        }
+        onSelected(applied)
+        cardStatus = "已切换到 " + (applied?.name ?: "内置 HK416")
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -240,6 +210,7 @@ internal fun SettingsScreen(
                 BasicComponent(title = "角色卡", summary = "导入、切换与管理外观", onClick = { navigate(Screen.Cards) })
                 BasicComponent(title = "本地模型", summary = modelLine(status), onClick = { navigate(Screen.Models) })
             }
+            CompanionPanel()
             SmallTitle("提醒")
             Card {
                 BasicComponent(

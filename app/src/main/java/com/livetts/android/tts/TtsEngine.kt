@@ -76,6 +76,7 @@ class TtsEngine private constructor(
     private val config: TtsRuntimeConfig,
     private val g2p: G2P,
     private val onnx: OnnxTts,
+    private val card: CardVoice?,
     private val audio: AudioOut,
 ) : AutoCloseable {
 
@@ -96,8 +97,9 @@ class TtsEngine private constructor(
             context: Context,
             runtime: TtsRuntimeConfig = TtsRuntimeConfig(),
             audioOut: AudioOut? = null,
+            voiceDir: java.io.File? = null,
         ): TtsEngine {
-            val meta = VitsMeta.load(context.assets)
+            val meta = if (voiceDir == null) VitsMeta.load(context.assets) else VitsMeta.fromJson(java.io.File(voiceDir, "meta.json").readText())
             if (meta.pipeline != Pipeline.TWO_STAGE) {
                 throw TtsSetupException(
                     "card '${meta.name}' declares pipeline ${meta.pipeline}; this engine only " +
@@ -125,10 +127,10 @@ class TtsEngine private constructor(
             }
 
             val g2p = G2P(meta.symbols, meta.addBlank)
-            g2p.load(context.assets, meta)
-            val onnx = OnnxTts(context, effective)
+            if (voiceDir == null) g2p.load(context.assets, meta) else g2p.loadCard(voiceDir, meta)
+            val onnx = OnnxTts(context, effective, encoderOnly = voiceDir != null)
             val audio = audioOut ?: AudioOut(context)
-            return TtsEngine(context, meta, effective, g2p, onnx, audio)
+            return TtsEngine(context, meta, effective, g2p, onnx, voiceDir?.let { CardVoice(it, meta, onnx) }, audio)
         }
 
         // Short-input heuristic: probe\run_tts.py mirrors VitsEngine.ets and gives
@@ -144,7 +146,7 @@ class TtsEngine private constructor(
     /** Loads both OrtSessions. Blocking; call off the main thread. */
     fun warmUp() {
         runSerially {
-            onnx.open()
+            card?.open() ?: onnx.open()
             true
         }
     }
@@ -230,6 +232,7 @@ class TtsEngine private constructor(
         if (!closed.compareAndSet(false, true)) return
         val cleanup = worker.submit(Callable {
             try {
+                card?.close()
                 onnx.close()
             } catch (e: Exception) {
                 Log.w(TtsConfig.TAG, "closing OnnxTts failed: ${e.message}")
@@ -300,7 +303,7 @@ class TtsEngine private constructor(
         }
 
         val text2DurStart = SystemClock.elapsedRealtime()
-        val encoded = onnx.text2Dur(ids, config.sid)
+        val encoded = card?.encode(ids, config.sid) ?: onnx.text2Dur(ids, config.sid)
         val text2DurMs = SystemClock.elapsedRealtime() - text2DurStart
 
         val alignStart = SystemClock.elapsedRealtime()
@@ -326,6 +329,7 @@ class TtsEngine private constructor(
             )
         }
 
+        require(frames in 1..4096) { "Invalid audio length" }
         val gauss = if (config.noiseScale == 0.0f) null else VitsAlign.Gauss(config.gaussSeed)
         val zP = VitsAlign.expandAndNoise(
             encoded.mP, encoded.logsP, wCeil, encoded.tokens, frames, config.noiseScale, gauss
@@ -333,7 +337,7 @@ class TtsEngine private constructor(
         val alignMs = SystemClock.elapsedRealtime() - alignStart
 
         val melStart = SystemClock.elapsedRealtime()
-        val pcm = onnx.mel2Wav(zP, frames, config.sid)
+        val pcm = card?.decode(zP, frames, config.sid) ?: onnx.mel2Wav(zP, frames, config.sid)
         val mel2WavMs = SystemClock.elapsedRealtime() - melStart
         if (pcm.size.toLong() != VitsAlign.samplesFor(frames)) {
             throw TtsSynthesisException(

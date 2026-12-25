@@ -89,6 +89,7 @@ fun Live2DView(
     modifier: Modifier = Modifier,
     hint: String = "full",
     targetFps: Int = 0,
+    scene: com.livetts.android.core.CardStore.Card? = null,
     onController: (Live2DController) -> Unit = {},
     onPhase: (Live2DPhase, String) -> Unit = { _, _ -> },
     onTapZone: (String) -> Unit = {},
@@ -103,7 +104,10 @@ fun Live2DView(
     // targetFps <= 0 表示跟随「设置 / 动画流畅度」（默认 60fps）
     val settingsFps by Live2DRenderSettings.fpsState
     val fps = (if (targetFps > 0) targetFps else settingsFps).coerceIn(1, 120)
-    val pageUrl = "$PAGE_URL?hint=$normalizedHint&fps=$fps"
+    val pageUrl = if (scene == null) "$PAGE_URL?hint=$normalizedHint&fps=$fps" else {
+        val page = if (scene.avatarType == "pmx") "pmx" else "scene"
+        "file:///android_asset/character/$page.html?card=${scene.id}&fps=$fps"
+    }
     val lifecycleOwner = context as? LifecycleOwner
     val main = remember { Handler(Looper.getMainLooper()) }
     val phase = remember { mutableStateOf(Live2DPhase.INIT) }
@@ -123,6 +127,7 @@ fun Live2DView(
     LaunchedEffect(fps) { controllerRef.value?.setTargetFps(fps) }
 
     fun setPhase(next: Live2DPhase, text: String) {
+        if (destroyed.get()) return
         phase.value = next
         hint.value = text
         Log.i(Live2DController.TAG, "phase=$next · $text")
@@ -311,7 +316,7 @@ fun Live2DView(
                         Log.i(Live2DController.TAG, "READY in ${elapsedMs} ms (JS onReady)")
                         controller.onWebReady(elapsedMs)
                         setPhase(Live2DPhase.READY, "模型就绪 ${elapsedMs} ms")
-                        main.postDelayed({ runSelfCheck(controller) }, 2_000)
+                        if (scene == null) main.postDelayed({ runSelfCheck(controller) }, 2_000)
                     },
                     errorCb = { code ->
                         if (code == "reload-ok") {
@@ -323,11 +328,11 @@ fun Live2DView(
                     },
                     tapCb = { zone ->
                         Log.i(Live2DController.TAG, "TAP zone=$zone")
-                        onTapLatest.value(zone)
+                        if (!destroyed.get()) onTapLatest.value(zone)
                     },
                     longPressCb = { zone ->
                         Log.i(Live2DController.TAG, "LONG-PRESS zone=$zone")
-                        onLongLatest.value(zone)
+                        if (!destroyed.get()) onLongLatest.value(zone)
                     },
                 )
 
@@ -406,6 +411,15 @@ fun Live2DView(
                                 "CARD 403 path traversal blocked: $url -> $canonicalTarget",
                             )
                             return missing("$url", "path traversal")
+                        }
+                        if (scene != null && scene.id != cardId) return missing(url.toString(), "wrong card")
+                        if (scene != null && relSegments == listOf("__images__")) {
+                            val images = cardDir.walkTopDown().filter { it.isFile &&
+                                it.extension.lowercase() in setOf("png","jpeg","jpg","webp","bmp") }
+                                .map { it.relativeTo(cardDir).invariantSeparatorsPath }.toList()
+                            return WebResourceResponse("application/json","utf-8",200,"OK",
+                                mapOf("Access-Control-Allow-Origin" to "*","Cache-Control" to "no-store"),
+                                org.json.JSONArray(images).toString().byteInputStream())
                         }
                         if (!target.isFile) {
                             return missing("$url", "not found: ${target.absolutePath}")
