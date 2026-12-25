@@ -76,6 +76,13 @@ object CardStore {
         val voiceDir: String? = null,
         val anim: String? = null,
         val voiceNote: String = "沿用宿主声音（日语 ONNX）",
+        /**
+         * 多引擎场景外观类型（`pmx` / `gltf` / `glb` / `spine`），来自 `contents.anim.type`
+         * 或 `contents.avatar.type`（小写）；只有声明的模型/入口文件 `model`/`entry`
+         * 真实存在于卡内且路径安全时才非 null。null = 不走场景渲染（Live2D 卡 / 无外观）。
+         * 卡内 Live2D 入口 [live2dEntry] 仍优先：两者同时存在时按 Live2D 卡处理。
+         */
+        val avatarType: String? = null,
 
     ) {
         val isImportedOnDisk: Boolean get() = dir.isDirectory
@@ -162,6 +169,7 @@ object CardStore {
                 language = info.language, viewHint = info.viewHint, live2dHint = info.live2dHint,
                 voice = info.voice, voiceDir = info.voiceDir, anim = info.anim,
                 voiceNote = voiceNoteFor(dir, info),
+                avatarType = sceneAvatarType(dir, info.avatarType, info.avatarPath),
                 dir = dir,
                 linesFile = info.linesPath?.let { File(dir, it) }?.takeIf { it.isFile },
                 live2dEntry = info.live2dPath?.let { File(dir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
@@ -372,6 +380,7 @@ object CardStore {
                         language = info.language, viewHint = info.viewHint, live2dHint = info.live2dHint,
                         voice = info.voice, voiceDir = info.voiceDir, anim = info.anim,
                         voiceNote = voiceNoteFor(finalDir, info),
+                        avatarType = sceneAvatarType(finalDir, info.avatarType, info.avatarPath),
                         dir = finalDir,
                         linesFile = info.linesPath?.let { File(finalDir, it) }?.takeIf { it.isFile },
                         live2dEntry = info.live2dPath?.let { File(finalDir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
@@ -432,6 +441,10 @@ object CardStore {
         val voice: String?,
         val voiceDir: String?,
         val anim: String?,
+        /** `pmx` / `gltf` / `glb` / `spine`（已小写）；其它类型或未声明 = null。 */
+        val avatarType: String?,
+        /** 场景外观的模型/骨架路径（相对卡根目录，`model` 优先，其次 `entry`）；不安全路径 = null。 */
+        val avatarPath: String?,
     )
 
     /** 按规格 §3 校验 manifest；任何一条不满足都抛 [IllegalArgumentException]（消息给用户看）。 */
@@ -452,6 +465,13 @@ object CardStore {
             ?: throw IllegalArgumentException("manifest 缺少 contents")
         val avatar = contents.optJSONObject("avatar") ?: contents.optJSONObject("live2d")
         val voice = contents.optJSONObject("voice") ?: contents.optJSONObject("vits")
+        // 多引擎场景外观：contents.anim 优先，其次 contents.avatar（与 GPT 卡格式一致）。
+        val sceneAvatar = contents.optJSONObject("anim") ?: contents.optJSONObject("avatar")
+        val sceneType = sceneAvatar?.optString("type")?.trim()?.lowercase()
+            ?.takeIf { it in SCENE_AVATAR_TYPES }
+        val scenePath = sceneAvatar
+            ?.let { it.optString("model").ifBlank { it.optString("entry") } }
+            ?.trim()?.takeIf { it.isNotEmpty() && zipSlipReason(it) == null }
         return ManifestInfo(
             id = id,
             name = name,
@@ -467,6 +487,8 @@ object CardStore {
                 require(zipSlipReason(it) == null) { "unsafe voice directory" }
             },
             anim = (contents.optJSONObject("anim") ?: avatar?.takeIf { it.optString("type") in listOf("pmx", "gltf", "image") })?.toString(),
+            avatarType = sceneType,
+            avatarPath = scenePath,
             linesPath = contents.optString("lines", "").ifEmpty { null },
             // v1 用 contents.live2d.entry，v2 用 contents.avatar.entry（LCARD_SPEC §3.1）
             live2dPath = contents.optJSONObject("live2d")?.optString("entry", "")?.ifEmpty { null }
@@ -508,6 +530,23 @@ object CardStore {
         } else {
             "沿用宿主声音（日语 ONNX）"
         }
+
+    /** 场景外观可用的类型（scene.js：pmx 走 pmx.html，其余走 scene.html 的 glTF/Spine 适配器）。 */
+    private val SCENE_AVATAR_TYPES = setOf("pmx", "gltf", "glb", "spine")
+
+    /**
+     * 只有类型受支持且声明的模型/入口文件真实存在于卡内时才启用场景渲染：
+     * 文件缺失时退回普通处理（不重建 WebView，避免 scene 页对缺失文件报错白屏）。
+     */
+    internal fun sceneAvatarType(cardDir: File, avatarType: String?, avatarPath: String?): String? {
+        val type = avatarType?.takeIf { it in SCENE_AVATAR_TYPES } ?: return null
+        val path = avatarPath ?: return null
+        if (zipSlipReason(path) != null) return null
+        val root = runCatching { cardDir.canonicalFile }.getOrNull() ?: return null
+        val target = runCatching { File(root, path).canonicalFile }.getOrNull() ?: return null
+        if (!target.path.startsWith(root.path + File.separator)) return null
+        return type.takeIf { target.isFile }
+    }
 
     private fun copyTo(input: InputStream, out: FileOutputStream) {
         val buf = ByteArray(64 * 1024)

@@ -101,11 +101,29 @@ object AvatarLoader {
     }
 
     private fun applyBlocking(app: Context, controller: Live2DController, reason: String): ApplyResult {
+        // 场景卡（PMX / glTF / GLB / Spine，见 CardStore.Card.avatarType）由 Live2DView 的
+        // scene 页面自己加载，不能把 Live2D 的 reloadModel* / reloadBuiltinModel 打进场景页：
+        // 直接跳过且不算失败（binding changed / debug.card 等旁路调用也走这里）。
+        val active = CardStore.active(app)
+        if (active != null && active.live2dEntry == null && active.avatarType != null) {
+            AvatarLog.i(
+                "scene card: skip live2d loader (reason=$reason card=${active.id} type=${active.avatarType})",
+            )
+            return ApplyResult(
+                cardId = active.id,
+                cardName = active.name,
+                target = AvatarTarget.None,
+                modelName = null,
+                hint = active.viewHint,
+                reloaded = false,
+                reason = "$reason (scene card: skipped)",
+            )
+        }
         val sync = AvatarLibrary.sync(app, CardStore.list(app))
         if (!sync.saved) {
             AvatarLog.w("resolve: bindings not persisted (${sync.error}); using on-disk state")
         }
-        val card = CardStore.active(app)
+        val card = active
         val binding = card?.let { sync.state.bindings[it.id] }
         val models = sync.models
         val target = resolveAvatar(card, binding, models)

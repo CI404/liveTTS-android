@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
@@ -69,7 +70,6 @@ import com.livetts.android.core.LlmSession
 import com.livetts.android.core.persona.PersonaOverrides
 import com.livetts.android.core.SpeechInput
 import com.livetts.android.core.proactive.ProactiveController
-import com.livetts.android.core.live2d.AvatarTarget
 import com.livetts.android.live2d.AvatarLibrary
 import com.livetts.android.live2d.AvatarLoader
 import com.livetts.android.live2d.AvatarLog
@@ -215,6 +215,15 @@ class MainActivity : ComponentActivity() {
     /** 常驻 Live2D 的控制器（composition 的 onController 里写入；调试通道用） */
     @Volatile
     private var live2dController: Live2DController? = null
+
+    /**
+     * 当前生效的角色卡（boot 恢复 / 设置页切卡 / debug.card 更新）。
+     * MainShell 按 `id + avatarType` 决定渲染页：普通 Live2D 页，或场景卡（PMX/glTF/Spine）的
+     * `assets/character` 下的场景页（pmx.html / scene.html）；切换时用 `key(...)` 重建 WebView。
+     * null = 内置（无卡）。
+     * 只保存 [CardStore.applyActive]/[CardStore.switchTo] 返回的卡对象（字段来自磁盘 manifest）。
+     */
+    private val activeCardState = mutableStateOf<CardStore.Card?>(null)
 
     /** 提醒页的返回目标：设置页进入 → 回设置；点通知进入 → 回角色页 */
     private var reminderParent: Screen = Screen.Settings
@@ -411,6 +420,7 @@ class MainActivity : ComponentActivity() {
         }
         // 把上次选中的角色卡应用上（台词库 + 人格 + 记忆目录）；没有 active 卡就是中性默认人格
         val restoredCard = CardStore.applyActive(this)
+        activeCardState.value = restoredCard
         Log.i(TAG, "active card at boot: ${restoredCard?.id ?: "builtin"}")
         // 外置 Live2D 模型库根目录（getExternalFilesDir(null)/live2d 或 filesDir/live2d）：启动即 mkdirs，
         // 实际扫描/合并/自动匹配在 AvatarLoader 的工作线程里做（不占主线程）。
@@ -596,39 +606,61 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    Live2DView(
-                        modifier = Modifier.fillMaxSize(),
-                        hint = "full",
-                        onController = { c ->
-                            live2d = c
-                            live2dController = c
-                            // 统一外观入口（boot）：后台线程同步模型库/合并绑定/自动匹配 → 解析有效外观
-                            // （卡内嵌 > 绑定模型 > 无）→ 调对应 reload。controller 内部有就绪前排队，不会丢。
-                            AvatarLoader.applyForActive(context, c, "boot")
-                        },
-                        onPhase = { p, text ->
-                            phase = p
-                            phaseText = text
-                        },
-                        onTapZone = { zone ->
-                            if (!UserControlsState.touchInteraction) {
-                                Log.i(TAG, "tap zone=$zone ignored (touch interaction disabled)")
-                            } else {
-                                Log.i(TAG, "tap zone=$zone")
-                                ConversationController.tapSpeak(context, head = zone != "body")
-                            }
-                        },
-                        onLongPressZone = { zone ->
-                            // 长按 = 和角色互动（不导航！）。
-                            // 用户明确否掉了"长按进对话"：完整对话只走右上角「对话」按钮。
-                            if (!UserControlsState.touchInteraction) {
-                                Log.i(TAG, "long-press zone=$zone ignored (touch interaction disabled)")
-                            } else {
-                                Log.i(TAG, "long-press zone=$zone (interaction, no navigation)")
-                                ConversationController.longPressReaction(context, head = zone != "body")
-                            }
-                        },
-                    )
+                    // 场景卡（GPT 多引擎后端）：没有卡内 Live2D 入口但声明了 pmx/gltf/glb/spine 外观
+                    // （且模型文件真实存在）→ 用 assets/character/*.html 渲染；否则走 Live2D 页。
+                    // 卡内嵌 Live2D 始终优先（两者都声明时 live2dEntry != null → scene = null）。
+                    val activeCard = activeCardState.value
+                    val scene = activeCard?.takeIf { it.live2dEntry == null && it.avatarType != null }
+                    // 按角色 + 渲染类型重建渲染页：切卡/换后端时旧的 Live2DController 被 detach，
+                    // onController 会把新控制器写回 live2d / live2dController；新页面就绪后
+                    // （onPhase READY）强制重发一次当前渲染模式（非角色页暂停 / 生成中降帧）。
+                    key(activeCard?.id, scene?.avatarType) {
+                        Live2DView(
+                            scene = scene,
+                            modifier = Modifier.fillMaxSize(),
+                            hint = "full",
+                            onController = { c ->
+                                live2d = c
+                                live2dController = c
+                                if (scene == null) {
+                                    // 统一外观入口（boot）：后台线程同步模型库/合并绑定/自动匹配 → 解析有效外观
+                                    // （卡内嵌 > 绑定模型 > 无）→ 调对应 reload。controller 内部有就绪前排队，不会丢。
+                                    AvatarLoader.applyForActive(context, c, "boot")
+                                } else {
+                                    // 场景页由 URL（?card=<id>）与 scene.js 自己加载 PMX/glTF/Spine；
+                                    // 绝不能调 Live2D 的 reloadModel* / reloadBuiltinModel 打进场景页。
+                                    AvatarLog.i(
+                                        "scene card: skip live2d loader (boot) card=${scene.id} " +
+                                            "type=${scene.avatarType}",
+                                    )
+                                }
+                            },
+                            onPhase = { p, text ->
+                                // 新 WebView 就绪后把当前渲染模式重新下发（旧控制器上的模式不会自动继承）。
+                                if (p == Live2DPhase.READY) ConversationController.applyRenderMode(force = true)
+                                phase = p
+                                phaseText = text
+                            },
+                            onTapZone = { zone ->
+                                if (!UserControlsState.touchInteraction) {
+                                    Log.i(TAG, "tap zone=$zone ignored (touch interaction disabled)")
+                                } else {
+                                    Log.i(TAG, "tap zone=$zone")
+                                    ConversationController.tapSpeak(context, head = zone != "body")
+                                }
+                            },
+                            onLongPressZone = { zone ->
+                                // 长按 = 和角色互动（不导航！）。
+                                // 用户明确否掉了"长按进对话"：完整对话只走右上角「对话」按钮。
+                                if (!UserControlsState.touchInteraction) {
+                                    Log.i(TAG, "long-press zone=$zone ignored (touch interaction disabled)")
+                                } else {
+                                    Log.i(TAG, "long-press zone=$zone (interaction, no navigation)")
+                                    ConversationController.longPressReaction(context, head = zone != "body")
+                                }
+                            },
+                        )
+                    }
 
                     when (current) {
                         Screen.Character -> CharacterOverlay(
@@ -665,8 +697,10 @@ class MainActivity : ComponentActivity() {
                             onBack = { screen.value = Screen.Settings },
                             onAvatarChanged = {
                                 val c = live2d
-                                if (c != null) {
+                                if (c != null && scene == null) {
                                     AvatarLoader.applyForActive(context, c, "binding changed")
+                                } else if (scene != null) {
+                                    AvatarLog.i("scene card: skip live2d loader (binding changed) card=${scene.id}")
                                 } else {
                                     AvatarLog.w("binding changed but Live2D controller not ready; will apply at next boot")
                                 }
@@ -706,6 +740,7 @@ class MainActivity : ComponentActivity() {
                             selfTestLines = selfTestLines.value,
                             selfTestRunning = selfTestRunning.value,
                             onRunSelfTest = { runTtsSelfTest() },
+                            onActiveCardChanged = { activeCardState.value = it },
                         )
                     }
                 }
@@ -925,6 +960,8 @@ class MainActivity : ComponentActivity() {
             val c = live2dController
             if (cardWant.trim().equals("builtin", ignoreCase = true)) {
                 CardStore.switchToBuiltin(this)
+                // 渲染页按 activeCardState 重建：builtin → null → 回到普通 Live2D 页。
+                activeCardState.value = null
                 Log.i(TAG, "debug: card -> builtin, lines=${com.livetts.android.persona.LineBank.source()}")
                 if (c != null) {
                     AvatarLoader.applyForActive(this, c, "debug.card=builtin") { r ->
@@ -938,12 +975,15 @@ class MainActivity : ComponentActivity() {
                 if (hit == null) {
                     Log.w(TAG, "debug: card not found: ${cardWant.trim()}")
                 } else {
-                    CardStore.switchTo(this, hit)
+                    val applied = CardStore.switchTo(this, hit)
+                    // 更新当前卡 → Live2DView 的 key(id, avatarType) 变化 → 重建渲染页
+                    // （场景卡走 character/*.html，普通卡走 Live2D 页并 boot 加载外观）。
+                    activeCardState.value = applied ?: hit
                     Log.i(
                         TAG,
                         "debug: card -> ${hit.id}, lines=${com.livetts.android.persona.LineBank.source()}, " +
                             "persona=${ConversationController.personaSource()}, " +
-                            "live2d=${hit.live2dEntry ?: "none"}",
+                            "live2d=${hit.live2dEntry ?: "none"}, avatarType=${hit.avatarType ?: "none"}",
                     )
                     if (c != null) {
                         // 与 boot / 设置页切卡 / 模型库绑定变更共用同一个外观解析入口
@@ -1675,6 +1715,8 @@ private fun SettingsScreen(
     onRunSelfTest: () -> Unit,
     /** 角色页那份常驻 Live2D 的控制器（切卡后换模型用；null = WebView 还没就绪） */
     live2d: Live2DController? = null,
+    /** 切卡后把新的生效卡回传给 MainShell（按 id/avatarType 重建渲染页：Live2D / 场景后端）。 */
+    onActiveCardChanged: (CardStore.Card?) -> Unit = {},
 ) {
     val colors = MiuixTheme.colorScheme
     val context = LocalContext.current
@@ -1783,39 +1825,26 @@ private fun SettingsScreen(
         } else {
             CardStore.switchTo(context, card)
         }
+        // 声音：CardStore.applyActive 已把新卡的卡内语音（或内置）排给 ConversationController.setVoice。
+        // 顺手预热新声音（静音时内部自动跳过）：新引擎在下次朗读时按需创建，语气词缓存重新合成。
+        ConversationController.warmVoice(context)
         refreshCards()
-        // ---- 形象：统一走 AvatarLoader（卡内嵌 live2d > 绑定外置模型 > 无）；不自写加载分支 ----
-        val c = live2d
+        // ---- 形象：更新当前卡 → MainShell 的 key(id, avatarType) 变化 → 重建渲染页 ----
+        // 新的 Live2D 页在自己的 onController 里走 AvatarLoader "boot"（卡内嵌 > 绑定外置 > 无）；
+        // 场景卡（PMX/glTF/Spine）由 character/*.html + scene.js 自己加载，不经过 AvatarLoader。
+        // 这里不再对旧控制器调 AvatarLoader：那个 WebView 马上会被销毁。
+        onActiveCardChanged(applied)
         val targetName = applied?.name ?: "默认人格"
         val personaNote = "下一轮回答会先重建 warm 快照（真机约 30 s，模拟器约 10 s）。"
-        if (c == null) {
-            cardStatus = "已切到 $targetName：台词/人格已换；" +
-                "Live2D 还没就绪，形象会在回到角色页时生效。"
-            return
-        }
-        cardStatus = "已切到 $targetName：台词/人格已换，正在应用形象…"
-        AvatarLoader.applyForActive(context, c, "switch card=${applied?.id ?: "builtin"}") { r ->
-            val failed = r.error
-            cardStatus = if (failed != null) {
-                "已切到 $targetName：台词/人格已换；形象加载失败：$failed"
-            } else {
-                when (val t = r.target) {
-                    is AvatarTarget.Embedded -> {
-                        "已切到 $targetName：台词/人格已换，形象加载中（卡内 Live2D，约 1~2 s）。$personaNote"
-                    }
-                    is AvatarTarget.External -> {
-                        "已切到 $targetName：台词/人格已换，形象加载中（外部模型 ${r.modelName ?: t.modelId}" +
-                            (if (t.pendingConfirmation) " · 待确认" else "") + "，约 1~2 s）。$personaNote"
-                    }
-                    AvatarTarget.None -> {
-                        if (applied == null) {
-                            "已切回默认：使用默认台词与人格，形象已清空。"
-                        } else {
-                            "已切到 $targetName：台词/人格已换；这张卡没有可用外观（未绑定 Live2D 模型），形象已清空。"
-                        }
-                    }
-                }
-            }
+        val sceneType = applied?.takeIf { it.live2dEntry == null && it.avatarType != null }?.avatarType
+        cardStatus = when {
+            sceneType != null ->
+                "已切到 $targetName：台词/人格/声音已换，形象由场景渲染（$sceneType）加载中…$personaNote"
+            applied == null -> "已切回默认：使用默认台词与人格，形象已清空。$personaNote"
+            applied.live2dEntry != null ->
+                "已切到 $targetName：台词/人格/声音已换，形象加载中（卡内 Live2D）。$personaNote"
+            else ->
+                "已切到 $targetName：台词/人格/声音已换，形象加载中（绑定的外置 Live2D，若无绑定则内置）。$personaNote"
         }
     }
 

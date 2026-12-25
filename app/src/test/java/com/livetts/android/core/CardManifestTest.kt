@@ -22,4 +22,22 @@ class CardManifestTest {
     }
     @Test(expected = IllegalArgumentException::class) fun rejectInvalidLanguage() { parse(3, """"language":"xx",""") }
     @Test(expected = IllegalArgumentException::class) fun rejectUnsafeVoicePath() { parse(3, contents = """"voice":{"dir":"../outside"}""") }
+
+    @Test fun sceneAvatarTypeFromAnimOrAvatarLeavesLive2dAlone() {
+        val pmx = parse(3, contents = """"anim":{"type":"PMX","model":"pmx/x.pmx"}""")
+        assertEquals("pmx", pmx.avatarType); assertEquals("pmx/x.pmx", pmx.avatarPath); assertNull(pmx.live2dPath)
+        val gltf = parse(3, contents = """"avatar":{"type":"gltf","entry":"avatar/a.gltf"}""")
+        assertEquals("gltf", gltf.avatarType); assertEquals("avatar/a.gltf", gltf.avatarPath); assertNull(gltf.live2dPath)
+        assertEquals("spine", parse(2, contents = """"anim":{"type":"spine","model":"spine/s.json"}""").avatarType)
+        assertEquals("glb", parse(3, contents = """"anim":{"type":"glb","model":"a.glb"}""").avatarType)
+        // 普通 Live2D 卡（v1/v2/v3）不受影响：avatarType 为空，live2dPath 照旧解析。
+        val live2d = parse(2, contents = """"avatar":{"type":"live2d","entry":"live2d/a.model3.json"}""")
+        assertNull(live2d.avatarType); assertEquals("live2d/a.model3.json", live2d.live2dPath)
+        val legacy = parse(1, contents = """"live2d":{"entry":"live2d/old.model3.json"}""")
+        assertNull(legacy.avatarType); assertEquals("live2d/old.model3.json", legacy.live2dPath)
+        // image / 未知类型不走多引擎场景；不安全路径不算可用的场景入口。
+        assertNull(parse(3, contents = """"anim":{"type":"image","model":"a.png"}""").avatarType)
+        val unsafe = parse(3, contents = """"anim":{"type":"pmx","model":"../escape.pmx"}""")
+        assertEquals("pmx", unsafe.avatarType); assertNull(unsafe.avatarPath)
+    }
 }

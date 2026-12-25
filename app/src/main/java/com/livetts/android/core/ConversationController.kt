@@ -698,10 +698,14 @@ object ConversationController {
         applyRenderMode()
     }
 
-    /** 把当前 [RenderMode] 下发给页面（只在模式真的变化时过桥）。 */
-    private fun applyRenderMode() {
+    /**
+     * 把当前 [RenderMode] 下发给页面（只在模式真的变化时过桥）。
+     * [force] = 渲染页刚被重建（切卡 / 换渲染后端）时强制重发一次当前模式，
+     * 否则新 WebView 不知道「当前不在角色页 / 正在生成」而按满帧空转。
+     */
+    fun applyRenderMode(force: Boolean = false) {
         val mode = computeRenderMode()
-        if (appliedMode.getAndSet(mode) == mode) return
+        if (appliedMode.getAndSet(mode) == mode && !force) return
         val s = sink
         Log.i(
             TAG,
@@ -1649,6 +1653,9 @@ object ConversationController {
             selectedVoiceDir = dir
             speechGen++
             fillerPcm.clear()
+            // 同步清标记：调用方（切卡）随后调 warmVoice() 时 prefetchFillers 才会重新排队，
+            // 该任务排在下面的 select 任务之后，会用新 voiceDir 创建引擎并重合成语气词。
+            fillerPrefetchStarted = false
             worker.execute {
                 fillerPcm.clear()
                 fillerPrefetchStarted = false

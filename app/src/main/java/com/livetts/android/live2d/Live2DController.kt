@@ -215,7 +215,9 @@ class Live2DController internal constructor(private val web: WebView) {
             onResult?.invoke(false)
             return
         }
-        val url = "https://livetts.card/$cardId/$rel"
+        // 入口路径里可能有空格 / 非 ASCII（如 `live2d rail/x 模型.model3.json`）：
+        // 逐段 URI 编码（保留 `/`），拦截器 url.pathSegments 会解码回卡内相对路径。
+        val url = "https://livetts.card/$cardId/" + android.net.Uri.encode(rel, "/")
         Log.i(TAG, "reloadModelFromCard: $url")
         reloadModel(url, hint, onResult)
     }

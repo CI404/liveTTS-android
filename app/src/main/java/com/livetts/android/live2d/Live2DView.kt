@@ -84,12 +84,17 @@ enum class Live2DPhase { INIT, LOADING, READY, ERROR }
  *   编排层 `setRenderPaused(true)` 完全暂停（保留最后一帧），把 CPU 让给 llama；
  *   非角色页同样暂停。低端机/省电可在设置里降到 45/30fps。
  *   首屏通过 URL 的 `?fps=` 生效，运行时用 `Live2DController.setTargetFps()` 切换。
+ * @param scene 非 null = 多引擎场景外观（PMX / glTF / GLB / Spine 卡）：页面换成
+ *   `assets/character/pmx.html` 或 `scene.html`，资源走 `https://livetts.card/<id>/...`
+ *   虚拟域（`__images__` 返回卡内图片清单）；此时不探 `window.__probe`、不做 Live2D 口型自检。
+ *   null = 原 Live2D 页面（卡内/外置模型由 [AvatarLoader] 经 `reloadModel*` 加载）。
  */
 @Composable
 fun Live2DView(
     modifier: Modifier = Modifier,
     hint: String = "full",
     targetFps: Int = 0,
+    scene: com.livetts.android.core.CardStore.Card? = null,
     onController: (Live2DController) -> Unit = {},
     onPhase: (Live2DPhase, String) -> Unit = { _, _ -> },
     onTapZone: (String) -> Unit = {},
@@ -107,7 +112,13 @@ fun Live2DView(
     // targetFps <= 0 表示跟随「设置 / 动画流畅度」（默认 60fps）
     val settingsFps by Live2DRenderSettings.fpsState
     val fps = (if (targetFps > 0) targetFps else settingsFps).coerceIn(1, 120)
-    val pageUrl = "$PAGE_URL?hint=$normalizedHint&fps=$fps"
+    val pageUrl = if (scene == null) {
+        "$PAGE_URL?hint=$normalizedHint&fps=$fps"
+    } else {
+        // PMX 卡走 pmx.html（内含同一份引擎宿主），其余场景（gltf/glb/spine）走 scene.html。
+        val page = if (scene.avatarType == "pmx") "pmx" else "scene"
+        "file:///android_asset/character/$page.html?card=${scene.id}&fps=$fps"
+    }
     val lifecycleOwner = context as? LifecycleOwner
     val main = remember { Handler(Looper.getMainLooper()) }
     val phase = remember { mutableStateOf(Live2DPhase.INIT) }
@@ -127,6 +138,7 @@ fun Live2DView(
     LaunchedEffect(fps) { controllerRef.value?.setTargetFps(fps) }
 
     fun setPhase(next: Live2DPhase, text: String) {
+        if (destroyed.get()) return
         phase.value = next
         hint.value = text
         Log.i(Live2DController.TAG, "phase=$next · $text")
@@ -293,7 +305,9 @@ fun Live2DView(
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                if (!hasWebAssets(ctx)) {
+                // 场景页（assets/character/*）自带引擎脚本，不依赖 assets/web（瘦包也能渲染）；
+                // 只有 Live2D 页才需要 assets/web/app.js。
+                if (scene == null && !hasWebAssets(ctx)) {
                     setPhase(
                         Live2DPhase.ERROR,
                         "APK 里没有 assets/web/。\n" +
@@ -314,24 +328,30 @@ fun Live2DView(
                             if (timing.startedAt > 0) SystemClock.elapsedRealtime() - timing.startedAt else -1L
                         Log.i(Live2DController.TAG, "READY in ${elapsedMs} ms (JS onReady)")
                         controller.onWebReady(elapsedMs)
-                        setPhase(Live2DPhase.READY, "页面就绪（无模型时等待导入角色卡） ${elapsedMs} ms")
-                        main.postDelayed({
-                            controller.probeInfo { info ->
-                                if (runCatching { org.json.JSONObject(info).optBoolean("modelLoaded") }.getOrDefault(false)) {
-                                    // 息屏（屏幕非交互）时 WebView 的 requestAnimationFrame 会被系统暂停，frames 必然为 0，
-                                    // 这时自检没有意义 —— 真机息屏冷启时误报过 MOUTH-DRIVER-DEAD（paused=false/tickerRunning=true）。
-                                    val interactive = runCatching {
-                                        (ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
-                                            ?.isInteractive ?: true
-                                    }.getOrDefault(true)
-                                    if (interactive) {
-                                        runSelfCheck(controller)
-                                    } else {
-                                        Log.i(Live2DController.TAG, "screen not interactive; skip mouth-driver self-check")
-                                    }
-                                } else Log.i(Live2DController.TAG, "normal empty/loading model state; skip model diagnostics")
-                            }
-                        }, 2_000)
+                        if (scene != null) {
+                            // 场景页没有 Live2D 的 window.__probe（info/drain/self-check 都不适用）。
+                            setPhase(Live2DPhase.READY, "场景角色就绪（${scene.avatarType}） ${elapsedMs} ms")
+                        } else {
+                            setPhase(Live2DPhase.READY, "页面就绪（无模型时等待导入角色卡） ${elapsedMs} ms")
+                            main.postDelayed({
+                                if (destroyed.get()) return@postDelayed
+                                controller.probeInfo { info ->
+                                    if (runCatching { org.json.JSONObject(info).optBoolean("modelLoaded") }.getOrDefault(false)) {
+                                        // 息屏（屏幕非交互）时 WebView 的 requestAnimationFrame 会被系统暂停，frames 必然为 0，
+                                        // 这时自检没有意义 —— 真机息屏冷启时误报过 MOUTH-DRIVER-DEAD（paused=false/tickerRunning=true）。
+                                        val interactive = runCatching {
+                                            (ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
+                                                ?.isInteractive ?: true
+                                        }.getOrDefault(true)
+                                        if (interactive) {
+                                            runSelfCheck(controller)
+                                        } else {
+                                            Log.i(Live2DController.TAG, "screen not interactive; skip mouth-driver self-check")
+                                        }
+                                    } else Log.i(Live2DController.TAG, "normal empty/loading model state; skip model diagnostics")
+                                }
+                            }, 2_000)
+                        }
                     },
                     errorCb = { code ->
                         if (code == "reload-ok") {
@@ -343,11 +363,11 @@ fun Live2DView(
                     },
                     tapCb = { zone ->
                         Log.i(Live2DController.TAG, "TAP zone=$zone")
-                        onTapLatest.value(zone)
+                        if (!destroyed.get()) onTapLatest.value(zone)
                     },
                     longPressCb = { zone ->
                         Log.i(Live2DController.TAG, "LONG-PRESS zone=$zone")
-                        onLongLatest.value(zone)
+                        if (!destroyed.get()) onLongLatest.value(zone)
                     },
                 )
 
@@ -432,6 +452,33 @@ fun Live2DView(
                             )
                             return missing("$url", "path traversal")
                         }
+                        // 场景页只能读取 URL 指定的那张卡（防止场景页/恶意脚本跨卡读文件）。
+                        if (scene != null && scene.id != cardId) {
+                            return missing(url.toString(), "wrong card")
+                        }
+                        // 场景页的图片清单（贴图）：该卡目录下所有图片的相对路径 JSON 数组。
+                        // 返回空数组（而非 404）也是合法结果：纯色 / 无贴图的模型仍可渲染。
+                        if (scene != null && relSegments == listOf("__images__")) {
+                            val images = cardDir.walkTopDown()
+                                .filter { it.isFile && it.extension.lowercase() in SCENE_IMAGE_EXTENSIONS }
+                                .map { it.relativeTo(cardDir).invariantSeparatorsPath }
+                                .toList()
+                            Log.i(
+                                Live2DController.TAG,
+                                "SCENE images card=$cardId count=${images.size}",
+                            )
+                            return WebResourceResponse(
+                                "application/json",
+                                "utf-8",
+                                200,
+                                "OK",
+                                mapOf(
+                                    "Access-Control-Allow-Origin" to "*",
+                                    "Cache-Control" to "no-store",
+                                ),
+                                org.json.JSONArray(images).toString().toByteArray(Charsets.UTF_8).inputStream(),
+                            )
+                        }
                         if (!target.isFile) {
                             return missing("$url", "not found: ${target.absolutePath}")
                         }
@@ -477,7 +524,11 @@ fun Live2DView(
                 web.addJavascriptInterface(bridge, "vitsHost")
 
                 timing.startedAt = SystemClock.elapsedRealtime()
-                setPhase(Live2DPhase.LOADING, "正在解析模型资产（model_data.js 约 10 MB）…")
+                setPhase(
+                    Live2DPhase.LOADING,
+                    if (scene == null) "正在解析模型资产（model_data.js 约 10 MB）…"
+                    else "正在加载场景角色（${scene.avatarType}）…",
+                )
                 web.loadUrl(pageUrl)
                 web
             },
@@ -690,6 +741,9 @@ private const val CARD_HOST = "livetts.card"
 
 /** 与 CardStore 的 manifest.id 规则一致（它同时是目录名，绝不能含路径分隔符）。 */
 private val CARD_ID_RE = Regex("^[a-z0-9_-]{1,32}$")
+
+/** 场景页 `__images__` 清单收录的图片扩展名（小写；Cubism 的 `.moc3` 与模型 JSON 不算）。 */
+private val SCENE_IMAGE_EXTENSIONS = setOf("png", "jpeg", "jpg", "webp", "bmp")
 
 /**
  * MIME 映射。**`.moc3` 必须是 application/octet-stream**（Cubism Core 要 ArrayBuffer，
