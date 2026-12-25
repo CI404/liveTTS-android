@@ -40,7 +40,7 @@
 | 中性默认人格（不内置角色）；人格编辑（按卡覆盖，可恢复默认） | ✅ |
 | 能力总览 + 静音 / 触摸互动 / 启动时恢复上次页面 | ✅ |
 | 气泡跟随 TTS 播放结束（不再 4.2 秒消失） | ✅ |
-| **2.1.0 草稿：并入 GPT 2026-12-26 分支**（详见 [并入记录](docs/GPT_2026_12_26_INTEGRATION.md)） | |
+| **2.1.0：并入 GPT 2026-12-26 分支**（详见 [并入记录](docs/GPT_2026_12_26_INTEGRATION.md)） | |
 | 卡内 MindSpore Lite 语音（角色卡内 `.ms`，arm64，两阶段 22050 Hz；加载或合成失败会自动回退内置 ONNX 语音） | ✅ 需真机验收 |
 | 多引擎外观场景渲染：PMX / glTF / GLB / Spine JSON（`assets/character/`，随 APK 打包） | ✅ 新后端，需真机实测 |
 | 气泡（含场景卡）仍跟随 TTS 播放结束；场景气泡带「AI 生成」标识 | ✅ |
@@ -196,8 +196,8 @@ export JAVA_HOME=/path/to/jdk-21
 | [docs/CAPABILITIES_AND_PERSONA.md](docs/CAPABILITIES_AND_PERSONA.md) | 2.0.0：人格编辑 / 能力总览 / 静音、触摸互动、启动恢复 |
 | [docs/BUBBLE_TTS_ANDROID.md](docs/BUBBLE_TTS_ANDROID.md) | 2.0.0：气泡跟随 TTS 播放结束 |
 | [docs/LIVE2D_LIBRARY_AND_BINDINGS.md](docs/LIVE2D_LIBRARY_AND_BINDINGS.md) | 2.0.0：外置 Live2D 模型库与卡↔模型绑定 |
-| [docs/GPT_2026_12_26_INTEGRATION.md](docs/GPT_2026_12_26_INTEGRATION.md) | 2.1.0 草稿：并入 GPT 2026-12-26 分支（卡内 MindSpore Lite 语音 / 多引擎渲染后端 / 小项修复 / 未并入清单与风险） |
-| [docs/release/RELEASE_NOTES_v2.1.0.md](docs/release/RELEASE_NOTES_v2.1.0.md) | 2.1.0 发布说明草稿（版本号 / APK 由 lead 决定） |
+| [docs/GPT_2026_12_26_INTEGRATION.md](docs/GPT_2026_12_26_INTEGRATION.md) | 2.1.0：并入 GPT 2026-12-26 分支（卡内 MindSpore Lite 语音 / 多引擎渲染后端 / 小项修复 / 未并入清单与风险） |
+| [docs/release/RELEASE_NOTES_v2.1.0.md](docs/release/RELEASE_NOTES_v2.1.0.md) | 2.1.0 发布说明与验证记录（并入 GPT：卡内语音 / 多引擎渲染） |
 | [docs/release/RELEASE_NOTES_v2.0.0.md](docs/release/RELEASE_NOTES_v2.0.0.md) | 2.0.0 发布说明与验证记录 |
 | [docs/release/](docs/release/) | 开源合规：什么能进仓库、什么不能 |
 

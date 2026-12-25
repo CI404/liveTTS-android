@@ -1,9 +1,19 @@
-# liveTTS Android v2.1.0（草稿 · DRAFT）
+# liveTTS Android v2.1.0
 
-> **状态：草稿，未发布。** 本分支（`integrate/gpt-2026-12-26`）只准备了代码、测试与文档；
-> `versionName` / `versionCode` 仍是 `2.0.0` / `4`，**未改版本号、未签发布包、未生成/填写发布 APK 的名称、大小与 SHA-256**。
-> 这些由 lead 在发布时决定并补齐。详细并入记录见
+> 发布：2026-12-26（git tag `v2.1.0`）。详细并入记录见
 > [`docs/GPT_2026_12_26_INTEGRATION.md`](../GPT_2026_12_26_INTEGRATION.md)。
+
+## 安装
+
+| 文件 | 大小 | SHA-256 |
+|---|---:|---|
+| `liveTTS-android-2.1.0-full.apk` | 229,156,210 B（218.54 MB） | `e6df8bb55f112ec01b2e5fe2af962e88e0f1dafc9ff06514a798830df9b7429e` |
+
+- 包名 `com.livetts.android` · versionName `2.1.0` · versionCode `5` · minSdk 26 · targetSdk 36
+- 签名证书 SHA-256 `93472e06a46509b6762ff995ecdd008d3a81585859e26f54b1ee9b39fe436635`（与 v1.0.1 / v2.0.0 相同，可直接覆盖升级）
+- 安装包内含构建时从鸿蒙工程同步的 Live2D 前端库、VITS ONNX、G2P 词典，以及多引擎引擎文件（`assets/character/*`）。
+  仍不含角色卡、GGUF 模型、角色素材。
+- 覆盖安装即可保留数据；无需卸载。
 
 本次版本把 GPT 开发线（分支 `android/harmony-ui` 的 `5369ff5` + `24d4099`，
 基于旧 v1.0.1 线）中**主库还没有的新能力**移植进 v2.0.0 主库；主库原有的合规/引导、记忆/日记、主动关怀、
@@ -84,6 +94,7 @@ CardStore 的 `.bound` 外观 zip 绑定与「v3 禁止卡内 Live2D」策略、
 - APK 抽查：`assets/character/*` 四个文件、`drawable-nodpi-v4` 三个图标、`lib/arm64-v8a/libmindspore*.so` 均在；
   无 `lib/x86_64/libmindspore*.so`。
 - 无新增 Kotlin 编译警告（输出中的警告均为基线已有）。
+- 发布复核（lead）：重新运行 `gradlew test` → 1098 项 / 0 失败 / 2 跳过；`assembleDebug` 与 `assembleRelease` 均 BUILD SUCCESSFUL；release APK 见本文件顶部「安装」。
 - `node --check app/src/main/assets/character/scene.js` 通过；`node scripts/check-avatars.cjs` 输出
   `GltfAdapter OK` / `SpineAdapter OK`；对设备备份中的真实 PMX（`HK416_V081.pmx`）追加 `PmxAdapter OK`
   （仅 Node 无头解析，不渲染画面）。
@@ -98,17 +109,16 @@ CardStore 的 `.bound` 外观 zip 绑定与「v3 禁止卡内 Live2D」策略、
 
 ## 升级 / 兼容注意
 
-- 仍是单 APK，包名 `com.livetts.android` 不变；版本号待 lead 提升。与 v2.0.0 同签名覆盖安装可保留数据（发布包签名以 lead 的发布流程为准）。
+- 仍是单 APK，包名 `com.livetts.android` 不变；版本 2.1.0 / versionCode 5。与 v2.0.0 同签名，覆盖安装可保留数据。
 - 已有角色卡、Live2D 库与绑定、记忆/日记、提醒、云端配置不受影响；卡内 Live2D、外置模型库、`AvatarLoader` 行为保持。
 - 带 `contents.anim.type = pmx/gltf/glb/spine` 且模型文件在卡内的卡会从「无外观 / 外置 Live2D」改为走场景页渲染
   （卡内 Live2D 若同时存在仍优先）。回退到旧版时这类卡会回到旧行为（忽略 `contents.anim`）。
 - x86_64 模拟器/设备不会加载 MindSpore，卡内语音自动回退内置 ONNX 语音。
 
-## 发布前检查清单（lead）
+## 发布前检查 / 已知未验证
 
-- [ ] 决定版本号并更新 `app/build.gradle.kts` 的 `versionName` / `versionCode`（本分支未改）。
-- [ ] 真机验收：PMX / glTF / GLB / Spine 渲染与贴图、触摸分区、切卡重建与返回、口型、气泡显示时长与隐藏、
-      「AI 生成」标识、卡内 `.ms` 播放、不兼容 `.ms` / x86_64 回退提示、SpeechInput 在线同意与超时、模型切换失败回滚。
-- [ ] 复核并补登 MindSpore Lite 与 `assets/character/*` 的第三方/来源许可（`THIRD_PARTY_NOTICES.md`、`OPENSOURCE_COMPLIANCE.md`）。
-- [ ] 构建发布包、填写 APK 文件名 / 大小 / SHA-256 / 签名证书，替换本文件顶部的草稿说明。
-- [ ] 视验收结果决定是否把 `Live2DModelsScreen` 对场景卡的绑定入口禁用/标注（当前允许选择但不会生效）。
+- [x] 版本号 `2.1.0` / versionCode `5`；发布包与签名见「安装」。
+- [x] 单测 1098 项 / 0 失败 / 2 跳过；`assembleDebug`、`assembleRelease` 构建成功；`scripts/check-avatars.cjs`、`scripts/check-scene-bubble.cjs` 离线校验通过。
+- [ ] **真机验收（尚未做）**：PMX / glTF / GLB / Spine 渲染与贴图、触摸分区、切卡重建与返回、口型、气泡显示时长与隐藏、「AI 生成」标识、卡内 `.ms` 播放、不兼容 `.ms` / x86_64 回退提示、SpeechInput 在线同意与超时、模型切换失败回滚。
+- [x] 已在 `docs/release/THIRD_PARTY_NOTICES.md` 补登 MindSpore Lite 与 `assets/character/*`；正式分发前仍请复核 MindSpore Lite AAR 的许可/再分发条款。
+- [ ] `Live2DModelsScreen` 对场景卡的绑定入口当前仍允许选择但不会生效（待后续 UI 禁用/标注）。

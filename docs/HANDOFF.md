@@ -1,9 +1,11 @@
 # 交接说明（给下一个人）
 
+> **2026-12-26：v2.1.0 已发布**（并入 GPT 2026-12-26 分支：卡内 MindSpore `.ms` 语音、PMX/glTF/GLB/Spine 多引擎渲染、图标与小项修复；
+> 详见 [docs/release/RELEASE_NOTES_v2.1.0.md](release/RELEASE_NOTES_v2.1.0.md) 与 [docs/GPT_2026_12_26_INTEGRATION.md](GPT_2026_12_26_INTEGRATION.md)）。
 > **2026-12-24：v2.0.0 已发布（对齐鸿蒙 2.0.1）**。本文件里的「286 用例」「1.0.x」「62 个提交」等
 > 是第一版交接时的快照；当前状态请以 [README](../README.md)、
 > [docs/release/RELEASE_NOTES_v2.0.0.md](release/RELEASE_NOTES_v2.0.0.md) 为准。
-> 当前单元测试 **1070 项（535×2）/ 0 失败 / 2 跳过**。2.0.0 各批次实现说明：
+> 当前单元测试 **1098 项（549×2）/ 0 失败 / 2 跳过**（v2.1.0）。2.0.0 各批次实现说明：
 > [合规与引导](COMPLIANCE_AND_ONBOARDING.md) · [人格与能力开关](CAPABILITIES_AND_PERSONA.md) ·
 > [气泡同步](BUBBLE_TTS_ANDROID.md) · [外置 Live2D 库](LIVE2D_LIBRARY_AND_BINDINGS.md) ·
 > 云端/记忆/主动关怀见 release notes。

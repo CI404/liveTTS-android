@@ -34,6 +34,13 @@
 | 7 | **Kotlin / kotlinx.coroutines** | 见 Gradle | **Apache-2.0** | 语言与协程 | 同上 |
 | 8 | **Android Gradle Plugin / Gradle wrapper** | Gradle 8.11.1（见 `tools\gradle-8.11.1-bin.zip`） | **Apache-2.0** | 构建 | 仅在构建期使用，不进 APK |
 
+**2.1.0 新增（2026-12-26，并入 GPT 分支）**
+
+| 组件 | 版本 | 许可 | 用途 | 声明义务 |
+|---|---|---|---|---|
+| **MindSpore Lite**（`app/libs/mindspore-lite-2.6.0.aar`，arm64-v8a / armeabi-v7a 原生库） | 2.6.0 | Apache-2.0（MindSpore 项目；**发布前请复核 AAR 的许可/再分发条款**） | 角色卡内 `.ms` 语音（text2dur / mel2wav） | 保留版权与 Apache-2.0 全文；来源 <https://www.mindspore.cn/lite/docs/en/r2.6.0/use/downloads.html>；AAR SHA-256 `466B66DD54D36C4CA025C695D69263AE6AF0191654CFE95C668CEEF7CD6CC21F` |
+| **liveTTS 鸿蒙渲染引擎**（`app/src/main/assets/character/engine.bundle.js`、`pmx.html`） | 与鸿蒙 2.0.1 工程同步 | 本项目自研代码（Apache-2.0，同本仓库） | PMX / glTF / GLB / Spine 场景渲染 | 仅引擎代码，不含角色素材；随仓库代码许可 |
+
 ### 1.2 运行时调用的服务（不是分发，但必须署名）
 
 | # | 服务 | 许可 | 用途 | 声明义务 |
