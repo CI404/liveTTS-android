@@ -5,7 +5,7 @@
 > 这些由 lead 在发布时决定并补齐。详细并入记录见
 > [`docs/GPT_2026_12_26_INTEGRATION.md`](../GPT_2026_12_26_INTEGRATION.md)。
 
-本次版本把 GPT 开发线（`E:\workspace\LiveTTS-Android`，分支 `android/harmony-ui` 的 `5369ff5` + `24d4099`，
+本次版本把 GPT 开发线（分支 `android/harmony-ui` 的 `5369ff5` + `24d4099`，
 基于旧 v1.0.1 线）中**主库还没有的新能力**移植进 v2.0.0 主库；主库原有的合规/引导、记忆/日记、主动关怀、
 自然语言提醒、云端对话与联网工具、人格编辑/能力总览/三开关、气泡同步、外置 Live2D 模型库+绑定、双语 G2P 全部保留。
 两条历史无关，因此是逐项移植而非 git merge。
@@ -77,7 +77,7 @@ CardStore 的 `.bound` 外观 zip 绑定与「v3 禁止卡内 Live2D」策略、
 - `gradlew test --console=plain`：**每变体 549 项 / 0 失败 / 0 错误 / 1 跳过（debug 与 release 各 1，共 2 跳过）**，
   合计 1098 项；基线为每变体 535 项（合计 1070）。新增 14 个测试方法：
   `CardVoiceDirTest`（5）、`G2PLoadCardTest`（6）、`CardManifestTest` +1、`CardSceneAvatarTest`（2）。
-- `gradlew assembleDebug -PlivettsSourceRoot=E:/liveTTS --console=plain`：**BUILD SUCCESSFUL**；
+- `gradlew assembleDebug -PlivettsSourceRoot=<鸿蒙 2.0.1 工程> --console=plain`：**BUILD SUCCESSFUL**；
   `app/build/outputs/apk/debug/app-debug.apk` 269,516,401 B（257.03 MiB），
   SHA-256 `168048366340F54AB6A7F5FC82DC4443539E44E0310C463CAFD5F2A234732718`
   （本机 debug 签名，**不是发布包**，仅用于本次构建复核）。

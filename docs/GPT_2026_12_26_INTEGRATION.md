@@ -8,12 +8,12 @@
 
 | 项 | 值 |
 |---|---|
-| 来源仓库（只读参考） | `E:\workspace\LiveTTS-Android`，分支 `android/harmony-ui` |
+| 来源分支（只读参考） | GPT 开发工作副本的分支 `android/harmony-ui`（旧 v1.0.1 线） |
 | 来源提交 | `5369ff5`（Rework Android character, chat and library screens and harden local imports and speech lifecycle）+ `24d4099`（Integrate Android avatar backends, card voices, optional cloud dialogue and per-character companion settings） |
 | 来源基线 | `e32ce48`（旧开发树，接近旧 v1.0.1；与主库历史无关） |
-| 主库 | `E:\repos\liveTTS-android`，`main` `de722e5`（v2.0.0，已对齐鸿蒙 2.0.1 的合规/引导、记忆/日记、主动关怀、NL 提醒、云端 LLM+工具、人格编辑、能力总览、三开关、气泡同步、外置 Live2D 库+bindings、双语 G2P 等） |
+| 主库 | liveTTS-android 仓库 `main` `de722e5`（v2.0.0，已对齐鸿蒙 2.0.1 的合规/引导、记忆/日记、主动关怀、NL 提醒、云端 LLM+工具、人格编辑、能力总览、三开关、气泡同步、外置 Live2D 库+bindings、双语 G2P 等） |
 | 工作分支 | `integrate/gpt-2026-12-26` |
-| 方式 | 两条 git 历史无关，**不是 git merge**。按能力逐项移植 GPT 独有的新能力，主库现有模块全部保留；`E:\workspace\LiveTTS-Android`、`E:\liveTTS`、`E:\liveTTS-Android` 均未改动（只读参考/取资产） |
+| 方式 | 两条 git 历史无关，**不是 git merge**。按能力逐项移植 GPT 独有的新能力，主库现有模块全部保留；来源分支、鸿蒙 2.0.1 工程、旧 Android 开发树均未改动（只读参考/取资产） |
 
 分支上的提交（按时间顺序）：
 
@@ -34,7 +34,7 @@
 
 - `app/libs/mindspore-lite-2.6.0.aar`（4,760,360 B），`app/build.gradle.kts` 里一行
   `implementation(files("libs/mindspore-lite-2.6.0.aar"))`；未改 GPT 的 snapshot/资产 staging 逻辑
-  （主库仍从 `-PlivettsSourceRoot=E:/liveTTS` 取内置 ONNX/G2P 资产）。
+  （主库仍从 `-PlivettsSourceRoot=<鸿蒙 2.0.1 工程>` 取内置 ONNX/G2P 资产）。
 - AAR 来源：MindSpore Lite 2.6.0 Android 包，下载页
   <https://www.mindspore.cn/lite/docs/en/r2.6.0/use/downloads.html>。
   - 原始包 SHA-256：`b6157014e0c74b49754f88f2574f9956ff3e3eb33f2cc18af58fbd3b4f2b81fc`
@@ -260,7 +260,7 @@
 - `node --check app/src/main/assets/character/scene.js` → 通过。
 - `node scripts/check-avatars.cjs` → `GltfAdapter OK`、`SpineAdapter OK`（无头合成 glTF/Spine 样本走
   `init/load/resize/update/dispose`）。
-- `node scripts/check-avatars.cjs "E:\liveTTS\_device_backup\20261219\files\cards\pmx_hk416_v3\pmx\HK416_V081.pmx"`
+- `node scripts/check-avatars.cjs <实卡 PMX 路径>`
   （设备备份里的真实 PMX，3,741,230 B，只读）→ `GltfAdapter OK`、`SpineAdapter OK`、`PmxAdapter OK`：
   **仅解析/逻辑更新通过，不涉及 WebView / WebGL / 贴图 / 画面**。
 - `node scripts/check-scene-bubble.cjs`（本次新增的离线校验脚本，Node `vm` + 最小 DOM/stub 适配器，跑的是真实的
@@ -289,7 +289,7 @@
 | `CharacterOverlay.kt`、`SettingsScreen.kt`、`LibraryPanels.kt`、`CompanionPanel.kt`（新 UI 重构） | 与主库 UI 冲突；主库保留自己的 `MainActivity`/`Companion`/`SettingsScreen`/能力总览/人格编辑/合规页面（已对齐鸿蒙 2.0.1 的合规闸门、引导页、法律全文、首次 AI 语音提示、气泡状态机等，GPT 的新 UI 没有这些或更少）。 |
 | `core/Companion.kt`、`core/Dialogue.kt`、`core/CloudChat.kt`、`core/LocalImports.kt` | 主库已有更完整的对应模块：记忆/日记/关系状态（`core/memory`）、主动关怀（`core/proactive`）、云端 LLM（OpenAI 兼容端点 + Keystore 存密钥 + 同意/门控/SSE/取消/超时 + 联网智能工具）、本地模型导入（`LlmSession`）等。GPT 的是较简化的另一份实现，不重复引入。 |
 | GPT 的 `MainActivity.kt` / `ChatScreen.kt` / `ConversationController.kt` 整体重写 | 主库版本包含更多 2.0.0 功能（合规闸门、云端工具、记忆注入、气泡同步、静音/触摸/启动恢复三开关、首启引导等）。只**逐段**移植 CardVoice 接线、场景 `key` 重建、`applyRenderMode(force)`；未采用 GPT 的 `submit(): Boolean` 签名、`greet()`、`CloudChat` 分支等。 |
-| GPT 的 `app/build.gradle.kts` snapshot / `assets-link` 逻辑 | 主库仍从 `-PlivettsSourceRoot=E:/liveTTS` 取 web/ONNX/G2P 资产（主库自己的 staging 正常工作），只新增一行本地 AAR 依赖；不引入第二套资产回退规则。 |
+| GPT 的 `app/build.gradle.kts` snapshot / `assets-link` 逻辑 | 主库仍从 `-PlivettsSourceRoot=<鸿蒙 2.0.1 工程>` 取 web/ONNX/G2P 资产（主库自己的 staging 正常工作），只新增一行本地 AAR 依赖；不引入第二套资产回退规则。 |
 | GPT `CardStore` 的 `.bound/entry.txt` 外观 zip 绑定、`import` 的 `.bound`/v3 模型拦截、`LocalImports.replaceDirectory`、清单大小/路径加固、`list(only)`、`importUri` 临时文件改造等 | 主库已有更完整的外置 Live2D 模型库 + 卡↔模型绑定机制（`core/live2d`、`AvatarLibrary`/`AvatarLoader`、`bindings.json`/`forCard.txt`）；GPT 的 `.bound` 是另一套并存的绑定方案，合并会打架，故不采纳。主库 CardStore 的导入/路径安全逻辑维持现状（本次仅新增语音目录与场景外观的类型/路径解析校验）。 |
 | 「v3 卡禁止卡内 Live2D」策略 | 与主库行为冲突。主库允许卡内 Live2D 且优先级最高（卡内嵌 > 绑定外置 > 无）；本次保留。v3 若同时声明 `live2d` 与 `anim(PMX)`，仍按卡内 Live2D 渲染。 |
 | GPT `strings.xml` 的 `app_name` 改为 `LiveTTS` | 非本次范围；应用名由发布方决定，保持主库 `liveTTS Android`。 |
@@ -307,7 +307,7 @@
 
 ## 4. 验证记录
 
-环境：`JAVA_HOME=E:\liveTTS-Android\jdk\jdk-21`，工作目录 `E:\repos\liveTTS-android`，`integrate/gpt-2026-12-26`
+环境：JDK 21、主库仓库 `integrate/gpt-2026-12-26` 分支
 （`6992bd2` / `3bfc408` 之后执行；文档改动不影响构建产物）。无 adb、无真机、无模拟器、无真实网络请求；所有 Gradle 依赖
 均来自本机缓存（未新增下载依赖；唯一新增是仓库内本地 AAR）。
 
@@ -316,7 +316,7 @@
 | 基线（改动前 `gradlew test`） | 每变体 535 项，合计 1070；0 失败；debug/release 各 1 跳过（共 2） |
 | `gradlew test --console=plain`（最终） | **每变体 549 项（42 个测试类），合计 1098 项；0 失败；0 错误；debug/release 各 1 跳过（共 2）**。较基线 +14 个测试方法（`CardVoiceDirTest` 5、`G2PLoadCardTest` 6、`CardManifestTest` +1、`CardSceneAvatarTest` 2） |
 | 新增测试是否全绿 | 是（`CardVoiceDirTest`、`G2PLoadCardTest`、`CardManifestTest`、`CardSceneAvatarTest` 均通过） |
-| `gradlew assembleDebug -PlivettsSourceRoot=E:/liveTTS --console=plain` | **BUILD SUCCESSFUL**；产物 `app/build/outputs/apk/debug/app-debug.apk`，269,516,401 B（257.03 MiB），SHA-256 `168048366340F54AB6A7F5FC82DC4443539E44E0310C463CAFD5F2A234732718`（本机 debug 签名，**不是发布包**，hash 仅供本次复核）。APK 内新增条目的实测体积：4 个 `lib/arm64-v8a/libmindspore*` 共 8,544,608 B（8.15 MiB，**未压缩存储**：`libmindspore-lite.so` 6,945,120 B + jni 137,040 B + train 两个 1,462,448 B）；`assets/character/*` 4 个文件未压缩 1,913,510 B、压缩后 670,816 B（0.64 MiB）。本次没有单独留档改动前的 debug APK 字节数；仓库 v2.0.0 发布包为 219,458,319 B，两者构建配置/签名/打包环境不同，不能直接相减当作增量。 |
+| `gradlew assembleDebug -PlivettsSourceRoot=<鸿蒙 2.0.1 工程> --console=plain` | **BUILD SUCCESSFUL**；产物 `app/build/outputs/apk/debug/app-debug.apk`，269,516,401 B（257.03 MiB），SHA-256 `168048366340F54AB6A7F5FC82DC4443539E44E0310C463CAFD5F2A234732718`（本机 debug 签名，**不是发布包**，hash 仅供本次复核）。APK 内新增条目的实测体积：4 个 `lib/arm64-v8a/libmindspore*` 共 8,544,608 B（8.15 MiB，**未压缩存储**：`libmindspore-lite.so` 6,945,120 B + jni 137,040 B + train 两个 1,462,448 B）；`assets/character/*` 4 个文件未压缩 1,913,510 B、压缩后 670,816 B（0.64 MiB）。本次没有单独留档改动前的 debug APK 字节数；仓库 v2.0.0 发布包为 219,458,319 B，两者构建配置/签名/打包环境不同，不能直接相减当作增量。 |
 | APK 内容抽查 | `assets/character/{engine.bundle.js,pmx.html,scene.html,scene.js}` 均在；`res/drawable-nodpi-v4/{app_icon,icon_chat,icon_model}.png` 在；`lib/arm64-v8a/libmindspore-lite*.so`、`lib/arm64-v8a/libonnxruntime*.so` 在；**没有** `lib/x86_64/libmindspore-lite*.so`（x86_64 只有 onnxruntime/llama/androidx） |
 | 编译警告 | `test`/`assembleDebug` 编译输出里的 Kotlin 警告全部是基线已有的（`LlmSession.kt:401/407` `!!`、`SpeechInput.kt:304` `!!`、`MainActivity.kt:1353` `Callbacks.listening` 参数名、`ConversationController.kt:1713` `Object()`、`OnnxTts.kt:468` 多余 cast）；本次新增/修改的代码未引入新警告 |
 | `node --check scene.js` | 通过 |
@@ -369,8 +369,7 @@
 11. 场景卡加载的 `__images__` 清单是全卡目录递归扫描图片扩展名（可能包含与模型无关的图片，如头像/表情图）；只影响贴图
     集合大小，不构成安全问题（仍限制在卡目录内且 URL 只读当前卡）。若某卡目录很大，首次加载会有一次遍历成本。
 
-**未做（范围外）**：版本号 / APK 发布 / 签名由 lead 决定；没有改 `versionName`/`versionCode`；没有改
-`E:\workspace\LiveTTS-Android`、`E:\liveTTS`、`E:\liveTTS-Android`；没有 push。
+**未做（范围外）**：版本号 / APK 发布 / 签名由 lead 决定；没有改 `versionName`/`versionCode`；没有改来源分支 / 鸿蒙 2.0.1 工程 / 旧 Android 开发树；没有 push。
 
 ---
 
