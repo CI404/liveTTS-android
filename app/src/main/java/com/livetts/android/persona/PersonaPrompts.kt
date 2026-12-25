@@ -44,16 +44,17 @@ package com.livetts.android.persona
  * 产出的 token 序列与鸿蒙完全一致，模型无法区分二者，所以不违反那条约束。
  *
  * ---------------------------------------------------------------------------
- * 2.0 去角色化（对齐鸿蒙 2.0.1）
+ * 已知偏差（详见 docs/persona/A11-NOTES.md）
  * ---------------------------------------------------------------------------
- * 1. [DEFAULT_PROMPT] 改为中性默认人格（不含任何角色名，与鸿蒙 `PersonaEngine.DEFAULT_PROMPT`
- *    逐字一致：`あなたは親切で簡潔な会話相手。` + 原格式行 + `/no_think`）。
- * 2. 旧版按 `system == DEFAULT_PROMPT` 在「内置角色示例 / 中性示例」间切换的分支与角色化
- *    示例常量已删除；[buildFewshot] 现在**恒返回** [FEWSHOT_NEUTRAL]（全应用只有一份示例）。
- *    用户导入的角色卡（`persona.txt`）仍按原样进 system，不受影响。
- * 3. `BILINGUAL_RULE` 在 PORT 里是**空字符串的死代码**（§13 表 #3），这里保留成 `""`
- *    只为「别去这个常量里找格式约束」：格式约束在 [DEFAULT_PROMPT] 与卡内 `persona.txt` 里。
- *    **它必须一直是空的。**
+ * 1. `FEWSHOT_HK416` 里的「遅」用 U+9045（正字）。PORT §2.1 记录鸿蒙侧原文是错字
+ *    「遄」U+9044，但 2026-12-12 复核工作副本
+ *    （`PersonaEngine.ets:177`，U+3075 U+3093 U+3001 **U+9045** U+3044 U+308F）
+ *    已经是正确的「遅」——鸿蒙侧自己修好了。这里同样是 U+9045，
+ *    与 PORT 的「用正字」要求一致，也与当前鸿蒙源码一致。
+ * 2. `BILINGUAL_RULE` 在 PORT 里是**空字符串的死代码**（§13 表 #3）。2026-12-12 复核当前
+ *    鸿蒙工作副本，这个常量已被整段删除（`grep BILINGUAL_RULE` 全仓 0 命中）。
+ *    这里保留成 `""` 只为「别去这个常量里找格式约束」：格式约束在 [DEFAULT_PROMPT]
+ *    与卡内 `persona.txt` 里。**它必须一直是空的。**
  */
 object PersonaPrompts {
 
@@ -73,25 +74,14 @@ object PersonaPrompts {
     const val NO_THINK: String = "/no_think"
 
     /**
-     * 内置默认人格（2.0 中性版，与鸿蒙 2.0.1 `PersonaEngine.DEFAULT_PROMPT` 逐字一致）。
-     * 三行，**第 3 行没有结尾换行**。
+     * 内置默认人格（PORT §1.1，逐字）。三行，**第 3 行没有结尾换行**。
      *
-     * 只描述通用对话风格与输出格式，不写任何角色名 / 角色口癖；上架版不内置任何角色。
      * 长度是实测调出来的：prefill 的时间与 prompt 长度成正比（约 17~39 ms/token），
      * 这段每多 10 token 就多 170~390 ms。
      */
-    const val DEFAULT_PROMPT: String = "あなたは親切で簡潔な会話相手。\n" +
+    const val DEFAULT_PROMPT: String = "あなたはHK416。ツンデレ。\n" +
         "「日本語|||簡体字中国語」の1行のみ。右は漢字、動作描写禁止。\n" +
         "/no_think"
-
-    /**
-     * 内置中性人格的「人设正文」：`あなたは親切で簡潔な会話相手。`
-     *
-     * 与 [DEFAULT_PROMPT] 第一行逐字相同。本地默认分支（ConversationController）把它作为人设本体，
-     * 双语格式 / `/no_think` / 防幻觉规则由 FORMAT_RULES 等程序段另行追加；人格编辑页在
-     * 「无卡人格且无 override」时预填的也是这句（= 实际生效的人设正文）。
-     */
-    const val NEUTRAL_PERSONA_BODY: String = "あなたは親切で簡潔な会話相手。"
 
     /**
      * few-shot 的用户侧（PORT §2.1，逐字）。
@@ -101,12 +91,24 @@ object PersonaPrompts {
     const val FEWSHOT_USER: String = "おはよう"
 
     /**
-     * 全应用唯一的中性 few-shot 示例（对齐鸿蒙 2.0.1）：只展示双语格式，不带角色语气。
+     * 卡片人格用的中性示例（PORT §2.1，逐字）：只展示双语格式，不带角色语气。
      *
-     * 为什么必须中性：默认人格已去角色化、卡片人格各不相同；角色化示例会与人格冲突，
-     * 模型会直接复读示例。warm 快照前缀与本轮 prompt 必须用同一份示例（[buildFewshot]）。
+     * 为什么必须中性：切到「元气偶像」卡却给傲娇示例时，人格与示例冲突，
+     * 模型会**直接复读示例**（实测 output 就是原文 `ふん、遅いわ。`）。
      */
     const val FEWSHOT_NEUTRAL: String = "おはよう。|||早上好。"
+
+    /**
+     * 内置默认人格（HK416）用的傲娇示例（PORT §2.1，逐字）。
+     *
+     * 字面复核（2026-12-12，逐码点）：
+     * U+3075 U+3093 U+3001 **U+9045** U+3044 U+308F U+3002 U+007C U+007C U+007C
+     * U+54FC U+FF0C U+6162 U+6B7B U+4E86 U+3002
+     *
+     * 「遅」= U+9045（正字）。鸿蒙旧版是错字「遄」U+9044，当前工作副本已修正，
+     * 这里与修正后的源码一致，**不是笔误**。
+     */
+    const val FEWSHOT_HK416: String = "ふん、遅いわ。|||哼，慢死了。"
 
     /**
      * 双语输出要求（PORT §13 表 #3 记录的历史常量）。
@@ -137,12 +139,15 @@ object PersonaPrompts {
     const val TAP_SHOULDER_USER: String = "（肩をつつかれた）"
 
     /**
-     * 取 few-shot 的 assistant 回复：对齐鸿蒙 2.0.1 `PersonaEngine.buildFewshot()`，
-     * **永远返回** [FEWSHOT_NEUTRAL]（旧版按 `system == DEFAULT_PROMPT` 分支的逻辑与角色化
-     * 示例常量已删除）。参数保留只为调用点兼容；传入任何人格（默认 / 卡片 / 空串）结果都相同。
+     * 按人格选 few-shot 的 assistant 回复（PORT §2.2，逐字移植
+     * `PersonaEngine.buildFewshot:185-189`）。
+     *
+     * 判据是**字符串全等**（不是「包含 HK416」）：只要卡里带了 `persona.txt`（哪怕内容
+     * 就是 DEFAULT_PROMPT 的复制），判据也会走中性分支 —— 这是鸿蒙侧的原行为，
+     * 移植时不要"顺手"改成宽松匹配（会影响模型语气，且与旧日志对不上）。
      */
-    @Suppress("UNUSED_PARAMETER")
-    fun buildFewshot(system: String = DEFAULT_PROMPT): String = FEWSHOT_NEUTRAL
+    fun buildFewshot(system: String): String =
+        if (system == DEFAULT_PROMPT) FEWSHOT_HK416 else FEWSHOT_NEUTRAL
 
     /**
      * few-shot 那两轮、接在 system 文本末尾的 ChatML 片段。
@@ -181,53 +186,18 @@ object PersonaPrompts {
         if (withFewshot) system + fewshotTurns(system) else system
 
     /**
-     * 本轮 user 消息里、紧贴用户输入之前的动态前缀（对齐鸿蒙
-     * `PersonaEngine.buildUserPrefix(context, memoryBlock, historyBlock)`）。
-     *
-     * 顺序固定：情境 → 关于用户的记忆 → 最近的对话；空段整段省略，全空返回空串
-     * （此时 [buildUser] 与旧版逐字节一致）。每段各占一行并以 `\n` 结尾，所以：
-     *
-     * ```
-     * (今は午後。)\n关于用户的记忆：\n- 用户喜欢猫\n最近的对话（仅作参考）：\n用户：你好 → 她：你好呀\n
-     * ```
-     *
-     * 为什么这些动态内容全部放 user 而不放 system：system + few-shot 是 Android
-     * warm KV 快照的边界（`LlamaNative` 按 system 指纹缓存），放进 system 会让每轮
-     * 都重建快照；放 user 前缀则只多 prefill 这一小段。记忆段 ≤150 字、历史段 ≤90 字，
-     * 合计估算 ≤300 token（见 `MemoryPrompt`），不会挤爆 2048 上下文。
-     */
-    fun buildUserPrefix(context: String = "", memoryBlock: String = "", historyBlock: String = ""): String =
-        buildString {
-            if (context.isNotEmpty()) {
-                append('(').append(context).append(')').append('\n')
-            }
-            if (memoryBlock.isNotEmpty()) {
-                append(memoryBlock).append('\n')
-            }
-            if (historyBlock.isNotEmpty()) {
-                append(historyBlock).append('\n')
-            }
-        }
-
-    /**
      * 交给 `LlamaNative.generate(system, user)` 的 **user** 文本（JNI 默认路径）。
      *
-     * 结构（PORT §2.4 + ASSISTANT_MEMORY §4.2）：`(情境)\n` + 记忆段 + 最近对话段 +
-     * 用户文本 + `/no_think`
+     * 结构（PORT §2.4，逐字节）：`(情境)\n` + 用户文本 + `/no_think`
      *  - 情境（时间/天气）跟着本轮输入走，**不进 system**：system 恒定才能被快照复用，
      *    每轮往 system 里塞时间等于每轮全量重算。
      *  - 括号是**半角** `()`，`context` 自身以 `。` 结尾，所以是 `(今は…見えない。)\n`。
-     *  - [memoryBlock] / [historyBlock] 来自 `MemoryStore` / `CardHistory`，空串不注入；
-     *    没有记忆和历史时输出与旧版逐字节相同。
      *  - `/no_think` **紧贴**用户文本，中间没有空格。
      */
-    fun buildUser(
-        userText: String,
-        context: String = "",
-        memoryBlock: String = "",
-        historyBlock: String = "",
-    ): String = buildString {
-        append(buildUserPrefix(context, memoryBlock, historyBlock))
+    fun buildUser(userText: String, context: String = ""): String = buildString {
+        if (context.isNotEmpty()) {
+            append('(').append(context).append(')').append('\n')
+        }
         append(userText)
         append(NO_THINK)
     }
@@ -244,8 +214,6 @@ object PersonaPrompts {
         userText: String,
         system: String = DEFAULT_PROMPT,
         context: String = "",
-        memoryBlock: String = "",
-        historyBlock: String = "",
     ): String = buildString {
         append(FEWSHOT_USER)
         append(IM_END).append('\n')
@@ -253,7 +221,7 @@ object PersonaPrompts {
         append(buildFewshot(system))
         append(IM_END).append('\n')
         append(IM_START).append("user\n")
-        append(buildUser(userText, context, memoryBlock, historyBlock))
+        append(buildUser(userText, context))
     }
 
     /**

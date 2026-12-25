@@ -50,7 +50,7 @@ Copyright 2026 <你的名字或组织>
 ## 3. 落地步骤（5 分钟）
 
 ```powershell
-Set-Location '<repo>'
+Set-Location 'E:\liveTTS-Android'
 
 # 1) 取官方正文（不要手打）
 Invoke-WebRequest -Uri 'https://www.apache.org/licenses/LICENSE-2.0.txt' -OutFile 'LICENSE'

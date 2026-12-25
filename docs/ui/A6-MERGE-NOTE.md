@@ -1,10 +1,10 @@
 # A6 Miuix 迁移 · 合并说明
 
-- 实验副本：`<repo>`（git 自建，基线 commit `f50378c`）
+- 实验副本：`E:\liveTTS-Android-miuix`（git 自建，基线 commit `f50378c`）
 - 成果提交：`eebd184`（feat(ui): 换用 Miuix 0.8.8 重写首页与提醒页）
-- 完整补丁：`<repo>\probe\patches\0001-feat-ui-Miuix-0.8.8-MIUI-HyperOS.patch`
+- 完整补丁：`E:\liveTTS-Android-miuix\probe\patches\0001-feat-ui-Miuix-0.8.8-MIUI-HyperOS.patch`
   （`git apply -R --check` 已通过，说明与 `eebd184` 完全一致）
-- APK：`<repo>\app\build\outputs\apk\debug\app-debug.apk`
+- APK：`E:\liveTTS-Android-miuix\app\build\outputs\apk\debug\app-debug.apk`
   （153,806,966 B / 146.68 MB，md5 D869B3F2A85508312B0992177A6073FD）
 
 ## 1. 为什么是 0.8.8，不是 0.9.x
@@ -72,7 +72,7 @@ Kotlin/Compose 插件也在现有仓库里）。
 4. 其余 5 个文件与 A7 的改动无重叠（`app/build.gradle.kts` 只需合并 `dependencies {}` 里那 2 行，
    A7 的 asset staging 在文件上半部分，互不影响）。
 
-## 5. 验证记录（副本 APK，模拟器 <emulator> / Android 13）
+## 5. 验证记录（副本 APK，模拟器 emulator-5554 / Android 13）
 
 - `assembleDebug`：BUILD SUCCESSFUL（首轮冷构建 68.9s，增量 2-4s），APK 153,806,966 B。
 - 首页/提醒页截图：`probe/shots/a6-home.png`、`probe/shots/a6-reminder.png`（均非白屏，Miuix 暗色生效）。

@@ -25,7 +25,7 @@ import kotlin.math.abs
  *  - [runEndToEndNoAudio] additionally exercises the whole TtsEngine path with
  *    noise_scale=0 and checks the deterministic PCM statistics. Still no playback.
  *
- * Reference input: <assets-dir>\vits\onnx\v2\v2_io.npz `x`, 67 ids for the
+ * Reference input: E:\liveTTS\vits\onnx\v2\v2_io.npz `x`, 67 ids for the
  * 33 phonemes "ʃI↑ki↓kaN, jɯ↓Nbiga de↑kima↓ʃIta." (T=67, Y=212, 54272 samples).
  * NOTE that this vector contains two space tokens (id 51) because it was produced
  * by pyopenjtalk for the exporter, not by G2P.ets. It is used here precisely
@@ -38,7 +38,7 @@ object TtsSelfTest {
         override fun toString(): String = (if (ok) "OK   " else "FAIL ") + name + "  " + detail
     }
 
-    // ids from <assets-dir>\vits\onnx\v2\v2_io.npz `x` (the exporter's own input).
+    // ids from E:\liveTTS\vits\onnx\v2\v2_io.npz `x` (the exporter's own input).
     private val REFERENCE_IDS = intArrayOf(
         0, 38, 0, 10, 0, 50, 0, 24, 0, 22, 0, 49, 0, 24, 0, 15, 0, 11, 0, 1, 0, 51,
         0, 23, 0, 41, 0, 49, 0, 11, 0, 16, 0, 22, 0, 20, 0, 15, 0, 51, 0, 17, 0, 18,

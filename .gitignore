@@ -1,69 +1,84 @@
-# ---- 构建产物 ----
+﻿# ============================================================
+# liveTTS-Android .gitignore
+#
+# 鍘熷垯锛氫粨搴撳彧鏀俱€屾簮鐮?+ 鏂囨。 + 閰嶇疆銆嶃€?# 涓嬪垪鍐呭涓€寰嬩笉鍏ュ簱 鈥斺€?瀹冧滑瑕佷箞鍙鐜颁笅杞斤紝瑕佷箞鍚涓夋柟鏉冨埄锛?# 瑕佷箞浣撶Н瓒?GitHub 鍗曟枃浠?100 MiB 纭笂闄愶紙瓒呬簡 push 浼氱洿鎺ュけ璐ワ級銆?# 璇﹁ docs/release/REPO_CONTENTS.md銆?# ============================================================
+
+# ---- 鏋勫缓浜х墿 ----
 build/
 .gradle/
 local.properties
 *.apk
 *.aab
+*.ap_
+*.dex
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.so
+!app/src/main/jniLibs/**
 captures/
 .cxx/
 
-# ---- 本机工具链（体积大、可重下，绝不入库）----
-jdk/
+# ---- 鏈満宸ュ叿閾撅紙浣撶Н澶с€佸彲瀹樼綉閲嶄笅锛岀粷涓嶅叆搴擄級----
 tools/
+jdk/
 *.zip
 *.7z
 *.tar.gz
+*.tgz
 *.parts/
+**/.parts/
 ndk/
+cmake/
+*.msi
 
-# ---- 第三方权利资产（不可再分发）----
-# Live2D Cubism SDK（专有许可）
+# ---- NDK / Gradle 涓嬭浇缂撳瓨 ----
+.android/
+ndk-cache/
+gradle-dist/
+
+# ---- 澶ц祫浜э紙鐢?Gradle sourceSets 鎸傝浇锛屼笉鍏ュ簱锛?---
+assets-link/**
+app/src/main/assets/web/
+app/src/main/assets/onnx/
+app/src/main/assets/models/
+
+# ---- 绗笁鏂规潈鍒╄祫浜э紙涓嶅彲鍒嗗彂锛?---
+# Live2D Cubism SDK锛堜笓鏈夎鍙紝绂佹鍐嶅垎鍙戯級
 live2dcubismcore.min.js
 cubism4.min.js
-model_data.js
-# 角色素材
+# 銆婂皯濂冲墠绾裤€婬K416 娲剧敓璧勪骇锛圠ive2D 妯″瀷 / 璇煶 / 鍗″寘锛?model_data.js
 *.lcard
 *.moc3
 *.ms
-# 模型权重
+
+# ---- 妯″瀷鏉冮噸锛圙B 绾э紝鐢ㄦ埛鑷锛?---
 *.gguf
 *.onnx
+*.bin
 
-# ---- 运行时资产挂载点（由构建脚本从本地目录同步，不入库）----
-app/src/main/assets/web/
-app/src/main/assets/onnx/
-app/src/main/assets/vits/
-app/src/main/assets/models/
-assets-link/
+# ---- IDE ----
+.idea/
+*.iml
+.DS_Store
+.vscode/
 
-# ---- 预编译 JNI 例外：libllama_jni.so 入库，方便不装 NDK 也能构建 ----
-!app/src/main/jniLibs/**
-!app/src/main/jniLibs/**/*.so
-
-# ---- 本地实验区 ----
+# ---- 瀛愰」鐩复鏃跺尯 ----
 probe/.venv/
 probe/.pylibs/
 probe/out/
 native/llama.cpp/
+
+# ---- 鏃ュ織涓庝复鏃?----
+*.log
 scripts/logs/
-scripts/artifacts/
-
-# ---- IDE / OS ----
-.idea/
-*.iml
-.DS_Store
-Thumbs.db
-desktop.ini
-.vscode/
-
-# ---- 临时 ----
 *.tmp
 *.bak
-*.log
 
-# ---- 发布产物与签名密钥（绝不入库）----
-releases/
-dist/
+# UI dump 涓棿浜х墿锛堣皟璇曠敤锛屼笉鍏ュ簱锛?docs/ui/*.xml
+docs/ui/shots/*.xml
+
+# 发布签名密钥（只在本机备份，绝不入库）
+keystore/
 *.jks
-*.keystore
 PASSWORD.txt

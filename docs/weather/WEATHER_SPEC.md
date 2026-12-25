@@ -1,7 +1,7 @@
 # 天气功能规格（WEATHER SPEC）
 
 > 状态：P0 交付物（A5），2026-12-11
-> 依据：`docs\PLAN.md` §2.1（用户决定做天气）+ `<assets-dir>\KNOWLEDGE.md` §12（鸿蒙侧为什么放弃）。
+> 依据：`docs\PLAN.md` §2.1（用户决定做天气）+ `E:\liveTTS\KNOWLEDGE.md` §12（鸿蒙侧为什么放弃）。
 > 本文只定义**产品语义与接口形状**，不写 Android 实现代码（`app\` 归 A1/A4）。
 > 联网行为的约束见 `docs\network\NETWORK_POLICY.md`（NET-01 / NET-02）。
 
@@ -23,7 +23,7 @@
 4. **给 TTS 的日语里不许出现阿拉伯数字**（端侧 G2P 会把数字整个丢掉，实测 `0時11分。` -> `.`）。温度必须写成假名。
 5. **天气默认关**时也必须是完整可用的角色伴侣。
 
-> 注：任务书提到的 `<assets-dir>\entry\src\main\ets\services\WeatherService.ets`（含 `jaFromType`）
+> 注：任务书提到的 `E:\liveTTS\entry\src\main\ets\services\WeatherService.ets`（含 `jaFromType`）
 > **在现有工程里已不存在** —— 天气功能结案时整个服务被删除了，`IntentRouter.route()` 现在只有
 > 一个"看不见外面"的固定分支（`IntentRouter.ets` L157-168）。所以本文的映射表**不是照抄**，
 > 而是按 Open-Meteo 实际返回的 WMO 现象码重建的（§4），并沿用鸿蒙版的台词风格与硬规矩。

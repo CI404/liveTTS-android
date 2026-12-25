@@ -402,8 +402,6 @@ object SpeechInput {
         recognizer = r
         r.setRecognitionListener(object : RecognitionListener {
             private fun done() {
-                // 迟到的回调（旧识别器被替换 / 已 destroy / 重试切到新识别器）一律丢弃：
-                // 只认当前这次 begin 的识别器 r，避免旧会话把新会话的 cb 清掉或误报状态。
                 if (recognizer !== r) return
                 recognizer = null
                 cb = null
@@ -463,7 +461,6 @@ object SpeechInput {
                         SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
                     } catch (t: Throwable) {
                         Log.e(TAG, "[fallback] create cloud recognizer failed", t)
-                        // done() 已清空 cb：这里必须用本次 begin 的 callbacks。
                         callbacks.onError("端侧识别不可用，在线识别也启动失败：${t.message}", error)
                         return
                     }
@@ -519,20 +516,10 @@ object SpeechInput {
         Log.i(TAG, "stopListening")
         val owner = cb
         runCatching { r.stopListening() }.onFailure {
-            if (recognizer === r) {
-                destroy()
-                owner?.onState(false)
-                owner?.onError("停止识别失败，请重试", -1)
-            }
+            if (recognizer === r) { destroy(); owner?.onState(false); owner?.onError("停止识别失败，请重试", -1) }
         }
-        // 手动停止后系统识别器可能既不回调 onResults 也不回调 onError（真机见过卡住）：
-        // 8 秒后仍停留在同一个识别器上就销毁并如实报超时（不误伤已切换的新会话）。
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (recognizer === r) {
-                destroy()
-                owner?.onState(false)
-                owner?.onError("识别超时，请重试", -1)
-            }
+            if (recognizer === r) { destroy(); owner?.onState(false); owner?.onError("识别超时，请重试", -1) }
         }, 8000)
     }
 

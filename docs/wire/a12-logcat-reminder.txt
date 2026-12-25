@@ -1,0 +1,39 @@
+﻿12-11 17:21:21.458 I/LivettsShell( 3057): reminder sayProvider installed (model=state=NEW model=- mb=0 loadMs=0 loads=0 rss=-1 gen=false)
+12-11 17:21:21.491 I/LivettsShell( 3057): llama.cpp version = 1.1.0-dev
+12-11 17:21:21.491 I/LivettsShell( 3057): jni library = libllama_jni.so
+12-11 17:21:21.491 I/LivettsShell( 3057): abi = x86_64
+12-11 17:21:21.491 I/LivettsShell( 3057): device = unknown Android SDK built for x86_64
+12-11 17:21:21.491 I/LivettsShell( 3057): android = 13 (API 33)
+12-11 17:21:21.491 I/LivettsShell( 3057): backend = CPU : SSE3 = 1 | SSSE3 = 1 | LLAMAFILE = 1 | REPACK = 1 | 
+12-11 17:21:21.839 I/LivettsShell( 3057): character page opened: state=LOADING model=- mb=0 loadMs=0 loads=0 rss=-1 gen=false / TTS=未创建
+12-11 17:21:21.845 I/LivettsTts( 3057): G2P loaded: kana=110 accent=197 maxKeyLen=6
+12-11 17:21:21.850 I/LivettsLlm( 3057): scan /storage/emulated/0/Android/data/com.livetts.android/files/models: isDir=true canRead=true gguf=0
+12-11 17:21:21.850 I/LivettsLlm( 3057): scan /data/user/0/com.livetts.android/files/models: isDir=true canRead=true gguf=1
+12-11 17:21:21.850 I/LivettsLlm( 3057): model picked: /data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf (1280835840 B) of 1
+12-11 17:21:21.850 I/LivettsLlm( 3057): init: /data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf (1280835840 B)
+12-11 17:21:21.853 I/LlamaJni( 3057): init: model=/data/user/0/com.livetts.android/files/models/qwen3.5-2b-q4km.gguf size=1221.5MB n_ctx=2048 n_threads=4 n_batch=128 n_ubatch=256 n_outputs_max=1 flash_attn=on kv=Q8_0 repack=on warm=on
+12-11 17:21:21.905 I/LivettsTts( 3057): ONNX Runtime 1.32.0
+12-11 17:21:22.260 I/LivettsTts( 3057): session hk416.text2dur.onnx (26 MB) in 354 ms
+12-11 17:21:22.261 I/LivettsTts( 3057): text2dur input x INT64 shape=[1, -1] dims=[, T_text]
+12-11 17:21:22.261 I/LivettsTts( 3057): text2dur input x_lengths INT64 shape=[1] dims=[]
+12-11 17:21:22.261 I/LivettsTts( 3057): text2dur input sid INT64 shape=[1] dims=[]
+12-11 17:21:22.422 I/LlamaJni( 3057): model loaded: rss=1703MB (+1473MB) desc=qwen35 2B Q4_K - Medium
+12-11 17:21:22.478 I/LivettsTts( 3057): session hk416.mel2wav.onnx (88 MB) in 217 ms
+12-11 17:21:22.479 I/LivettsTts( 3057): mel2wav input z_p FLOAT shape=[1, 192, -1] dims=[, , T_mel]
+12-11 17:21:22.479 I/LivettsTts( 3057): mel2wav input y_mask FLOAT shape=[1, 1, -1] dims=[, , T_mel]
+12-11 17:21:22.479 I/LivettsTts( 3057): mel2wav input sid INT64 shape=[1] dims=[]
+12-11 17:21:22.479 I/LivettsTts( 3057): TTS sessions ready
+12-11 17:21:22.479 I/LivettsWire( 3057): TTS ready: create=9ms warmUp=631ms
+12-11 17:21:22.548 I/LlamaJni( 3057): context ready: kv=Q8_0 rss=1735MB
+12-11 17:21:22.548 I/LlamaJni( 3057): model info: qwen35 2B Q4_K - Medium | params=1.88B | file=1222MB | kv=Q8_0 | repack=on | threads=4 | warm=on
+12-11 17:21:22.548 I/LivettsLlm( 3057): model loaded: qwen3.5-2b-q4km.gguf in 698 ms info=qwen35 2B Q4_K - Medium | params=1.88B | file=1222MB | kv=Q8_0 | repack=on | threads=4 | warm=on rss=1735MB
+12-11 17:21:33.691 I/LivettsShell( 3057): debug: reminder line probe kind=morning
+12-11 17:21:33.697 I/LlamaJni( 3057): generate: promptTokens=115 maxTokens=30 chars=480
+12-11 17:21:42.802 I/LlamaJni( 3057): warm: built tokens=71 state=20667292 bytes (19.71MB) prefill=9093ms save=11ms rss=1826MB (+31MB)
+12-11 17:21:42.802 I/LlamaJni( 3057): generate: prefill path=build reused=71/115 new=44
+12-11 17:21:50.120 I/LivettsLlm( 3057): first token in 16424 ms
+12-11 17:22:46.942 I/LlamaJni( 3057): generate done: prefill=16391ms decode=4735ms/token first=16393ms n=13 prompt=115 reuse=71 total=73244ms rss=1830MB early=1 warm=build
+12-11 17:22:46.942 I/LlamaJni( 3057): generate raw output: <<<いいの、遅い。|||好，太晚了。(>>>
+12-11 17:22:46.942 I/LivettsLlm( 3057): generate done: err=none ms=73246 first=16424ms rss=1830MB stats=prefill=16391ms decode=4735ms/token first=16393ms n=13 prompt=115 reuse=71 total=73244ms rss=1830MB early=1 warm=build raw=<<<いいの、遅い。|||好，太晚了。(>>>
+12-11 17:22:47.008 I/LivettsShell( 3057): reminder line kind=morning ms=73312 content=<<<いいの、遅い。|||好，太晚了。>>>
+12-11 17:22:47.008 I/LivettsShell( 3057): reminder-line probe: kind=morning content=<<<いいの、遅い。|||好，太晚了。>>> source=已用当前人格生成

@@ -1,6 +1,6 @@
 # 真机基线（2026-12-12 首次真机实测）
 
-> 设备：**小米 15（<device-model>）** / HyperOS V816 / Android 16 (SDK 36) / arm64-v8a
+> 设备：**小米 15（24129PN74G）** / HyperOS V816 / Android 16 (SDK 36) / arm64-v8a
 > CPU：Snapdragon 8 Elite（2 大核 + 6 性能核）/ RAM：11.4 GB
 > 模型：`qwen3.5-4b-ud-q3kxl.gguf`（2,436,420,768 B / 2324 MB / Q3_K_XL）
 > 参数：`n_ctx=2048 n_batch=128 n_ubatch=256 n_outputs_max=1 kv=Q8_0 repack=off`
@@ -66,7 +66,7 @@ HyperSentinel: ->pid:18433, processName:"com.livetts.android",
 
 ## 3. 数据来源与复现
 
-- 拉取方式：`adb -s <device> exec-out run-as com.livetts.android cat files/tts-say.wav > x.wav`
+- 拉取方式：`adb -s 53abbb42 exec-out run-as com.livetts.android cat files/tts-say.wav > x.wav`
   （PowerShell 的 `>` 会写成 UTF-16 破坏 WAV，必须用 `cmd /c` 做二进制重定向）
 - 数值校验：`docs/tts/evidence/verify_wav.py`
 - 输入文字要在 App 里注入时，**必须先禁用输入法**（`ime disable <id>`），

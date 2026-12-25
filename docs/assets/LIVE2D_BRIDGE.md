@@ -1,10 +1,10 @@
 # LIVE2D_BRIDGE —— Live2D 层复用规格（Android 版）
 
-> 权威来源：渲染层 `<assets-dir>\entry\src\main\resources\rawfile\web\app.js`（686 行）
-> + 宿主侧 `<assets-dir>\entry\src\main\ets\pages\Index.ets`（2383 行）+ `services\Live2DLoader.ets`（204 行）
-> + 资产 `<assets-dir>\web\`（16.6 MB）。
+> 权威来源：渲染层 `E:\liveTTS\entry\src\main\resources\rawfile\web\app.js`（686 行）
+> + 宿主侧 `E:\liveTTS\entry\src\main\ets\pages\Index.ets`（2383 行）+ `services\Live2DLoader.ets`（204 行）
+> + 资产 `E:\liveTTS\web\`（16.6 MB）。
 >
-> **先看 §1：`<assets-dir>\web\app.js` 是旧版，不能直接拿来用。**
+> **先看 §1：`E:\liveTTS\web\app.js` 是旧版，不能直接拿来用。**
 
 ---
 
@@ -12,7 +12,7 @@
 
 ### 1.1 实测两组 web 目录的差异
 
-| 文件 | `<assets-dir>\web\` | `rawfile\web\` | 内容是否相同 |
+| 文件 | `E:\liveTTS\web\` | `rawfile\web\` | 内容是否相同 |
 |---|---|---|---|
 | `app.js` | **10,785 B / 324 行** | **27,150 B / 686 行** | **不同（web 是旧版）** |
 | `style.css` | 1,091 B | 1,238 B | **不同（web 缺双语气泡样式）** |
@@ -23,7 +23,7 @@
 | `lib/live2dcubismcore.min.js` | 207,155 B | 207,155 B | 相同 |
 | `live2d/hk416/**`（moc3 / model3 / physics3 / xklive / cc_*.cfg / texture_00.png / motions×11） | 18 个文件 | 同 18 个 | **逐个 sha256 相同** |
 
-`<assets-dir>\web\app.js`（324 行）**缺少**这些能力（对照 `rawfile` 版）：
+`E:\liveTTS\web\app.js`（324 行）**缺少**这些能力（对照 `rawfile` 版）：
 
 - `window.vits.reloadModel(dataUrl, hint)`（切卡换模型）
 - `window.vits.sayBi / sayAccum`（双语气泡 / 流式累积气泡）
@@ -37,8 +37,8 @@
 
 ```
 assets/web/index.html         ← 任一份（相同）
-assets/web/lib/*.js           ← <assets-dir>\web\lib\（相同）
-assets/web/live2d/hk416/**    ← <assets-dir>\web\live2d\hk416\（相同）
+assets/web/lib/*.js           ← E:\liveTTS\web\lib\（相同）
+assets/web/live2d/hk416/**    ← E:\liveTTS\web\live2d\hk416\（相同）
 assets/web/model_data.js      ← 任一份（相同，10.5 MB，可裁见 §5.3）
 assets/web/app.js             ← 必须用 rawfile\web\app.js（686 行）
 assets/web/style.css          ← 必须用 rawfile\web\style.css（含 .bubble-main/.bubble-sub）
@@ -537,7 +537,7 @@ A1 以**模拟器 x86_64** 作为主验证路径，下列差异必须在实现�
 | # | 文档/注释说 | 代码是 | 影响 |
 |---|---|---|---|
 | 1 | `app.js` 文件头注释：`网页 → ArkTS：vitsHost.onReady() / onTap(zone) / onModelEvent(name)` | `onModelEvent` **不存在**；实际 4 个方法 `onReady/onTap/onLongPress/onError`（`Index.ets:2038`） | 照注释在 Android 桥里加 `onModelEvent` 是白写；漏 `onLongPress` 则长按失效 |
-| 2 | `ASSET_MAP.md` §3：「原样放进 Android `assets/web/`」 | `<assets-dir>\web\app.js` 是 **324 行旧版**；权威是 `rawfile\web\app.js`（686 行） | 直接拷贝 → 切卡/口型/双语气泡全失效（§1） |
+| 2 | `ASSET_MAP.md` §3：「原样放进 Android `assets/web/`」 | `E:\liveTTS\web\app.js` 是 **324 行旧版**；权威是 `rawfile\web\app.js`（686 行） | 直接拷贝 → 切卡/口型/双语气泡全失效（§1） |
 | 3 | `app.js:590` 注释「用 beforeModelUpdate 钩子，保证在物理/动作计算之后覆盖」 | 实际用的是 `app.ticker.add(...)`，**且这段永远不执行**（§6.7） | 口型不动；注释描述的机制也不存在 |
 | 4 | `KNOWLEDGE.md:612`「ArkWeb 加载沙箱文件：`file://` 和 `resource://rawfile` 都不行，必须 data URL」 | 这是 **ArkWeb 的限制**，Android WebView **不成立**：`file:///android_asset/` 是标准用法 | 无脑照搬会多扛一次 12 MB 字符串（模式 A 可跑，但不是唯一解） |
 | 5 | `LCARD_FORMAT.md:364`「`app.js` 的 `reloadModel(dataUrl, hint)` 已支持第二参数，ArkTS 侧还没有调用方传它」 | ArkTS **已经传了**（`Index.ets:1881-1882`，hint 来自 `card.viewHint`） | 以为没接的人会重复接一遍 |

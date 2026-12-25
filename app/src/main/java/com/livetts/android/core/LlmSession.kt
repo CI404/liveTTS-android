@@ -407,8 +407,6 @@ object LlmSession {
                         modelName = if (rollbackOk) File(previousPath!!).name else target.name,
                         modelPath = if (rollbackOk) previousPath else null,
                         info = if (rollbackOk) info else "",
-                        // 回滚成功 = 原模型恢复 READY、可以继续生成：错误只作为提示（hint）显示，
-                        // 不占 error 字段（error != null 会让 UI / 生成门禁把 READY 当成不可用）。
                         error = if (rollbackOk) null else "切换失败: $err，恢复失败: $rollbackErr",
                         hint = if (rollbackOk) "新模型加载失败，已恢复原模型：$err" else "",
                         rssMb = rss,

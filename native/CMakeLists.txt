@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 # libllama_jni.so
 #
 # llama.cpp + ggml are compiled as STATIC libraries against the llama.cpp
-# source tree in the read-only HarmonyOS project (<assets-dir> is never written
+# source tree in the read-only HarmonyOS project (E:\liveTTS is never written
 # to), then linked into a single self-contained shared library so the APK only
 # has to ship one .so per ABI.
 #
@@ -14,7 +14,7 @@ cmake_minimum_required(VERSION 3.22)
 
 project(llama_jni C CXX)
 
-set(LLAMA_CPP_SRC "<assets-dir>/tools/llama.cpp" CACHE PATH "llama.cpp source tree")
+set(LLAMA_CPP_SRC "E:/liveTTS/tools/llama.cpp" CACHE PATH "llama.cpp source tree")
 
 if (NOT EXISTS "${LLAMA_CPP_SRC}/CMakeLists.txt")
     message(FATAL_ERROR "llama.cpp source not found at LLAMA_CPP_SRC=${LLAMA_CPP_SRC}")

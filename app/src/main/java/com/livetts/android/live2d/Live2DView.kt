@@ -52,7 +52,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import com.livetts.android.core.live2d.VirtualLive2D
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -63,7 +62,7 @@ enum class Live2DPhase { INIT, LOADING, READY, ERROR }
  * 用 Compose `AndroidView` 承载 Live2D 的 WebView。
  *
  * 页面：`file:///android_asset/live2d/index.html`（Android 侧薄入口页，脚本都指回 `assets/web/`）。
- * 资产：`assets/web/` 由 A1 的 `stageExternalAssets` 从**只读**的 `<assets-dir>` 打进来。
+ * 资产：`assets/web/` 由 A1 的 `stageExternalAssets` 从**只读**的 `E:\liveTTS` 打进来。
  *
  * 三条必须照做的时序（docs/assets/LIVE2D_BRIDGE.md §7）：
  *  1. `addJavascriptInterface(..., "vitsHost")` 必须在 `loadUrl` **之前**；
@@ -84,10 +83,6 @@ enum class Live2DPhase { INIT, LOADING, READY, ERROR }
  *   编排层 `setRenderPaused(true)` 完全暂停（保留最后一帧），把 CPU 让给 llama；
  *   非角色页同样暂停。低端机/省电可在设置里降到 45/30fps。
  *   首屏通过 URL 的 `?fps=` 生效，运行时用 `Live2DController.setTargetFps()` 切换。
- * @param scene 非 null = 多引擎场景外观（PMX / glTF / GLB / Spine 卡）：页面换成
- *   `assets/character/pmx.html` 或 `scene.html`，资源走 `https://livetts.card/<id>/...`
- *   虚拟域（`__images__` 返回卡内图片清单）；此时不探 `window.__probe`、不做 Live2D 口型自检。
- *   null = 原 Live2D 页面（卡内/外置模型由 [AvatarLoader] 经 `reloadModel*` 加载）。
  */
 @Composable
 fun Live2DView(
@@ -106,16 +101,10 @@ fun Live2DView(
     // 虚拟域 https://livetts.card/<id>/<相对路径> 交给下面的 shouldInterceptRequest 读盘。
     // 不需要 INTERNET 权限：这是 WebView 内部请求拦截，不发网络。
     val cardRoot = remember { java.io.File(context.filesDir, "cards") }
-    // 外置 Live2D 模型库根（getExternalFilesDir(null)/live2d，回落 filesDir/live2d）。
-    // 外置模型经虚拟域 https://livetts.live2d/<modelId>/<相对路径> 交给拦截器读盘，不发网络。
-    val live2dLibraryRoot = remember { AvatarLibrary.root(context) }
     // targetFps <= 0 表示跟随「设置 / 动画流畅度」（默认 60fps）
     val settingsFps by Live2DRenderSettings.fpsState
     val fps = (if (targetFps > 0) targetFps else settingsFps).coerceIn(1, 120)
-    val pageUrl = if (scene == null) {
-        "$PAGE_URL?hint=$normalizedHint&fps=$fps"
-    } else {
-        // PMX 卡走 pmx.html（内含同一份引擎宿主），其余场景（gltf/glb/spine）走 scene.html。
+    val pageUrl = if (scene == null) "$PAGE_URL?hint=$normalizedHint&fps=$fps" else {
         val page = if (scene.avatarType == "pmx") "pmx" else "scene"
         "file:///android_asset/character/$page.html?card=${scene.id}&fps=$fps"
     }
@@ -305,9 +294,7 @@ fun Live2DView(
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                // 场景页（assets/character/*）自带引擎脚本，不依赖 assets/web（瘦包也能渲染）；
-                // 只有 Live2D 页才需要 assets/web/app.js。
-                if (scene == null && !hasWebAssets(ctx)) {
+                if (!hasWebAssets(ctx)) {
                     setPhase(
                         Live2DPhase.ERROR,
                         "APK 里没有 assets/web/。\n" +
@@ -328,30 +315,8 @@ fun Live2DView(
                             if (timing.startedAt > 0) SystemClock.elapsedRealtime() - timing.startedAt else -1L
                         Log.i(Live2DController.TAG, "READY in ${elapsedMs} ms (JS onReady)")
                         controller.onWebReady(elapsedMs)
-                        if (scene != null) {
-                            // 场景页没有 Live2D 的 window.__probe（info/drain/self-check 都不适用）。
-                            setPhase(Live2DPhase.READY, "场景角色就绪（${scene.avatarType}） ${elapsedMs} ms")
-                        } else {
-                            setPhase(Live2DPhase.READY, "页面就绪（无模型时等待导入角色卡） ${elapsedMs} ms")
-                            main.postDelayed({
-                                if (destroyed.get()) return@postDelayed
-                                controller.probeInfo { info ->
-                                    if (runCatching { org.json.JSONObject(info).optBoolean("modelLoaded") }.getOrDefault(false)) {
-                                        // 息屏（屏幕非交互）时 WebView 的 requestAnimationFrame 会被系统暂停，frames 必然为 0，
-                                        // 这时自检没有意义 —— 真机息屏冷启时误报过 MOUTH-DRIVER-DEAD（paused=false/tickerRunning=true）。
-                                        val interactive = runCatching {
-                                            (ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
-                                                ?.isInteractive ?: true
-                                        }.getOrDefault(true)
-                                        if (interactive) {
-                                            runSelfCheck(controller)
-                                        } else {
-                                            Log.i(Live2DController.TAG, "screen not interactive; skip mouth-driver self-check")
-                                        }
-                                    } else Log.i(Live2DController.TAG, "normal empty/loading model state; skip model diagnostics")
-                                }
-                            }, 2_000)
-                        }
+                        setPhase(Live2DPhase.READY, "模型就绪 ${elapsedMs} ms")
+                        if (scene == null) main.postDelayed({ runSelfCheck(controller) }, 2_000)
                     },
                     errorCb = { code ->
                         if (code == "reload-ok") {
@@ -419,11 +384,6 @@ fun Live2DView(
                         request: WebResourceRequest,
                     ): WebResourceResponse? {
                         val url = request.url ?: return null
-                        // 外置模型库虚拟域（livetts.live2d）：与卡内虚拟域（livetts.card）分开关闭，
-                        // 映射规则/安全校验在纯函数 VirtualLive2D.resolve 里（JVM 单测覆盖）。
-                        if (url.scheme == "https" && url.host == VirtualLive2D.HOST) {
-                            return serveExternalModel(live2dLibraryRoot, url.pathSegments.orEmpty(), url.toString())
-                        }
                         if (url.scheme != "https" || url.host != CARD_HOST) return null
                         val segments = url.pathSegments.orEmpty()
                         if (segments.isEmpty()) {
@@ -452,32 +412,14 @@ fun Live2DView(
                             )
                             return missing("$url", "path traversal")
                         }
-                        // 场景页只能读取 URL 指定的那张卡（防止场景页/恶意脚本跨卡读文件）。
-                        if (scene != null && scene.id != cardId) {
-                            return missing(url.toString(), "wrong card")
-                        }
-                        // 场景页的图片清单（贴图）：该卡目录下所有图片的相对路径 JSON 数组。
-                        // 返回空数组（而非 404）也是合法结果：纯色 / 无贴图的模型仍可渲染。
+                        if (scene != null && scene.id != cardId) return missing(url.toString(), "wrong card")
                         if (scene != null && relSegments == listOf("__images__")) {
-                            val images = cardDir.walkTopDown()
-                                .filter { it.isFile && it.extension.lowercase() in SCENE_IMAGE_EXTENSIONS }
-                                .map { it.relativeTo(cardDir).invariantSeparatorsPath }
-                                .toList()
-                            Log.i(
-                                Live2DController.TAG,
-                                "SCENE images card=$cardId count=${images.size}",
-                            )
-                            return WebResourceResponse(
-                                "application/json",
-                                "utf-8",
-                                200,
-                                "OK",
-                                mapOf(
-                                    "Access-Control-Allow-Origin" to "*",
-                                    "Cache-Control" to "no-store",
-                                ),
-                                org.json.JSONArray(images).toString().toByteArray(Charsets.UTF_8).inputStream(),
-                            )
+                            val images = cardDir.walkTopDown().filter { it.isFile &&
+                                it.extension.lowercase() in setOf("png","jpeg","jpg","webp","bmp") }
+                                .map { it.relativeTo(cardDir).invariantSeparatorsPath }.toList()
+                            return WebResourceResponse("application/json","utf-8",200,"OK",
+                                mapOf("Access-Control-Allow-Origin" to "*","Cache-Control" to "no-store"),
+                                org.json.JSONArray(images).toString().byteInputStream())
                         }
                         if (!target.isFile) {
                             return missing("$url", "not found: ${target.absolutePath}")
@@ -524,11 +466,7 @@ fun Live2DView(
                 web.addJavascriptInterface(bridge, "vitsHost")
 
                 timing.startedAt = SystemClock.elapsedRealtime()
-                setPhase(
-                    Live2DPhase.LOADING,
-                    if (scene == null) "正在解析模型资产（model_data.js 约 10 MB）…"
-                    else "正在加载场景角色（${scene.avatarType}）…",
-                )
+                setPhase(Live2DPhase.LOADING, "正在解析模型资产（model_data.js 约 10 MB）…")
                 web.loadUrl(pageUrl)
                 web
             },
@@ -598,12 +536,6 @@ private fun runSelfCheck(controller: Live2DController) {
         try {
             val o = JSONObject(json)
             val frames = o.optInt("frames", -1)
-            // 非角色页（设置/对话/提醒）渲染本来就是暂停的（paused=true, tickerRunning=false）：
-            // 这时 frames=0 是正常的，不能据此判"口型驱动没挂上"（真机在设置页切卡时误报过）。
-            if (o.optBoolean("paused", false)) {
-                Log.i(Live2DController.TAG, "PROBE paused，跳过口型驱动自检（frames=$frames）")
-                return@probeInfo
-            }
             if (frames <= 0) {
                 Log.e(
                     Live2DController.TAG,
@@ -742,9 +674,6 @@ private const val CARD_HOST = "livetts.card"
 /** 与 CardStore 的 manifest.id 规则一致（它同时是目录名，绝不能含路径分隔符）。 */
 private val CARD_ID_RE = Regex("^[a-z0-9_-]{1,32}$")
 
-/** 场景页 `__images__` 清单收录的图片扩展名（小写；Cubism 的 `.moc3` 与模型 JSON 不算）。 */
-private val SCENE_IMAGE_EXTENSIONS = setOf("png", "jpeg", "jpg", "webp", "bmp")
-
 /**
  * MIME 映射。**`.moc3` 必须是 application/octet-stream**（Cubism Core 要 ArrayBuffer，
  * 给 text/plain 或空会解析失败且报错极其隐晦）。动作文件 `motions/hk416.json` 没有
@@ -766,58 +695,6 @@ private fun mimeFor(name: String): String {
 /** 404 响应 + 一行日志（页面侧会报错，但不会崩；日志里能看到到底是哪个 URL/路径）。 */
 private fun missing(url: String, why: String): WebResourceResponse {
     Log.w(Live2DController.TAG, "CARD 404 $url ($why)")
-    val headers = HashMap<String, String>()
-    headers["Access-Control-Allow-Origin"] = "*"
-    return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, null)
-}
-
-/**
- * 外置模型虚拟域 `https://livetts.live2d/<modelId>/<相对路径>` 的响应构造。
- * 路径解析/防穿越在 [VirtualLive2D.resolve]；这里只负责：拒绝→404 日志、文件不存在→404、
- * 给 Cubism 所需的 MIME（`.moc3`=application/octet-stream）、ACAO `*`、`Cache-Control: no-cache`。
- */
-private fun serveExternalModel(
-    root: java.io.File,
-    segments: List<String>,
-    url: String,
-): WebResourceResponse {
-    when (val resolved = VirtualLive2D.resolve(root, segments)) {
-        is VirtualLive2D.Resolved.Rejected -> {
-            val msg = "external 404 $url (${resolved.reason})"
-            if (resolved.reason.contains("traversal") || resolved.reason.contains("escapes")) {
-                AvatarLog.e(msg)
-            } else {
-                AvatarLog.w(msg)
-            }
-            return missingExternal()
-        }
-        is VirtualLive2D.Resolved.Allowed -> {
-            val target = resolved.target
-            if (!target.isFile) {
-                AvatarLog.w("external 404 $url (not found: ${target.absolutePath})")
-                return missingExternal()
-            }
-            return try {
-                val headers = HashMap<String, String>()
-                headers["Access-Control-Allow-Origin"] = "*"
-                headers["Cache-Control"] = "no-cache"
-                WebResourceResponse(
-                    mimeFor(target.name),
-                    null,
-                    200,
-                    "OK",
-                    headers,
-                    java.io.FileInputStream(target),
-                )
-            } catch (t: Throwable) {
-                AvatarLog.e("external read failed: $target", t)
-                missingExternal()
-            }
-        }
-    }
-}
-
-private fun missingExternal(): WebResourceResponse {
     val headers = HashMap<String, String>()
     headers["Access-Control-Allow-Origin"] = "*"
     return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, null)

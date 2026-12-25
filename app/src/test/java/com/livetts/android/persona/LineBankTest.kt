@@ -268,11 +268,11 @@ class LineBankTest {
     /**
      * 真卡验证：113 MB 的 ZIP 里只取 `lines.json`，必须快且只出 10 条台词。
      *
-     * 卡不在本机就 skip（`Assume`），CI 上没有 `<assets-dir>` 也能过。
+     * 卡不在本机就 skip（`Assume`），CI 上没有 `E:\liveTTS` 也能过。
      */
     @Test
     fun realCardLinesIfPresent() {
-        val card = File("<assets-dir>/_cards/hk416_full.lcard")
+        val card = File("E:/liveTTS/_cards/hk416_full.lcard")
         Assume.assumeTrue("真卡不在本机，跳过", card.isFile)
 
         LineBank.configureCard(card)

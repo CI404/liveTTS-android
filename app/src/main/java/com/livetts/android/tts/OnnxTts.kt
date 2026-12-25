@@ -51,12 +51,6 @@ import kotlin.math.sqrt
 class OnnxTts(
     private val context: Context,
     private val config: TtsRuntimeConfig = TtsRuntimeConfig(),
-    /**
-     * Card voice mode: only the text2dur encoder session is materialised/opened,
-     * because the card's MindSpore Lite decoder (`mel2wav.ms`) replaces the ONNX
-     * vocoder. Used by [CardVoice] for the one HK416 encoder export that the Lite
-     * runtime cannot load (see CardVoice.open).
-     */
     private val encoderOnly: Boolean = false,
 ) : AutoCloseable {
 

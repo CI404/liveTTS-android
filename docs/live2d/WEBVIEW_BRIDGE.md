@@ -4,7 +4,7 @@
 > 本文只写 Android 侧新增的东西、移植时踩到的一个新坑（WebGL canvas 不合成），
 > 以及取景（bust/full）的实测取舍。
 >
-> 资产是**只读**的：渲染逻辑仍以 `<assets-dir>\entry\src\main\resources\rawfile\web\app.js`
+> 资产是**只读**的：渲染逻辑仍以 `E:\liveTTS\entry\src\main\resources\rawfile\web\app.js`
 > 为准（744 行，2026-12-11 23:56 版）。本工程没有复制、没有改写它。
 
 ---
@@ -54,7 +54,7 @@
 | `app/src/main/AndroidManifest.xml` | 只加 `.live2d.Live2DTestActivity`（`exported=true`，无 launcher filter；正式版可删） |
 
 **没有改**：`MainActivity.kt`、`tts/`、`chat/`、`reminder/`、`nativellama/`、`native/`、
-`app/build.gradle.kts`、Gradle/AGP/Kotlin/Compose 版本、资产目录 `<assets-dir>`。
+`app/build.gradle.kts`、Gradle/AGP/Kotlin/Compose 版本、资产目录 `E:\liveTTS`。
 
 ---
 
@@ -259,7 +259,7 @@ Android WebView（真机 WebView 158 / Adreno，模拟器 WebView 101 / SwiftSha
 
 | | 真机 | 模拟器 |
 |---|---|---|
-| 设备 | Xiaomi <device-model> | sdk_phone64_x86_64 |
+| 设备 | Xiaomi 24129PN74G | sdk_phone64_x86_64 |
 | Android | 16（API 36） | 13（API 33） |
 | WebView | 158.0.8127.92 | 101.0.4951.61 |
 | GPU | Adreno（硬件） | SwiftShader（软件） |
@@ -530,26 +530,26 @@ extract: opaqueSamples=239225, bbox=(0,11)-(1120,1690)
 # 构建（沿用 A1 的脚本，资产自动 stage）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-apk.ps1
 
-# 装包（真机 <device> / 模拟器 <emulator>）
-adb -s <device> install -r -d app\build\outputs\apk\debug\app-debug.apk
+# 装包（真机 53abbb42 / 模拟器 emulator-5554）
+adb -s 53abbb42 install -r -d app\build\outputs\apk\debug\app-debug.apk
 
 # 自测页：--es scenario mouth|lip|mood|say|diag|reload|pause|shot|bubble|all|dom|snap|capture|webglprobe|canvasbg
 #         --es hint full|bust   --ei fps 30   --es bubble 54|58|64   --ez long true
-adb -s <device> shell am start -n com.livetts.android/.live2d.Live2DTestActivity --es scenario all --es hint full
+adb -s 53abbb42 shell am start -n com.livetts.android/.live2d.Live2DTestActivity --es scenario all --es hint full
 
 # 渲染节流的临时控制（debuggable 构建里的动态广播；A12 正式接线后就不需要了）
-adb -s <device> shell am broadcast -a com.livetts.android.DEBUG_RENDER_PAUSE --ez paused true
-adb -s <device> shell am broadcast -a com.livetts.android.DEBUG_RENDER_FPS --ei fps 120
+adb -s 53abbb42 shell am broadcast -a com.livetts.android.DEBUG_RENDER_PAUSE --ez paused true
+adb -s 53abbb42 shell am broadcast -a com.livetts.android.DEBUG_RENDER_FPS --ei fps 120
 
 # 看日志（结果也会写进应用私有目录，logcat 被清也能取回）
-adb -s <device> logcat -s LivettsLive2D
-adb -s <device> exec-out run-as com.livetts.android cat files/live2d-test.log
+adb -s 53abbb42 logcat -s LivettsLive2D
+adb -s 53abbb42 exec-out run-as com.livetts.android cat files/live2d-test.log
 
 # 点击 / 长按（先跑 scenario shot 把面板藏起来）
-adb -s <device> shell input tap 540 1100
-adb -s <device> shell input tap 540 1950
-adb -s <device> shell input swipe 540 1100 540 1100 700
+adb -s 53abbb42 shell input tap 540 1100
+adb -s 53abbb42 shell input tap 540 1950
+adb -s 53abbb42 shell input swipe 540 1100 540 1100 700
 
 # 内存对比
-adb -s <device> shell dumpsys meminfo com.livetts.android | Select-String 'TOTAL PSS|TOTAL RSS'
+adb -s 53abbb42 shell dumpsys meminfo com.livetts.android | Select-String 'TOTAL PSS|TOTAL RSS'
 ```

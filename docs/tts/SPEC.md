@@ -69,8 +69,8 @@ fun onnxAsset(role: String) = "onnx/$cardId/$role.onnx"   // 不含 "hk416." 前
 打包阶段把：
 
 ```
-<assets-dir>\vits\onnx\v2\hk416.text2dur.onnx  ->  assets\onnx\hk416\text2dur.onnx
-<assets-dir>\vits\onnx\v2\hk416.mel2wav.onnx   ->  assets\onnx\hk416\mel2wav.onnx
+E:\liveTTS\vits\onnx\v2\hk416.text2dur.onnx  ->  assets\onnx\hk416\text2dur.onnx
+E:\liveTTS\vits\onnx\v2\hk416.mel2wav.onnx   ->  assets\onnx\hk416\mel2wav.onnx
 ```
 
 **按角色名落盘、去掉 `hk416.` 前缀**，运行时只用 `meta.json` 里的字段名 + `.onnx` 后缀拼。
@@ -83,7 +83,7 @@ fun onnxAsset(role: String) = "onnx/$cardId/$role.onnx"   // 不含 "hk416." 前
 `VitsEngine.ets` 里 `M2W_PRECISION = 'preferred_fp16'` / `T2D_PRECISION = 'preferred_fp32'`
 是 **MindSpore Lite 运行时的 `precisionMode` 开关**，**不是文件属性**。
 
-实测：全盘扫 `<assets-dir>` 的 `*.onnx`，正式资产 8 个，**逐个查 initializer dtype，
+实测：全盘扫 `E:\liveTTS` 的 `*.onnx`，正式资产 8 个，**逐个查 initializer dtype，
 `float16` 个数全部为 0**（全是 fp32）。A 组两个模型：
 `text2dur {float32: 228}`、`mel2wav {float32: 246}`。
 
@@ -162,7 +162,7 @@ AudioTrack
 
 ## 3. A 组 1/2：`text2dur`（文本编码 + 时长）
 
-- 文件：`<assets-dir>\vits\onnx\v2\hk416.text2dur.onnx`（28,245,258 B / 26.94 MB）
+- 文件：`E:\liveTTS\vits\onnx\v2\hk416.text2dur.onnx`（28,245,258 B / 26.94 MB）
 - opset 17，IR 8，全 fp32，3975 节点，34 种算子
 
 | 方向 | 名称 | 形状 | dtype |
@@ -210,7 +210,7 @@ fun encode(env: OrtEnvironment, s: OrtSession, ids: IntArray, sid: Long): Encode
 
 ## 4. A 组 2/2：`mel2wav`（声码器）
 
-- 文件：`<assets-dir>\vits\onnx\v2\hk416.mel2wav.onnx`（92,655,273 B / 88.36 MB）
+- 文件：`E:\liveTTS\vits\onnx\v2\hk416.mel2wav.onnx`（92,655,273 B / 88.36 MB）
 - opset 17，IR 8，全 fp32，1031 节点，19 种算子（纯卷积，最干净的一个）
 
 | 方向 | 名称 | 形状 | dtype |
@@ -305,7 +305,7 @@ T    = 2 * N + 1
 
 ## 6. G2P 规格
 
-来源：`<assets-dir>\entry\src\main\ets\services\G2P.ets`（312 行）。
+来源：`E:\liveTTS\entry\src\main\ets\services\G2P.ets`（312 行）。
 Python 1:1 移植：`probe\g2p.py`（结构与 ArkTS 一一对应，方便逐行对照）。
 
 ### 6.1 词典 JSON 结构
@@ -651,7 +651,7 @@ track.play()
 写在 `VitsEngine.ets` 的 `T2D_PRECISION` / `M2W_PRECISION` 里
 （t2d 用 fp32，m2w 用 fp16）。**它不是文件属性，ONNX 文件里没有这个东西。**
 
-实测证据：全盘扫 `<assets-dir>` 的 `*.onnx`，正式资产 8 个（其余在 `_scratch\` 是实验残留），
+实测证据：全盘扫 `E:\liveTTS` 的 `*.onnx`，正式资产 8 个（其余在 `_scratch\` 是实验残留），
 **逐个查 initializer dtype，`float16` 个数全部为 0**，全部 fp32。
 A 组两个：`text2dur {float32: 228}`、`mel2wav {float32: 246}`。
 

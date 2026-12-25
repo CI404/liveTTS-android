@@ -10,7 +10,7 @@
     final size is verified against Content-Length.
 
 .EXAMPLE
-    pwsh -File scripts\download-parallel.ps1 -Url https://x/y.zip -OutFile <输出文件>.zip -Parts 8
+    pwsh -File scripts\download-parallel.ps1 -Url https://x/y.zip -OutFile E:\t\y.zip -Parts 8
 #>
 [CmdletBinding()]
 param(

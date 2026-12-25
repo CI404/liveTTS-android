@@ -1,4 +1,1 @@
-* text=auto eol=lf
-*.png binary
-*.so binary
-*.jar binary
+app/src/main/assets/character/engine.bundle.js binary

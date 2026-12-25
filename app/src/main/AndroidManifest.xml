@@ -2,20 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- ==========================================================================
-         网络权限：**默认可选功能用**（见 docs/network/NETWORK_POLICY.md NET-0x）
-
-         唯一用途是"可选的在线语音识别"（端侧不可用时，经用户**显式同意**才把语音
-         发到 Google 语音服务）。不用语音输入时，应用不发起任何网络请求。
-
-         ONNX Runtime AAR 会合入这两条权限并注册 ai.onnxruntime.TelemetryInitializer
-         （官方构建默认开 1DS 遥测）——权限保留，但**遥测 Provider 仍然在合并阶段删除**，
-         见文件末尾的 <provider tools:node="remove">。
-
-         纯离线构建（-PlivettsNetwork=none，NETWORK_POLICY §4，当前仅提议未实现）应改为
-         tools:node="remove" 的形态，那样语音输入只能走端侧。
-         ========================================================================== -->
-
+    <!-- Optional online recognition and user-configured HTTPS chat.
+         Both require explicit opt-in. The ONNX telemetry provider is removed below. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
@@ -52,13 +40,8 @@
             上架版本应改走设置列表页（ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS）。 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Android 11+ 包可见性：SpeechInput 需要发现系统语音识别服务
-         （isOnDeviceRecognitionAvailable / SpeechRecognizer 绑定 RecognitionService）。
-         不声明时部分机型会把识别服务当成不可见，导致语音输入误报"没有可用的识别服务"。 -->
     <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
     </queries>
 
     <application

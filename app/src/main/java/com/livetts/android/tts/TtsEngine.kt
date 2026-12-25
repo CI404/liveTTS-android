@@ -76,7 +76,6 @@ class TtsEngine private constructor(
     private val config: TtsRuntimeConfig,
     private val g2p: G2P,
     private val onnx: OnnxTts,
-    /** Card voice (`.ms` via MindSpore Lite). null = the built-in ONNX voice. */
     private val card: CardVoice?,
     private val audio: AudioOut,
 ) : AutoCloseable {
@@ -86,7 +85,6 @@ class TtsEngine private constructor(
             Thread(runnable, "livetts-tts").apply { priority = Thread.NORM_PRIORITY - 1 }
         }
 
-    private var g2pCardKey: String? = "<unconfigured>"
     private val closed = AtomicBoolean(false)
 
     companion object {
@@ -99,20 +97,9 @@ class TtsEngine private constructor(
             context: Context,
             runtime: TtsRuntimeConfig = TtsRuntimeConfig(),
             audioOut: AudioOut? = null,
-            /**
-             * Character-card voice directory (contains `meta.json`, the `.ms`
-             * graphs and its G2P dictionaries). null = built-in ONNX voice from
-             * APK assets. A non-null value selects [CardVoice] for the vocoder
-             * (`mel2wav.ms`); the text2dur encoder is MindSpore Lite too, except
-             * for the one HK416 graph that Lite cannot load (see [CardVoice.open]).
-             */
             voiceDir: java.io.File? = null,
         ): TtsEngine {
-            val meta = if (voiceDir == null) {
-                VitsMeta.load(context.assets)
-            } else {
-                VitsMeta.fromJson(java.io.File(voiceDir, "meta.json").readText())
-            }
+            val meta = if (voiceDir == null) VitsMeta.load(context.assets) else VitsMeta.fromJson(java.io.File(voiceDir, "meta.json").readText())
             if (meta.pipeline != Pipeline.TWO_STAGE) {
                 throw TtsSetupException(
                     "card '${meta.name}' declares pipeline ${meta.pipeline}; this engine only " +
@@ -140,21 +127,10 @@ class TtsEngine private constructor(
             }
 
             val g2p = G2P(meta.symbols, meta.addBlank)
-            if (voiceDir == null) {
-                g2p.load(context.assets, meta)
-            } else {
-                g2p.loadCard(voiceDir, meta) { path ->
-                    runCatching { Assets.readText(context.assets, path) }.getOrNull()
-                }
-                Log.i(TtsConfig.TAG, "G2P loaded(card)=${g2p.loaded} issues=${g2p.loadIssues}")
-            }
+            if (voiceDir == null) g2p.load(context.assets, meta) else g2p.loadCard(voiceDir, meta)
             val onnx = OnnxTts(context, effective, encoderOnly = voiceDir != null)
             val audio = audioOut ?: AudioOut(context)
-            return TtsEngine(
-                context, meta, effective, g2p, onnx,
-                voiceDir?.let { CardVoice(it, meta, onnx) },
-                audio,
-            )
+            return TtsEngine(context, meta, effective, g2p, onnx, voiceDir?.let { CardVoice(it, meta, onnx) }, audio)
         }
 
         // Short-input heuristic: probe\run_tts.py mirrors VitsEngine.ets and gives
@@ -292,24 +268,9 @@ class TtsEngine private constructor(
         }
         val start = SystemClock.elapsedRealtime()
         val g2pStart = start
-        val card = com.livetts.android.core.CardStore.active(context)
-        val cardKey = card?.let { "${it.dir.absolutePath}:${java.io.File(it.dir, "manifest.json").lastModified()}" }
-        if (cardKey != g2pCardKey) {
-            val accent = card?.let { c ->
-                val voiceRoot = java.io.File(c.dir, c.voiceDir ?: "vits")
-                val metaFile = java.io.File(voiceRoot, "meta.json")
-                val path = runCatching { org.json.JSONObject(metaFile.readText()).optString("accent_dict") }.getOrNull()
-                val candidate = java.io.File(voiceRoot, path?.takeIf { it.isNotBlank() } ?: "tts/accent_dict.json")
-                if (candidate.canonicalPath.startsWith(c.dir.canonicalPath + java.io.File.separator))
-                    runCatching { candidate.readText() }.getOrNull() else null
-            }
-            g2p.configureCard(card?.language ?: "ja", accent)
-            g2pCardKey = cardKey
-        }
         val parsed = g2p.textToIds(normalized)
         val g2pMs = SystemClock.elapsedRealtime() - g2pStart
         if (parsed.ids.isEmpty()) {
-            Log.w(TtsConfig.TAG, "G2P text-only: language=${g2p.language} missing=${parsed.missingSymbols} unknown=${g2p.unknownChars} reason=${parsed.reason}")
             return SynthesisResult.empty(text, normalized, "G2P produced no symbol ids (phonemes='${parsed.phonemes}')")
         }
         if (!g2p.isSpeakable(parsed.ids)) {

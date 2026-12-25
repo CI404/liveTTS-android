@@ -4,7 +4,6 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.WebView
-import com.livetts.android.core.live2d.VirtualLive2D
 import org.json.JSONObject
 
 /**
@@ -68,17 +67,6 @@ class Live2DController internal constructor(private val web: WebView) {
     /** 流式累积一句日语（LLM 逐句出词时用；遇到双语气泡时 JS 侧会自己忽略）。 */
     fun sayAccum(jp: String) {
         eval("window.vits && window.vits.sayAccum(${quote(jp)})")
-    }
-
-    /**
-     * 隐藏气泡（由宿主气泡状态机在 audio-end / 无语音兜底 / 非角色页时调用）。
-     *
-     * `compat.js` 已接管 say/sayBi/sayAccum：app.js 里那个写死的 4200ms 自动隐藏
-     * 在同步调用期间被吞掉，改由这里调用 `window.__bubbleTts.hide()`。本方法只改
-     * DOM 显隐（加 `hidden`、清 `data-main` 与文本），**不停止任何语音/生成**。
-     */
-    fun hideBubble() {
-        eval("window.__bubbleTts && window.__bubbleTts.hide()")
     }
 
     // ------------------------------------------------------------------
@@ -174,8 +162,8 @@ class Live2DController internal constructor(private val web: WebView) {
         eval(
             "(function(){" +
                 "window.LIVE2D_VIEW_HINT = '${h}';" +
-                "if (!(window.LIVE2D_MODEL_URL_OVERRIDE || window.LIVE2D_MODEL_URL) || !window.vits || !window.vits.reloadModel) return false;" +
-                "return window.vits.reloadModel(window.LIVE2D_MODEL_URL_OVERRIDE || window.LIVE2D_MODEL_URL, '${h}');" +
+                "if (!window.LIVE2D_MODEL_URL || !window.vits || !window.vits.reloadModel) return false;" +
+                "return window.vits.reloadModel(window.LIVE2D_MODEL_URL, '${h}');" +
                 "})()",
             onResult = { raw -> onResult?.invoke(raw.trim() == "true") },
         )
@@ -215,47 +203,18 @@ class Live2DController internal constructor(private val web: WebView) {
             onResult?.invoke(false)
             return
         }
-        // 入口路径里可能有空格 / 非 ASCII（如 `live2d rail/x 模型.model3.json`）：
-        // 逐段 URI 编码（保留 `/`），拦截器 url.pathSegments 会解码回卡内相对路径。
         val url = "https://livetts.card/$cardId/" + android.net.Uri.encode(rel, "/")
         Log.i(TAG, "reloadModelFromCard: $url")
         reloadModel(url, hint, onResult)
     }
-
-    /**
-     * 切到外置模型库里的模型（卡 ↔ 模型绑定 / 自动匹配）。
-     *
-     * [modelId] 是库根下的模型目录名（`^[A-Za-z0-9._-]{1,64}$` 且非 `.`/`..`），[entry] 是扫描到的
-     * model3.json **相对模型目录**的入口文件名（如 `hk416.model3.json`）。
-     *
-     * URL 走虚拟域 `https://livetts.live2d/<modelId>/<entry>`，由 [Live2DView] 的
-     * `shouldInterceptRequest` 映射到 `<库根>/<modelId>/<entry>` 读盘（不发网络）。模型内引用的
-     * moc3 / 贴图 / 动作同样相对入口 URL 解析，自动落到同一虚拟域。
-     *
-     * [hint] 是**取景语义**（`full` / `bust`），不是模型名：JS 侧 `reloadModel(url, hint)` →
-     * `setViewHint`。外置库没有 per-model 取景元数据，默认 `full`（整幅可见，对任意比例模型最安全）；
-     * 非 `bust` 的值一律归一成 `full`。
-     */
-    fun reloadModelFromExternal(
-        modelId: String,
-        entry: String,
-        hint: String = "full",
-        onResult: ((Boolean) -> Unit)? = null,
-    ) {
-        val url = VirtualLive2D.buildUrl(modelId, entry)
-        if (url == null) {
-            AvatarLog.w("reloadModelFromExternal: invalid modelId/entry modelId='$modelId' entry='$entry'")
-            onResult?.invoke(false)
-            return
-        }
-        val safeHint = if (hint == "bust") "bust" else "full"
-        AvatarLog.i("reloadModelFromExternal: url=$url hint=$safeHint")
-        reloadModel(url, safeHint, onResult)
-    }
-
-    /** No bundled character: reload the page to clear the previous card safely. */
+    /** 切回资产里内置的那个模型（清 OVERRIDE 再 reload），对应 Index.ets:1854-1858 的写法。 */
     fun reloadBuiltinModel(onResult: ((Boolean) -> Unit)? = null) {
-        eval("window.location.reload(); true", onResult = { onResult?.invoke(true) })
+        eval(
+            "window.LIVE2D_MODEL_URL_OVERRIDE = null;" +
+                " if (window.vits && window.vits.reloadModel && window.LIVE2D_MODEL_URL)" +
+                " { window.vits.reloadModel(window.LIVE2D_MODEL_URL); }",
+            onResult = { raw -> onResult?.invoke(raw.trim() != "false") },
+        )
     }
 
     // ------------------------------------------------------------------

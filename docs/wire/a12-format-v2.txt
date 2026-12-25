@@ -1,0 +1,46 @@
+12-12 02:23:35.376 I/LivettsWire(27380): submit ignored (busy): 今天好累
+12-12 02:23:41.426 I/LlamaJni(27380): generate raw output: <<<ふん、深夜に朝？|||哼，半夜说早安？>>>
+12-12 02:23:42.248 I/LivettsTts(27380): played 19968 samples (0.905578231292517 s) in 875 ms
+12-12 02:23:42.250 I/LivettsWire(27380): llm attempt #1 len=19 badFormat=false err=null
+12-12 02:23:42.251 I/LivettsWire(27380): [wire] turn done (llm): input="おはよう" intent=none intentMs=12 firstToken=33908ms prefill=33907ms decode=160ms/token firstSentenceMs=35248 ttsSegs=1 ttsSynth=843ms ttsPlay=875ms audio=0.91s rtf=0.93 envMax=1.00 llmTotal=36999ms total=37014ms stats=[prefill=33907ms decode=160ms/token first=33908ms n=15 prompt=283 reuse=263 total=36170ms rss=2999MB early=1 warm=build]
+12-12 02:24:10.212 I/LlamaJni(27380): generate raw output: <<<おやすみはね、朝まで寝て。|||晚安，要睡到早上才行呢。>>>
+12-12 02:24:12.406 I/LivettsTts(27380): played 40704 samples (1.8459863945578232 s) in 1849 ms
+12-12 02:24:12.408 I/LivettsWire(27380): llm attempt #1 len=28 badFormat=false err=null
+12-12 02:24:12.408 I/LivettsWire(27380): [wire] turn done (llm): input="你好呀" intent=none intentMs=0 firstToken=1748ms prefill=1747ms decode=132ms/token firstSentenceMs=3197 ttsSegs=1 ttsSynth=1668ms ttsPlay=1849ms audio=1.85s rtf=0.90 envMax=1.00 llmTotal=6752ms total=6753ms stats=[prefill=1747ms decode=132ms/token first=1748ms n=22 prompt=282 reuse=263 total=4552ms rss=3031MB early=1 warm=snapshot]
+12-12 02:24:39.704 I/LlamaJni(27380): generate raw output: <<<ふん、深夜だわね。|||哼，是半夜啊。>>>
+12-12 02:24:40.438 I/LivettsTts(27380): played 17920 samples (0.8126984126984127 s) in 798 ms
+12-12 02:24:40.440 I/LivettsWire(27380): llm attempt #1 len=19 badFormat=false err=null
+12-12 02:24:40.440 I/LivettsWire(27380): [wire] turn done (llm): input="陪我聊聊" intent=none intentMs=1 firstToken=1974ms prefill=1973ms decode=118ms/token firstSentenceMs=3009 ttsSegs=1 ttsSynth=672ms ttsPlay=798ms audio=0.81s rtf=0.83 envMax=1.00 llmTotal=4496ms total=4497ms stats=[prefill=1973ms decode=118ms/token first=1974ms n=16 prompt=282 reuse=263 total=3757ms rss=3035MB early=1 warm=snapshot]
+12-12 02:25:10.278 I/LlamaJni(27380): generate raw output: <<<おやすみね、HK416。|||晚安啦，HK416。>>>
+12-12 02:25:10.896 I/LivettsTts(27380): played 19456 samples (0.8823582766439909 s) in 872 ms
+12-12 02:25:10.898 I/LivettsWire(27380): llm attempt #1 len=25 badFormat=false err=null
+12-12 02:25:10.898 I/LivettsWire(27380): [wire] turn done (llm): input="おやすみ" intent=none intentMs=0 firstToken=1793ms prefill=1793ms decode=118ms/token firstSentenceMs=3086 ttsSegs=1 ttsSynth=712ms ttsPlay=872ms audio=0.88s rtf=0.81 envMax=1.00 llmTotal=4681ms total=4682ms stats=[prefill=1793ms decode=118ms/token first=1793ms n=20 prompt=283 reuse=263 total=4056ms rss=3037MB early=1 warm=snapshot]
+12-12 02:25:40.623 I/LlamaJni(27380): generate raw output: <<<ふん、夜遅いから寒いの？|||哼，这么晚了还冷吗？>>>
+12-12 02:25:42.043 I/LivettsTts(27380): played 30464 samples (1.3815873015873017 s) in 1355 ms
+12-12 02:25:42.044 I/LivettsWire(27380): llm attempt #1 len=25 badFormat=false err=null
+12-12 02:25:42.045 I/LivettsWire(27380): [wire] turn done (llm): input="寒いね" intent=none intentMs=0 firstToken=1818ms prefill=1817ms decode=120ms/token firstSentenceMs=3086 ttsSegs=1 ttsSynth=1104ms ttsPlay=1355ms audio=1.38s rtf=0.80 envMax=1.00 llmTotal=5555ms total=5556ms stats=[prefill=1817ms decode=120ms/token first=1818ms n=20 prompt=282 reuse=263 total=4129ms rss=3040MB early=1 warm=snapshot]
+
+12-12 02:23:41.426 I/LlamaJni(27380): generate raw output: <<<ふん、深夜に朝？|||哼，半夜说早安？>>>
+12-12 02:23:42.248 I/LivettsTts(27380): played 19968 samples (0.905578231292517 s) in 875 ms
+12-12 02:23:42.250 I/LivettsWire(27380): llm attempt #1 len=19 badFormat=false err=null
+12-12 02:23:42.251 I/LivettsWire(27380): [wire] turn done (llm): input="おはよう" intent=none intentMs=12 firstToken=33908ms prefill=33907ms decode=160ms/token firstSentenceMs=35248 ttsSegs=1 ttsSynth=843ms ttsPlay=875ms audio=0.91s rtf=0.93 envMax=1.00 llmTotal=36999ms total=37014ms stats=[prefill=33907ms decode=160ms/token first=33908ms n=15 prompt=283 reuse=263 total=36170ms rss=2999MB early=1 warm=build]
+12-12 02:24:10.212 I/LlamaJni(27380): generate raw output: <<<おやすみはね、朝まで寝て。|||晚安，要睡到早上才行呢。>>>
+12-12 02:24:12.406 I/LivettsTts(27380): played 40704 samples (1.8459863945578232 s) in 1849 ms
+12-12 02:24:12.408 I/LivettsWire(27380): llm attempt #1 len=28 badFormat=false err=null
+12-12 02:24:12.408 I/LivettsWire(27380): [wire] turn done (llm): input="你好呀" intent=none intentMs=0 firstToken=1748ms prefill=1747ms decode=132ms/token firstSentenceMs=3197 ttsSegs=1 ttsSynth=1668ms ttsPlay=1849ms audio=1.85s rtf=0.90 envMax=1.00 llmTotal=6752ms total=6753ms stats=[prefill=1747ms decode=132ms/token first=1748ms n=22 prompt=282 reuse=263 total=4552ms rss=3031MB early=1 warm=snapshot]
+12-12 02:24:39.704 I/LlamaJni(27380): generate raw output: <<<ふん、深夜だわね。|||哼，是半夜啊。>>>
+12-12 02:24:40.438 I/LivettsTts(27380): played 17920 samples (0.8126984126984127 s) in 798 ms
+12-12 02:24:40.440 I/LivettsWire(27380): llm attempt #1 len=19 badFormat=false err=null
+12-12 02:24:40.440 I/LivettsWire(27380): [wire] turn done (llm): input="陪我聊聊" intent=none intentMs=1 firstToken=1974ms prefill=1973ms decode=118ms/token firstSentenceMs=3009 ttsSegs=1 ttsSynth=672ms ttsPlay=798ms audio=0.81s rtf=0.83 envMax=1.00 llmTotal=4496ms total=4497ms stats=[prefill=1973ms decode=118ms/token first=1974ms n=16 prompt=282 reuse=263 total=3757ms rss=3035MB early=1 warm=snapshot]
+12-12 02:25:10.278 I/LlamaJni(27380): generate raw output: <<<おやすみね、HK416。|||晚安啦，HK416。>>>
+12-12 02:25:10.896 I/LivettsTts(27380): played 19456 samples (0.8823582766439909 s) in 872 ms
+12-12 02:25:10.898 I/LivettsWire(27380): llm attempt #1 len=25 badFormat=false err=null
+12-12 02:25:10.898 I/LivettsWire(27380): [wire] turn done (llm): input="おやすみ" intent=none intentMs=0 firstToken=1793ms prefill=1793ms decode=118ms/token firstSentenceMs=3086 ttsSegs=1 ttsSynth=712ms ttsPlay=872ms audio=0.88s rtf=0.81 envMax=1.00 llmTotal=4681ms total=4682ms stats=[prefill=1793ms decode=118ms/token first=1793ms n=20 prompt=283 reuse=263 total=4056ms rss=3037MB early=1 warm=snapshot]
+12-12 02:25:40.623 I/LlamaJni(27380): generate raw output: <<<ふん、夜遅いから寒いの？|||哼，这么晚了还冷吗？>>>
+12-12 02:25:42.043 I/LivettsTts(27380): played 30464 samples (1.3815873015873017 s) in 1355 ms
+12-12 02:25:42.044 I/LivettsWire(27380): llm attempt #1 len=25 badFormat=false err=null
+12-12 02:25:42.045 I/LivettsWire(27380): [wire] turn done (llm): input="寒いね" intent=none intentMs=0 firstToken=1818ms prefill=1817ms decode=120ms/token firstSentenceMs=3086 ttsSegs=1 ttsSynth=1104ms ttsPlay=1355ms audio=1.38s rtf=0.80 envMax=1.00 llmTotal=5555ms total=5556ms stats=[prefill=1817ms decode=120ms/token first=1818ms n=20 prompt=282 reuse=263 total=4129ms rss=3040MB early=1 warm=snapshot]
+12-12 02:26:15.971 I/LlamaJni(27380): generate raw output: <<<ふん、深夜で疲れてる？|||哼，现在是半夜还累着吗>>>
+12-12 02:26:17.185 I/LivettsTts(27380): played 28928 samples (1.3119274376417234 s) in 1269 ms
+12-12 02:26:17.187 I/LivettsWire(27380): llm attempt #1 len=25 badFormat=false err=null
+12-12 02:26:17.187 I/LivettsWire(27380): [wire] turn done (llm): input="今天好累" intent=none intentMs=0 firstToken=1862ms prefill=1862ms decode=129ms/token firstSentenceMs=3085 ttsSegs=1 ttsSynth=1052ms ttsPlay=1269ms audio=1.31s rtf=0.80 envMax=1.00 llmTotal=5418ms total=5418ms stats=[prefill=1862ms decode=129ms/token first=1862ms n=19 prompt=283 reuse=263 total=4199ms rss=3043MB early=0 warm=snapshot]

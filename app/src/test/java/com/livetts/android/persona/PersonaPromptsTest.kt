@@ -25,10 +25,10 @@ import org.junit.Test
  */
 class PersonaPromptsTest {
 
-    /** 用户导入卡片的 persona.txt 示例（任意角色人格；默认人格不再内置任何角色）。 */
-    private val cardPersona = "あなたは元気な案内役。丁寧に答える。\n" +
+    /** HK416 卡的 persona.txt 原文（PORT §1.2，逐字；与 ChatScreen.kt 末尾的常量一致）。 */
+    private val hk416CardPersona = "あなたは少女前線のHK416。ツンデレで指揮官に忠実。\n" +
         "返答は「日本語|||中国語」の1行だけ。動作描写は禁止。\n" +
-        "例:「おはよう」→「おはようございます。|||早上好。」\n" +
+        "例:「おはよう」→「ふん、遅いわよ。|||哼，好慢啊。」\n" +
         "/no_think"
 
     /** `native/llama_jni.cpp` 的 `BuildPrompt(system, user)`，逐字节复刻。 */
@@ -51,8 +51,7 @@ class PersonaPromptsTest {
 
     @Test
     fun defaultPromptIsByteExact() {
-        // 与鸿蒙 2.0.1 PersonaEngine.DEFAULT_PROMPT 逐字一致（中性默认人格，去角色化）
-        val expected = "あなたは親切で簡潔な会話相手。\n" +
+        val expected = "あなたはHK416。ツンデレ。\n" +
             "「日本語|||簡体字中国語」の1行のみ。右は漢字、動作描写禁止。\n" +
             "/no_think"
         assertEquals(expected, PersonaPrompts.DEFAULT_PROMPT)
@@ -66,6 +65,7 @@ class PersonaPromptsTest {
     fun fewshotConstantsAreByteExact() {
         assertEquals("おはよう", PersonaPrompts.FEWSHOT_USER)
         assertEquals("おはよう。|||早上好。", PersonaPrompts.FEWSHOT_NEUTRAL)
+        assertEquals("ふん、遅いわ。|||哼，慢死了。", PersonaPrompts.FEWSHOT_HK416)
         assertEquals("/no_think", PersonaPrompts.NO_THINK)
         assertEquals("外の天気は見えない。", PersonaPrompts.WEATHER_UNKNOWN)
         assertEquals("（頭を撫でられた）", PersonaPrompts.TAP_HEAD_USER)
@@ -73,21 +73,11 @@ class PersonaPromptsTest {
     }
 
     @Test
-    fun defaultConstantsContainNoBuiltInRoleName() {
-        // 上架版不内置任何角色：默认人格 / 唯一 few-shot / 空 BILINGUAL_RULE 都不含角色名
-        for (value in listOf(
-            PersonaPrompts.DEFAULT_PROMPT,
-            PersonaPrompts.FEWSHOT_NEUTRAL,
-            PersonaPrompts.FEWSHOT_USER,
-            PersonaPrompts.BILINGUAL_RULE,
-        )) {
-            assertFalse(value.contains("HK416", ignoreCase = true))
-            assertFalse(value.contains("少女前線"))
-            assertFalse(value.contains("ツンデレ"))
-        }
-        // 旧的「内置角色示例」分支常量与字段已从 PersonaPrompts 删除
-        val fields = PersonaPrompts::class.java.declaredFields.map { it.name }
-        assertFalse(fields.any { it.contains("HK416", ignoreCase = true) })
+    fun fewshotHk416UsesCorrectKanji() {
+        // PORT §2.1 记录鸿蒙旧版把「遅」写成错字「遄」(U+9044)。这里必须是正字 U+9045
+        // （当前鸿蒙工作副本 PersonaEngine.ets:177 也是 U+9045）。
+        assertTrue(PersonaPrompts.FEWSHOT_HK416.contains('\u9045'))
+        assertFalse(PersonaPrompts.FEWSHOT_HK416.contains('\u9044'))
     }
 
     @Test
@@ -100,34 +90,30 @@ class PersonaPromptsTest {
     // ---------------------------------------------------- few-shot 选择
 
     @Test
-    fun builtinPersonaGetsNeutralFewshot() {
-        assertEquals(PersonaPrompts.FEWSHOT_NEUTRAL, PersonaPrompts.buildFewshot(PersonaPrompts.DEFAULT_PROMPT))
+    fun builtinPersonaGetsTsundereFewshot() {
+        assertEquals(PersonaPrompts.FEWSHOT_HK416, PersonaPrompts.buildFewshot(PersonaPrompts.DEFAULT_PROMPT))
     }
 
     @Test
     fun cardPersonaGetsNeutralFewshot() {
-        assertEquals(PersonaPrompts.FEWSHOT_NEUTRAL, PersonaPrompts.buildFewshot(cardPersona))
+        assertEquals(PersonaPrompts.FEWSHOT_NEUTRAL, PersonaPrompts.buildFewshot(hk416CardPersona))
         assertEquals(PersonaPrompts.FEWSHOT_NEUTRAL, PersonaPrompts.buildFewshot("あなたは星野愛。"))
     }
 
     @Test
-    fun fewshotIsAlwaysNeutralForAnySystem() {
-        // 对齐鸿蒙 2.0.1：buildFewshot 恒返回唯一的中性示例，不再按 system 分支。
-        for (system in listOf(
-            PersonaPrompts.DEFAULT_PROMPT,
-            PersonaPrompts.DEFAULT_PROMPT + "\n",
-            String(PersonaPrompts.DEFAULT_PROMPT.toCharArray()),
-            cardPersona,
-            "あなたは星野愛。",
-            "",
-            "/no_think",
-        )) {
-            assertEquals(
-                "system=${system.take(12)}",
-                PersonaPrompts.FEWSHOT_NEUTRAL,
-                PersonaPrompts.buildFewshot(system),
-            )
-        }
+    fun judgmentIsExactStringEquality() {
+        // 判据是「全等」，不是「包含 HK416」——加一个空格就走中性分支。
+        assertEquals(
+            PersonaPrompts.FEWSHOT_NEUTRAL,
+            PersonaPrompts.buildFewshot(PersonaPrompts.DEFAULT_PROMPT + "\n"),
+        )
+        // 反过来说：卡片 persona.txt 如果**逐字节等于** DEFAULT_PROMPT，走的是傲娇分支。
+        // （PORT §2.2 的 bullet 写成「哪怕内容就是 DEFAULT_PROMPT 的复制，走 NEUTRAL」，
+        //  与它自己引用的 `:186` 代码矛盾 —— 代码是 `===`，这里按代码行为断言。）
+        assertEquals(
+            PersonaPrompts.FEWSHOT_HK416,
+            PersonaPrompts.buildFewshot(String(PersonaPrompts.DEFAULT_PROMPT.toCharArray())),
+        )
     }
 
     // ------------------------------------------- 与鸿蒙 buildPrompt 对齐
@@ -136,9 +122,9 @@ class PersonaPromptsTest {
     fun systemSlotPlacementReproducesHarmonyPrompt() {
         val context = PersonaPrompts.buildContext(15, 11)
         assertEquals("今は午後のじゅうごじじゅういっぷん。外の天気は見えない。", context)
-        val expected = harmonyPrompt(cardPersona, context, "今天好热")
+        val expected = harmonyPrompt(hk416CardPersona, context, "今天好热")
         val actual = nativeChatMl(
-            PersonaPrompts.buildSystem(cardPersona),
+            PersonaPrompts.buildSystem(hk416CardPersona),
             PersonaPrompts.buildUser("今天好热", context),
         )
         assertEquals(expected, actual)
@@ -147,17 +133,17 @@ class PersonaPromptsTest {
     @Test
     fun userSlotPlacementReproducesHarmonyPrompt() {
         val context = PersonaPrompts.buildContext(15, 11)
-        val expected = harmonyPrompt(cardPersona, context, "今天好热")
+        val expected = harmonyPrompt(hk416CardPersona, context, "今天好热")
         val actual = nativeChatMl(
-            PersonaPrompts.buildSystem(cardPersona, withFewshot = false),
-            PersonaPrompts.buildUserWithFewshot("今天好热", cardPersona, context),
+            PersonaPrompts.buildSystem(hk416CardPersona, withFewshot = false),
+            PersonaPrompts.buildUserWithFewshot("今天好热", hk416CardPersona, context),
         )
         assertEquals(expected, actual)
     }
 
     @Test
     fun bothPlacementsProduceTheSamePrompt() {
-        for (system in listOf(PersonaPrompts.DEFAULT_PROMPT, cardPersona)) {
+        for (system in listOf(PersonaPrompts.DEFAULT_PROMPT, hk416CardPersona)) {
             for (context in listOf("", PersonaPrompts.buildContext(0, 0), PersonaPrompts.buildContext(23, 59))) {
                 val a = nativeChatMl(
                     PersonaPrompts.buildSystem(system),
@@ -173,16 +159,14 @@ class PersonaPromptsTest {
     }
 
     @Test
-    fun builtinPersonaPromptUsesNeutralFewshot() {
+    fun builtinPersonaPromptUsesTsundereFewshot() {
         val expected = harmonyPrompt(PersonaPrompts.DEFAULT_PROMPT, "", "你好呀")
         val actual = nativeChatMl(
             PersonaPrompts.buildSystem(),
             PersonaPrompts.buildUser("你好呀"),
         )
         assertEquals(expected, actual)
-        assertTrue(actual.contains(PersonaPrompts.FEWSHOT_NEUTRAL))
-        assertFalse(actual.contains("ツンデレ"))
-        assertFalse(actual.contains("HK416", ignoreCase = true))
+        assertTrue(actual.contains(PersonaPrompts.FEWSHOT_HK416))
     }
 
     @Test

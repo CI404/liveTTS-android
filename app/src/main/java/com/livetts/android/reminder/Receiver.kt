@@ -3,8 +3,6 @@ package com.livetts.android.reminder
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.livetts.android.core.compliance.PrivacyConsent
-import com.livetts.android.core.nlreminder.NlReminderService
 
 /**
  * 闹钟触发入口。Manifest 里 `exported="false"`，只接受显式 Intent（DESIGN §2.4）。
@@ -19,23 +17,9 @@ import com.livetts.android.core.nlreminder.NlReminderService
 class ReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        // 合规闸门：未同意当前隐私政策（含 1.0 旧同意）时不响铃、不重排、不发通知；
-        // 同意后由 MainActivity / BootReceiver 的 ReminderResync 依据已有 reminders.json 重新排定。
-        if (!PrivacyConsent.isAgreed(context.filesDir)) {
-            ReminderConfig.log("未同意当前隐私政策：忽略提醒广播 ${intent.action}")
-            return
-        }
         when (intent.action) {
             ReminderScheduler.ACTION_FIRE -> handleSlotFire(context, intent)
             ReminderScheduler.ACTION_FIRE_ONESHOT -> handleOneShot(context, intent)
-            // 长周期重复的「再排」闹钟（下一次 > 7 天时先挂它，到点把规则落回普通 pending）
-            NlReminderService.ACTION_NL_ARM -> {
-                val id = intent.getIntExtra(NlReminderService.EXTRA_NL_ID, -1)
-                if (id >= 0) {
-                    runCatching { NlReminderService.onArmFired(context, id) }
-                        .onFailure { ReminderConfig.log("NL 再排闹钟处理异常：${it.message}") }
-                }
-            }
             else -> ReminderConfig.log("ReminderReceiver 收到未知 action：${intent.action}")
         }
     }
@@ -102,11 +86,6 @@ class ReminderReceiver : BroadcastReceiver() {
         if (seq >= 0) {
             ReminderStore.removePending(context, seq)
             ReminderConfig.log("一次性提醒已触发，移出 pending：seq=$seq \"$text\"")
-        }
-        // 重复提醒（NL 创建）先重排下一次，再发通知 —— 顺序与槽位一致：重排失败也不能被通知异常打断。
-        if (seq >= 0) {
-            runCatching { NlReminderService.onOneShotFired(context.applicationContext, seq) }
-                .onFailure { ReminderConfig.log("NL 重复提醒重排异常：${it.message}") }
         }
         val notifySeq = if (seq >= 0) seq else (System.currentTimeMillis() / 1000L % 1000L).toInt()
         ReminderNotifier.notifyOneShot(context, notifySeq, title, text)

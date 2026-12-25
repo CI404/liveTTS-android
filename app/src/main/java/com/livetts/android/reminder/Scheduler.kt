@@ -10,11 +10,7 @@ import java.time.ZoneId
 
 /** 一次注册的结果。Failed 带 code 是为了让界面能分支出不同话术（DESIGN §8.7） */
 sealed class ScheduleResult {
-    /**
-     * @property seq 记账版调用（[ReminderScheduler.scheduleOneShotRecorded]）分配的一次性序号；
-     *   非记账调用为 -1。NL 提醒的服务层用它把 `nl_reminders.json` 的记录与 pending 对上。
-     */
-    data class Ok(val triggerAt: Long, val seq: Int = -1) : ScheduleResult()
+    data class Ok(val triggerAt: Long) : ScheduleResult()
     data class Failed(val code: String, val message: String) : ScheduleResult()
 }
 
@@ -386,7 +382,6 @@ object ReminderScheduler {
             } else {
                 ReminderConfig.log("一次性提醒已排定并记账：seq=$seq at=$triggerAtMillis \"$text\"")
             }
-            return ScheduleResult.Ok(r.triggerAt, seq)
         }
         return r
     }
@@ -474,9 +469,6 @@ object ReminderScheduler {
             action = ACTION_FIRE_ONESHOT
             putExtra(EXTRA_TITLE, title)
             putExtra(EXTRA_TEXT, text)
-            // 序号必须写进 Intent：触发时 Receiver 靠它把 pending 记账条目移出列表
-            // （extras 不参与 PendingIntent 身份比较，补上不影响已排定条目的覆盖/取消）。
-            if (seq >= 0) putExtra(EXTRA_SEQ, seq)
         }
         return try {
             val pi = PendingIntent.getBroadcast(

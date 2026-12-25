@@ -1,7 +1,7 @@
 # liveTTS Android 移植报告
 
 > 日期：2026-12-12 凌晨
-> 设备：小米 15（<device-model>）/ HyperOS V816 / Android 16 (SDK 36) / arm64-v8a / Snapdragon 8 Elite / 11.4 GB RAM
+> 设备：小米 15（24129PN74G）/ HyperOS V816 / Android 16 (SDK 36) / arm64-v8a / Snapdragon 8 Elite / 11.4 GB RAM
 > 模型：Qwen3.5-4B UD-Q3_K_XL（2,436,420,768 B）+ HK416 VITS ONNX
 > 基线：鸿蒙版 liveTTS（Kirin 9030 Pro）
 
@@ -323,7 +323,7 @@ ChatML 逐字节对齐 docs/assets/PERSONA_PORT.md §2.4
 
 ### 5.1 构建
 ```powershell
-$env:JAVA_HOME = '<repo>\jdk\jdk-21'
+$env:JAVA_HOME = 'E:\liveTTS-Android\jdk\jdk-21'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-apk.ps1
 # 产物：app\build\outputs\apk\debug\app-debug.apk  （约 231 MB）
 ```
@@ -333,13 +333,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-apk.ps1
 
 ### 5.2 资产
 ```
-Live2D  ← <assets-dir>\entry\src\main\resources\rawfile\web   （⚠ 不是项目根的 web\，那份是旧版）
-ONNX    ← <assets-dir>\vits\onnx\v2                            （只两个文件，全 fp32）
-G2P     ← <assets-dir>\entry\src\main\resources\rawfile\models\hk416
+Live2D  ← E:\liveTTS\entry\src\main\resources\rawfile\web   （⚠ 不是项目根的 web\，那份是旧版）
+ONNX    ← E:\liveTTS\vits\onnx\v2                            （只两个文件，全 fp32）
+G2P     ← E:\liveTTS\entry\src\main\resources\rawfile\models\hk416
 GGUF    不入 assets，推送：
         adb push <模型>.gguf /sdcard/Android/data/com.livetts.android/files/models/
 ```
-Gradle 通过 `-PlivettsSourceRoot` / `LIVETTS_SRC` / 默认 `<assets-dir>` 定位源资产，**找不到时降级成瘦包而不是报错**。
+Gradle 通过 `-PlivettsSourceRoot` / `LIVETTS_SRC` / 默认 `E:/liveTTS` 定位源资产，**找不到时降级成瘦包而不是报错**。
 
 ### 5.3 调试通道（仅 debuggable）
 ```bash

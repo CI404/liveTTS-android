@@ -36,7 +36,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.livetts.android.core.nlreminder.NlReminderService
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -294,8 +293,6 @@ fun ReminderScreen(onBack: () -> Unit) {
                             text = "取消",
                             onClick = {
                                 val ok = ReminderScheduler.cancelOneShot(context, entry)
-                                // 这条 pending 是自然语言创建的 → 同步删掉 NL 记录与再排闹钟，避免重启被复活
-                                if (ok) NlReminderService.onPendingCancelled(context, entry.seq)
                                 message = if (ok) "已取消 ${formatPending(entry)}" else "取消失败：见日志"
                                 pendingList = ReminderStore.load(context).pending
                             },

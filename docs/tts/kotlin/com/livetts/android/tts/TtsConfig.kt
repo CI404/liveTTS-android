@@ -11,7 +11,7 @@ import java.io.InputStream
  *
  * Every numeric value below is either
  *   (a) read back from the ONNX graphs / reference tensors by `probe\inspect_onnx.py`, or
- *   (b) recorded in `<assets-dir>\vits\meta.json`, or
+ *   (b) recorded in `E:\liveTTS\vits\meta.json`, or
  *   (c) measured by `probe\run_tts.py` on the reference sentence.
  * The evidence column in `docs\tts\SPEC.md` section 2 maps each one to its source.
  *
@@ -89,7 +89,7 @@ object TtsConfig {
 
     // ---------------------------------------------------------------------
     // Integrity data for the two shipped models (SHA256 measured on the
-    // source files in <assets-dir>\vits\onnx\v2\ on 2026-12-11).
+    // source files in E:\liveTTS\vits\onnx\v2\ on 2026-12-11).
     // Only used when TtsRuntimeConfig.verifyModelSha256 is true, because hashing
     // 115 MB on every cold start costs time on a phone.
     // ---------------------------------------------------------------------

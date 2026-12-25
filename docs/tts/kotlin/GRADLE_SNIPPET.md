@@ -99,7 +99,7 @@ android {
 | ABI | AAR 是否提供 | 工程是否会打包 | 说明 |
 |---|---|---|---|
 | `arm64-v8a` | 是 | **是** | 真机 |
-| `x86_64` | 是 | **是** | `<emulator>` |
+| `x86_64` | 是 | **是** | `emulator-5554` |
 | `armeabi-v7a` | 是 | 否（被 abiFilters 过滤） | A1 的 llama JNI 也没有 v7a，本来就不支持 |
 | `x86` | 是 | 否（被过滤） | 32 位模拟器才需要 |
 
@@ -270,7 +270,7 @@ $buildTools = Get-ChildItem "$env:LOCALAPPDATA\Android\Sdk\build-tools" -Directo
 `app/build.gradle.kts` 的 `stageExternalAssets` 目前只把：
 
 - `entry/src/main/resources/rawfile/web` -> `assets/web/...`
-- `<assets-dir>/vits/onnx/v2/hk416.{text2dur,mel2wav}.onnx` -> `assets/vits/onnx/...`
+- `E:/liveTTS/vits/onnx/v2/hk416.{text2dur,mel2wav}.onnx` -> `assets/vits/onnx/...`
 
 实际 `app\build\stagedAssets\` 里只有 `web/` 和 `vits/onnx/` 两类，
 **没有 `vits/meta.json`，也没有 `vits/tts/*.json`**。
@@ -324,7 +324,7 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
 （与 `SPEC.md` §0.3 提议的 `onnx/<cardId>/{text2dur,mel2wav}.onnx` 不同）。
 多角色卡是后续任务，代码里已用 `TODO(multi-card)` 标注。
 
-如果不想依赖 `<assets-dir>` 存在，也可以把这三个 JSON（共 24,044 B）直接提交到
+如果不想依赖 `E:\liveTTS` 存在，也可以把这三个 JSON（共 24,044 B）直接提交到
 `app/src/main/assets/vits/...`；两种方式都能满足 `TtsConfig` 的路径，二选一即可。
 
 ---

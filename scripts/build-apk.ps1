@@ -17,28 +17,10 @@ param(
     [string]$Task = 'assembleDebug',
     [switch]$NoExternalAssets,
     [switch]$Clean,
-    [string]$SdkRoot = ''
+    [string]$SdkRoot = 'C:\Users\CI404\AppData\Local\Android\Sdk'
 )
 
 $ErrorActionPreference = 'Stop'
-
-# ---- SDK 路径解析（开源仓库里不能有本机绝对路径）----
-if ([string]::IsNullOrWhiteSpace($SdkRoot)) {
-    foreach ($e in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT)) {
-        if (-not [string]::IsNullOrWhiteSpace($e) -and (Test-Path $e)) { $SdkRoot = $e; break }
-    }
-}
-if ([string]::IsNullOrWhiteSpace($SdkRoot)) {
-    $localProps = Join-Path $PSScriptRoot '..\local.properties'
-    if (Test-Path $localProps) {
-        $line = Select-String -Path $localProps -Pattern '^sdk\.dir=' | Select-Object -First 1
-        if ($line) { $SdkRoot = ($line.Line -replace '^sdk\.dir=', '').Trim() }
-    }
-}
-if ([string]::IsNullOrWhiteSpace($SdkRoot) -or -not (Test-Path $SdkRoot)) {
-    throw "找不到 Android SDK。请设置 ANDROID_HOME，或在 local.properties 里写 sdk.dir=<路径>。"
-}
-
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Gradlew = Join-Path $RepoRoot 'gradlew.bat'

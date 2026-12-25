@@ -1,7 +1,5 @@
 # A1 踩坑记录（工程骨架与构建链）
 
-> 说明：本文里的 `<repo>` / `<home>` 等占位符代表作者本机的路径，照着做时请换成你自己的。
-
 > 面向 A2/A3/A4 与整合阶段。每条 = 现象 / 原因 / 对策。只写**会再次遇到的**，不写一次性笔误。
 > 最后更新：2026-12-11
 
@@ -21,7 +19,7 @@
   # dl.google.com 单连接实测 ~280 KB/s，用分段并行可拉到 ~1 MB/s
   & scripts\download-parallel.ps1 `
       -Url https://dl.google.com/android/repository/android-ndk-r27-windows.zip `
-      -OutFile <repo>\tools\android-ndk-r27-windows.zip -Parts 8
+      -OutFile E:\liveTTS-Android\tools\android-ndk-r27-windows.zip -Parts 8
   Expand-Archive ...\android-ndk-r27-windows.zip -DestinationPath C:\...\Sdk\ndk\
   Rename-Item C:\...\Sdk\ndk\android-ndk-r27 C:\...\Sdk\ndk\27.0.12077973
   ```
@@ -39,8 +37,8 @@
 - 实测：Android Studio `jbr` = 25.0.3，DevEco `jbr` = 25.0.2，
   `C:\Program Files\Eclipse Adoptium\jre-17.0.16.8-hotspot` 是 **JRE**（`bin\javac.exe` 不存在），不能当 JDK 用。
 - 现象（若用 25）：Gradle 8.x 会直接 `Unsupported class file major version 69`。
-- 对策：Temurin 21 解压到 `<repo>\jdk\`，`gradle.properties` 里
-  `org.gradle.java.home=<repo>/jdk/<jdk-21...>`。**不要改系统 PATH / JAVA_HOME**，
+- 对策：Temurin 21 解压到 `E:\liveTTS-Android\jdk\`，`gradle.properties` 里
+  `org.gradle.java.home=E:/liveTTS-Android/jdk/<jdk-21...>`。**不要改系统 PATH / JAVA_HOME**，
   否则会和 DevEco 的鸿蒙工具链互相打架。
 
 ### 1.4 网络：**单连接被限速到 ~280 KB/s，但多连接可叠加到 ~1 MB/s+**
@@ -61,7 +59,7 @@
 
 - 现象：`pwsh -NoProfile -File xxx.ps1` 报 `无法将“pwsh”项识别为 cmdlet`。
 - 原因：本会话的工具进程是用绝对路径起的 pwsh，`pwsh` 不在子进程 PATH 上。
-- 对策：后台任务里**直接 `& '<repo>\script.ps1'`** 调用，不要再套一层 `pwsh`。
+- 对策：后台任务里**直接 `& 'E:\...\script.ps1'`** 调用，不要再套一层 `pwsh`。
 
 ---
 
@@ -69,7 +67,7 @@
 
 ### 2.1 源码版本比预期新很多，`src/` 已重构
 
-- `<assets-dir>\tools\llama.cpp` 是 **2026-11-26** 的提交（`28148b5`），版本号 `1.1.0-dev`。
+- `E:\liveTTS\tools\llama.cpp` 是 **2026-11-26** 的提交（`28148b5`），版本号 `1.1.0-dev`。
 - `src/` 下已经是「一个大 `llama` 静态库 + `models/*.cpp` 按 glob 编进去」的结构
   （`llama.cpp` / `llama-graph.cpp` / `llama-kv-cache*.cpp` / `llama-vocab.cpp` ...），
   不再有历史上那种按模块拆多个 target 的布局。
@@ -116,10 +114,10 @@
 
 ## 3. 资产挂载
 
-### 3.1 Live2D 必须用 `rawfile\web`，**不是** `<assets-dir>\web`
+### 3.1 Live2D 必须用 `rawfile\web`，**不是** `E:\liveTTS\web`
 
-- `<assets-dir>\web\app.js` = **10.5 KB / 316 行**（旧版，缺 `reloadModel`/`modelGen`/`setMouth`/`setMood`/`sayBi`）
-- `<assets-dir>\entry\src\main\resources\rawfile\web\app.js` = **26.5 KB / 611 行**（完整 JS 桥）
+- `E:\liveTTS\web\app.js` = **10.5 KB / 316 行**（旧版，缺 `reloadModel`/`modelGen`/`setMouth`/`setMood`/`sayBi`）
+- `E:\liveTTS\entry\src\main\resources\rawfile\web\app.js` = **26.5 KB / 611 行**（完整 JS 桥）
 - 两个目录下 `model_data.js`、`lib/**`、`live2d/hk416/**`、`index.html` **逐字节相同**，
   **只有 `app.js` 和 `style.css` 不同**。选错的现象是 `evaluateJavascript` 全部静默失败，
   非常像「WebView 集成坏了」，实际是资产选错。
@@ -128,8 +126,8 @@
 ### 3.2 为什么用 `Sync` 暂存而不是直接 `assets.srcDirs +=`
 
 - 想让 APK 内路径是 `assets/web/...`，就得把 `web` 的**父目录**加成 assets 源；而 live2d 的父目录是
-  `rawfile\`，ONNX 的父目录是 `<assets-dir>\`（里面有 2.4 GB 模型和 113 MB 卡片）——直接挂会撑爆 APK。
-- 用目录联接（`mklink /J`）把 `<assets-dir>\web` 链进 `app\src\main\assets\web`：Java NIO 遍历时
+  `rawfile\`，ONNX 的父目录是 `E:\liveTTS\`（里面有 2.4 GB 模型和 113 MB 卡片）——直接挂会撑爆 APK。
+- 用目录联接（`mklink /J`）把 `E:\liveTTS\web` 链进 `app\src\main\assets\web`：Java NIO 遍历时
   junction 被当成符号链接，AGP 合并 assets **不一定会跟随**，跨平台也不可靠。
 - 结论：用 Gradle `Sync` 任务把两个目录拷进 `build\stagedAssets\`（web 16.6 MB + ONNX 116 MB），
   再把 `build\stagedAssets` 作为 assets 源，并用
@@ -223,7 +221,7 @@
 
 ### 4.3 模拟器 `adb devices` 显示 `unauthorized`
 
-- 现象：刚起机时 `<emulator>  unauthorized`，`adb shell` 全部被拒。
+- 现象：刚起机时 `emulator-5554  unauthorized`，`adb shell` 全部被拒。
 - 对策：`adb kill-server` → `adb start-server`，等 5 秒即变 `device`。比删 `~/.android/adbkey` 温和。
 
 ### 4.4 `swiftshader_indirect` 已经不进 `-help-gpu` 文档了
@@ -277,9 +275,9 @@ I LivettsShell: backend = CPU : SSE3 = 1 | SSSE3 = 1 | LLAMAFILE = 1 | REPACK = 
 
 | 项 | 值 |
 |---|---|
-| NDK | `27.0.12077973` @ `$ANDROID_HOME\ndk\27.0.12077973`（2,252 MB / 7,935 files） |
+| NDK | `27.0.12077973` @ `C:\Users\CI404\AppData\Local\Android\Sdk\ndk\27.0.12077973`（2,252 MB / 7,935 files） |
 | CMake | `3.22.1` @ `Sdk\cmake\3.22.1`（ninja 1.10.2） |
-| JDK | Temurin **21.0.13.1+2** @ `<repo>\jdk\jdk-21`（不用系统 JDK，不改 PATH） |
+| JDK | Temurin **21.0.13.1+2** @ `E:\liveTTS-Android\jdk\jdk-21`（不用系统 JDK，不改 PATH） |
 | Gradle | 8.11.1（wrapper + 本地解压副本各一份） |
 | AGP / Kotlin | 8.9.1 / 2.1.10（Compose compiler 插件同版本） |
 | llvm 工具链 | NDK 自带 clang（r27 = clang 18） |
@@ -314,10 +312,10 @@ I LivettsShell: backend = CPU : SSE3 = 1 | SSSE3 = 1 | LLAMAFILE = 1 | REPACK = 
 ### 6.1 Gradle 工程结构
 
 ```
-<repo>\
+E:\liveTTS-Android\
 ├── settings.gradle.kts        rootProject.name = "liveTTS-Android"；include(":app")
 ├── build.gradle.kts           AGP 8.9.1 / Kotlin 2.1.10 / compose plugin 2.1.10
-├── gradle.properties          org.gradle.java.home -> <repo>/jdk/<jdk-21...>
+├── gradle.properties          org.gradle.java.home -> E:/liveTTS-Android/jdk/<jdk-21...>
 ├── gradlew / gradlew.bat      Gradle 8.11.1
 ├── app\                       唯一 Android module（com.android.application）
 │   └── src\main\
@@ -358,9 +356,9 @@ I LivettsShell: backend = CPU : SSE3 = 1 | SSSE3 = 1 | LLAMAFILE = 1 | REPACK = 
 
 | APK 内路径 | 来源 | 用途 |
 |---|---|---|
-| `assets/web/index.html` | `<assets-dir>\entry\src\main\resources\rawfile\web\` | **Live2D 唯一入口** |
+| `assets/web/index.html` | `E:\liveTTS\entry\src\main\resources\rawfile\web\` | **Live2D 唯一入口** |
 | `assets/web/app.js` 等 | 同上（26.5 KB / 611 行版） | JS 桥 |
-| `assets/vits/onnx/hk416.text2dur.onnx` | `<assets-dir>\vits\onnx\v2\` | TTS 时长预测 |
+| `assets/vits/onnx/hk416.text2dur.onnx` | `E:\liveTTS\vits\onnx\v2\` | TTS 时长预测 |
 | `assets/vits/onnx/hk416.mel2wav.onnx` | 同上 | TTS mel -> wave |
 
 - **不用** `assets/index.html`（曾有跳转 shim，已删）：路径只有 `assets/web/index.html` 一个规范入口，
