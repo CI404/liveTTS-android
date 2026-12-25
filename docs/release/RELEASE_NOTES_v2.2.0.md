@@ -9,6 +9,15 @@
 - 版本：versionName `2.2.0` · versionCode `6` · 包名 `com.livetts.android`。
 - 源码：`main` 的合并提交（树 = GPT 新版）；v2.0.0/v2.1.0 留在 git tags。
 
+## 下载
+
+| 文件 | 大小 | SHA-256 |
+|---|---:|---|
+| liveTTS-android-2.2.0-full.apk | 240421205 B（229.28 MB） | $sha |
+
+- 签名证书 SHA-256 93472e06a46509b6762ff995ecdd008d3a81585859e26f54b1ee9b39fe436635（与旧版相同，可覆盖升级）。
+- GitHub Release: https://github.com/CI404/liveTTS-android/releases/tag/v2.2.0
+
 ## 验证
 - `gradlew testDebugUnitTest`：166 项 / 0 失败 / 0 跳过（GPT 带入的测试）。
 - `gradlew assembleDebug`：BUILD SUCCESSFUL（APK 内含 `assets/web/model_data.js`、两个 ONNX、`assets/character/*`、`libmindspore*`）。
