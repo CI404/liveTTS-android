@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import java.util.Locale
@@ -103,7 +104,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // edge-to-edge：窗口尺寸不随键盘变化（否则 Live2D WebView 会被重排、画面跳动）。
         // 键盘让位靠底部输入条的 imePadding()，见 CharacterOverlay / ChatScreen。
-        enableEdgeToEdge()
+        // The app uses a dark canvas even when Android is in light mode.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         handleReminderIntent(intent)
         handleDebugIntent(intent)
         installReminderSayProvider()

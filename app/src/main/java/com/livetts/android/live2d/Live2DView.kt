@@ -1,5 +1,7 @@
 package com.livetts.android.live2d
 
+import com.livetts.android.ui.LivettsPalette
+
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -516,7 +518,7 @@ fun Live2DView(
                         )
                         Text(
                             text = "10 MB 内联模型首次加载约 2-3 秒",
-                            color = ComposeColor(0xFF6B7484),
+                            color = LivettsPalette.textFaint,
                             fontSize = 11.sp,
                         )
                     }

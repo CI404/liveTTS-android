@@ -1,6 +1,8 @@
 package com.livetts.android.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import androidx.compose.ui.graphics.Color
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -23,8 +25,8 @@ internal object LivettsPalette {
     val onPrimary = Color(0xFF08160F)
     val text = Color(0xFFE8ECF1)
     val textSecondary = Color(0xFFC3CAD6)
-    val textDim = Color(0xFF8A93A3)
-    val textFaint = Color(0xFF6B7484)
+    val textDim = Color(0xFFAAB5C6)
+    val textFaint = Color(0xFF9BA8BC)
     val error = Color(0xFFFF6B6B)
     val outline = Color(0xFF272D38)
     val divider = Color(0xFF232936)
@@ -94,5 +96,10 @@ internal val livettsDarkColors: Colors = darkColorScheme(
 
 @Composable
 internal fun LivettsTheme(content: @Composable () -> Unit) {
-    MiuixTheme(colors = livettsDarkColors, content = content)
+    MiuixTheme(colors = livettsDarkColors) {
+        // Miuix defaults to black outside components that supply a content color.
+        CompositionLocalProvider(LocalContentColor provides MiuixTheme.colorScheme.onBackground) {
+            content()
+        }
+    }
 }

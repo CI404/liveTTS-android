@@ -1,5 +1,7 @@
 package com.livetts.android.live2d
 
+import com.livetts.android.ui.LivettsPalette
+
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -170,7 +172,7 @@ class Live2DTestActivity : ComponentActivity() {
                     )
                     Text(
                         text = "readyCount=${controller?.readyCount ?: 0} readyMs=${controller?.lastReadyMs ?: -1}",
-                        color = Color(0xFF6B7484),
+                        color = LivettsPalette.textFaint,
                         fontSize = 10.sp,
                     )
                 }

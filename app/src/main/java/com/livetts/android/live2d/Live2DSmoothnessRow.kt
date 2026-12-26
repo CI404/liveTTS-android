@@ -1,5 +1,7 @@
 package com.livetts.android.live2d
 
+import com.livetts.android.ui.LivettsPalette
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,7 +47,7 @@ fun Live2DSmoothnessRow(modifier: Modifier = Modifier) {
         )
         Text(
             text = "待机与说话时 $fps fps；生成回复期间降到 20 fps（人物继续动，同时给推理让出 CPU）",
-            color = Color(0xFF8A93A3),
+            color = LivettsPalette.textDim,
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
         )
