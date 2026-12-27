@@ -9,7 +9,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
-/** A session ends on disconnect or process exit. Never persist the bearer token. */
+/** Restore only an explicitly saved profile before choosing the inference backend. */
 internal object CloudChat {
     class Session(val endpoint: String, val model: String, val token: String)
     @Volatile private var session: Session? = null
@@ -28,11 +28,50 @@ internal object CloudChat {
             else uri.toASCIIString() + "/chat/completions"
     }
 
-    @Synchronized fun connect(url: String, model: String, key: String) {
-        require(model.isNotBlank() && !generating && !ConversationController.busy && !LlmSession.generating)
-        session = Session(endpoint(url), model.trim(), key.trim())
+    @Volatile var restored=false
+        private set
+    @Volatile var saved=false
+        private set
+    @Volatile var failed=false
+        private set
+    val address get()=session?.endpoint.orEmpty()
+    val modelName get()=session?.model.orEmpty()
+    val hasKey get()=session?.token?.isNotEmpty()==true
+
+    fun profile(url:String,model:String,key:String):Session {
+        require(model.isNotBlank() && model.length<=256 && url.length<=2048 && key.length<=8192)
+        require(key.trim().none {it.isISOControl()} && model.none {it.isISOControl()})
+        return Session(endpoint(url),model.trim(),key.trim())
     }
-    @Synchronized fun disconnect() { session = null; stop() }
+    fun resolve(old:Session?,url:String,model:String,key:String,reuse:Boolean):Session {
+        if(!reuse) return profile(url,model,key)
+        require(old!=null && old.endpoint==endpoint(url) && key.isBlank())
+        return profile(url,model,old.token)
+    }
+    @Synchronized fun restore(ctx:android.content.Context) {
+        if(restored) return
+        try {
+            session=CloudProfile(ctx).read()
+            saved=enabled
+        } catch(_:Exception) {failed=true;session=null}
+        restored=true
+    }
+    @Synchronized fun connect(ctx:android.content.Context,url:String,model:String,key:String,keep:Boolean,reuse:Boolean) {
+        check(!generating && !ConversationController.busy && !LlmSession.generating)
+        val next=resolve(session,url,model,key,reuse)
+        if(keep) CloudProfile(ctx).save(next) else if(saved || failed) CloudProfile(ctx).clear()
+        session=next
+        saved=keep
+        restored=true
+        failed=false
+    }
+    @Synchronized fun disconnect(ctx:android.content.Context) {
+        session=null
+        stop()
+        if(saved || failed) CloudProfile(ctx).clear()
+        saved=false
+        failed=false
+    }
     @Synchronized fun stop() {
         cancelled = true
         request?.let { old -> Thread { old.disconnect() }.start() }

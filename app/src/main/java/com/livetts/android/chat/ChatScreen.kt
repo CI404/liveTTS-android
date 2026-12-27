@@ -25,7 +25,7 @@ import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-fun ChatScreen(onBack: () -> Unit, onModels: () -> Unit) {
+fun ChatScreen(onToday:()->Unit, onBack: () -> Unit, onModels: () -> Unit) {
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
     val card = remember { CardStore.active(context) }
@@ -49,6 +49,7 @@ fun ChatScreen(onBack: () -> Unit, onModels: () -> Unit) {
         val input = draft.trim()
         if (input.isEmpty() || pending.isNotEmpty()) return
         Assistant.local(context,card?.id,input)?.let {
+            Assistant.diary(context,card?.id,input)
             dialogue.record(input,"",it)
             draft = ""
             notice = ""
@@ -57,7 +58,7 @@ fun ChatScreen(onBack: () -> Unit, onModels: () -> Unit) {
         val cloud = CloudChat.enabled
         if (!cloud && !status.isLoaded) { notice = "请先选择本地模型"; return }
         if (ConversationController.busy) { notice = "角色还在回复，请稍候"; return }
-        val prompt = ConversationController.buildUserText(Assistant.prompt(context,card?.id,dialogue.prompt(input)), ConversationController.buildUserContext())
+        val prompt = if(cloud) input else ConversationController.buildUserText(Assistant.prompt(context,card?.id,dialogue.prompt(input)), ConversationController.buildUserContext())
         val listener = object : LlmSession.GenerateListener {
                 override fun onPartial(text: String) {
                     val reply = ReplyParser.parse(text, done = false)
@@ -74,6 +75,7 @@ fun ChatScreen(onBack: () -> Unit, onModels: () -> Unit) {
                             draft = draft.ifBlank { input }
                         } else {
                             val (jp, zh) = ConversationController.normalizeBilingual(reply.jp, reply.zh)
+                            Assistant.diary(context,card?.id,input)
                             dialogue.record(input, jp, zh)
                         }
                     }
@@ -96,6 +98,7 @@ fun ChatScreen(onBack: () -> Unit, onModels: () -> Unit) {
                 Text(if (CloudChat.enabled) "云端 · 仅发送本轮" else if (status.isLoaded) "本地 · 文字对话" else if (status.state == LlmSession.State.LOADING) "正在加载…" else "尚未加载模型",
                     fontSize = 12.sp, color = colors.onSurfaceSecondary)
             }
+            TextButton(text = "今日", onClick = onToday)
             TextButton(text = "模型", onClick = onModels)
         }
         LaunchedEffect(turns, running) { list.scrollToItem(0) }

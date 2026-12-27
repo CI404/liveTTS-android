@@ -50,7 +50,7 @@ enum class Screen(val parent: Screen?) {
     Character(null),
 
     /** 二级：完整对话 */
-    Chat(Character),
+    Chat(Character), Space(Character),
 
     /** 二级：设置（齿轮进入） */
     Settings(Character), Cards(Character), Models(Character),
@@ -83,6 +83,30 @@ class MainActivity : ComponentActivity() {
     private var live2dController: Live2DController? = null
 
     /** 提醒页的返回目标：设置页进入 → 回设置；点通知进入 → 回角色页 */
+    private var spaceParent=Screen.Character
+    private val spaceEntry=mutableStateOf(com.livetts.android.space.Entry())
+    private val spaceSession=mutableStateOf(0L)
+    private fun openSpace(entry:com.livetts.android.space.Entry=com.livetts.android.space.Entry()) {
+        spaceParent=if(screen.value==Screen.Chat) Screen.Chat else Screen.Character
+        spaceEntry.value=entry
+        spaceSession.value++
+        screen.value=Screen.Space
+    }
+    @Suppress("DEPRECATION")
+    private fun handleSpace(i:Intent?) {
+        if(i==null) return
+        when(i.action) {
+            "com.livetts.android.PLAN" -> openSpace()
+            "com.livetts.android.FOCUS" -> openSpace(com.livetts.android.space.Entry(1))
+            Intent.ACTION_SEND -> when {
+                i.type=="text/plain" -> i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(1000)?.let {
+                    openSpace(com.livetts.android.space.Entry(text=it))
+                }
+                i.type?.startsWith("image/")==true -> i.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+                    ?.takeIf { it.scheme=="content" }?.let {openSpace(com.livetts.android.space.Entry(3,image=it))}
+            }
+        }
+    }
     private var libraryParent = Screen.Character
     private var reminderParent: Screen = Screen.Settings
 
@@ -111,6 +135,7 @@ class MainActivity : ComponentActivity() {
         )
         handleReminderIntent(intent)
         handleDebugIntent(intent)
+        handleSpace(intent)
         installReminderSayProvider()
         // 生成期间保持动画（用户反馈"思考中人物定住"）：默认 20fps 降帧，可在设置里改回暂停
         run {
@@ -126,11 +151,28 @@ class MainActivity : ComponentActivity() {
         report.forEach { Log.i(TAG, it) }
         setContent {
             LivettsTheme {
+                var ready by remember { mutableStateOf(CloudChat.restored) }
+                if(!ready) {
+                    LaunchedEffect(Unit) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            CloudChat.restore(applicationContext)
+                        }
+                        ready=true
+                        if(CloudChat.failed) android.widget.Toast.makeText(applicationContext,
+                            "云端设置无法读取，已切回本地。请在设置中重新配置。",android.widget.Toast.LENGTH_LONG).show()
+                    }
+                    return@LivettsTheme
+                }
                 val current = screen.value
                 var active by remember { mutableStateOf(restoredCard) }
                 val stateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 val context = LocalContext.current
+                val sessionKey=spaceSession.value
+                LaunchedEffect(sessionKey) {
+                    if(sessionKey>0) stateHolder.removeState("space-"+(sessionKey-1))
+                }
                 val parent = when (current) {
+                    Screen.Space -> spaceParent
                     Screen.Reminder -> reminderParent
                     Screen.Cards, Screen.Models -> libraryParent
                     else -> current.parent
@@ -139,10 +181,10 @@ class MainActivity : ComponentActivity() {
                     libraryParent = current
                     screen.value = page
                 }
-                val saveKey = remember(current) {
+                val saveKey = remember(current,spaceSession.value) {
                     if (current == Screen.Character || current == Screen.Chat)
                         current.name + ":" + CardStore.activeId(context)
-                    else current.name
+                    else if(current==Screen.Space) "space-"+spaceSession.value else current.name
                 }
 
                 // 二级/三级返回上一级；一级（角色页）不拦截，交给系统（退出 App 语义）。
@@ -284,6 +326,7 @@ class MainActivity : ComponentActivity() {
                             phaseText = phaseText,
                             stageText = stageText,
                             noModel = !CloudChat.enabled && llmState.value == LlmSession.State.NO_MODEL,
+                            onToday = {openSpace()}, resumed = resumed,
                             onOpenCards = { openLibrary(Screen.Cards) },
                             onOpenModels = { openLibrary(Screen.Models) },
                             onOpenChat = { screen.value = Screen.Chat },
@@ -292,7 +335,8 @@ class MainActivity : ComponentActivity() {
                         )
 
                         // 下面三页都自带不透明 Scaffold 背景，正好盖住 Live2D 层
-                        Screen.Chat -> ChatScreen(onBack = { screen.value = Screen.Character }, onModels = { openLibrary(Screen.Models) })
+                        Screen.Space -> com.livetts.android.space.SpaceScreen(spaceEntry.value,{screen.value=spaceParent},{openLibrary(Screen.Cards)})
+                        Screen.Chat -> ChatScreen(onToday={openSpace()},onBack = { screen.value = Screen.Character }, onModels = { openLibrary(Screen.Models) })
 
                         Screen.Reminder -> ReminderScreen(onBack = { screen.value = reminderParent })
 
@@ -322,6 +366,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         handleReminderIntent(intent)
         handleDebugIntent(intent)
+        handleSpace(intent)
     }
 
     /**

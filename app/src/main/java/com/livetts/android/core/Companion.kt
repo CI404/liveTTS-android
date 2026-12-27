@@ -6,19 +6,62 @@ import android.os.BatteryManager
 import java.math.BigDecimal
 import java.math.MathContext
 import java.time.LocalDateTime
+import com.livetts.android.space.Fact
+import com.livetts.android.space.Facts
 
 internal object Companion {
     private fun prefs(ctx: Context, id: String?) = ctx.getSharedPreferences(
         "companion_" + (id ?: ".builtin"), Context.MODE_PRIVATE)
     fun memory(ctx: Context, id: String?) = prefs(ctx,id).getString("memory", "").orEmpty()
-    fun save(ctx: Context, id: String?, notes: String) {
-        prefs(ctx,id).edit { putString("memory", normalize(notes)) }
+    fun cardKey(id:String?)=id ?: ".builtin"
+    @Synchronized fun facts(ctx:Context,id:String?):List<Fact> {
+        val raw=prefs(ctx,id).getString("facts",null)
+        if(raw!=null) return Facts.decode(cardKey(id),raw,false)
+        return normalize(memory(ctx,id)).lines().filter { it.isNotBlank() }.map { Fact(it) }
     }
+    @Synchronized fun update(ctx:Context,id:String?,rows:List<Fact>,backup:Boolean=false,undo:Boolean=false) {
+        val before=facts(ctx,id)
+        val raw=Facts.encode(cardKey(id),rows)
+        Facts.decode(cardKey(id),raw,false)
+        prefs(ctx,id).edit {
+            if(backup) putString("undo",Facts.encode(cardKey(id),before))
+            if(undo) remove("undo")
+            putString("facts",raw)
+            putString("memory",rows.joinToString("\n") { it.text })
+        }
+        Dialogue.forCard(id).forgetContext()
+    }
+    fun rollback(ctx:Context,id:String?)=prefs(ctx,id).getString("undo",null)
+    @Synchronized fun save(ctx: Context, id: String?, notes: String) {
+        val lines=notes.lines().map { it.trim().take(60) }.filter { it.isNotEmpty() }
+        update(ctx,id,Facts.merge(facts(ctx,id),lines))
+    }
+    @Synchronized fun updateIfCurrent(ctx:Context,id:String?,expected:List<Fact>,next:List<Fact>):Boolean {
+        val current=facts(ctx,id)
+        if(current!=expected && (prefs(ctx,id).contains("facts") || current.map{it.text}!=expected.map{it.text})) return false
+        update(ctx,id,next)
+        return true
+    }
+    @Synchronized fun diary(ctx:Context,id:String?,input:String=""):List<String> {
+        val p=prefs(ctx,id)
+        val today=java.time.LocalDate.now()
+        val days=p.getString("journal","").orEmpty().lines().filter { it.length>=12 && it.take(10)>=today.minusDays(29).toString() }
+        if(input.isBlank()) return days.map { it.take(10)+"   ·   "+it.drop(11).substringBefore("  ")+" 次对话\n"+it.substringAfter("  ","") }
+        val row=days.firstOrNull { it.startsWith(today.toString()) }.orEmpty().drop(11).split("  ")
+        val count=(row.first().toIntOrNull() ?: 0)+1
+        val point=input.trim().replace(Regex("\\s+")," ").take(40)
+            .takeIf { it.length>=4 && Facts.valid(it) && !Facts.privateText(input.take(2048)) && !it.startsWith("记住") && !it.startsWith("記住") } ?: "随口聊了几句"
+        val summary=(row.drop(1)+point).distinct().takeLast(3).joinToString("  ")
+        val next=listOf("$today $count  $summary")+days.filterNot { it.startsWith(today.toString()) }
+        p.edit { putString("journal",next.take(30).joinToString("\n")) }
+        return next
+    }
+    @Synchronized fun clearDiary(ctx:Context,id:String?) { prefs(ctx,id).edit {remove("journal")} }
     fun clear(ctx: Context, id: String) { prefs(ctx,id).edit { clear() } }
     fun normalize(notes: String) = notes.lines().map { it.trim().take(60) }.filter { it.isNotEmpty() }
         .distinct().takeLast(40).joinToString("\n")
     fun prompt(ctx: Context, id: String?, text: String): String {
-        val memory = memory(ctx,id).takeLast(150)
+        val memory = facts(ctx,id).sortedBy { it.locked }.joinToString("\n") { it.text }.takeLast(150)
         return if (memory.isBlank() || CloudChat.enabled) text else "关于用户的记忆：$memory\n$text"
     }
 
@@ -56,11 +99,13 @@ internal object Companion {
             else -> if (y.signum()==0) return "不能除以零" else x.divide(y, MathContext.DECIMAL64)
         }.stripTrailingZeros().toPlainString()
     }
-    fun local(ctx: Context,id: String?,input: String): String? {
+    @Synchronized fun local(ctx: Context,id: String?,input: String): String? {
         calculate(input)?.let { return "计算结果为 $it" }
         if (input.startsWith("记住：") || input.startsWith("記住：")) {
             val note = input.substring(3).trim()
             if (note.isBlank()) return "请在冒号后写下要记住的内容"
+            if(!Facts.valid(note)) return "请使用 60 字以内的非敏感内容"
+            if(facts(ctx,id).count { it.locked }>=40) return "记忆已锁满，请先整理"
             save(ctx,id,memory(ctx,id)+"\n"+note.take(60))
             return "已保存在当前角色的本地记忆中"
         }

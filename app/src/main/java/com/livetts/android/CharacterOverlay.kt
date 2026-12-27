@@ -64,6 +64,8 @@ internal fun CharacterOverlay(
     phaseText: String,
     stageText: String,
     noModel: Boolean = false,
+    onToday: () -> Unit,
+    resumed:Boolean,
     onOpenCards: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenChat: () -> Unit,
@@ -85,6 +87,9 @@ internal fun CharacterOverlay(
     var asrUnusable by remember {
         mutableStateOf(SpeechInput.markedUnusable(context) || !speechAvailable)
     }
+    var continuous by remember {mutableStateOf(false)}
+    var rearm by remember {mutableStateOf(false)}
+    var askContinuous by remember {mutableStateOf(false)}
     var showConsent by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -115,10 +120,14 @@ internal fun CharacterOverlay(
                 draft = originalDraft + text
                 speechHint = "已识别：$text"
                 // 说完即发：用户点一次麦克风、说一句、再点一下结束，最自然的交互
-                if (originalDraft.isBlank() && onSubmit(text)) draft = ""
+                if (originalDraft.isBlank() && onSubmit(text)) {
+                    draft = ""
+                    rearm=continuous
+                } else continuous=false
             }
 
             override fun onError(human: String, code: Int) {
+                continuous=false
                 draft = originalDraft
                 listening = false
                 if (code == android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
@@ -144,6 +153,7 @@ internal fun CharacterOverlay(
             override fun onNeedConsent() {
                 listening = false
                 // 端侧不可用且用户没同意过：弹同意框（语音会发送到 Google 的语音服务）
+                continuous=false
                 showConsent = true
             }
         }
@@ -186,6 +196,7 @@ internal fun CharacterOverlay(
         originalDraft = draft
         if (!SpeechInput.hasMicPermission(context)) {
             speechHint = "正在申请麦克风权限…"
+            continuous=false
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
@@ -197,6 +208,45 @@ internal fun CharacterOverlay(
         )
     }
 
+    fun endLoop() {
+        rearm=false
+        continuous=false
+        if(listening) draft=originalDraft
+        listening=false
+        SpeechInput.destroy()
+        speechHint=null
+    }
+    LaunchedEffect(resumed,continuous,listening) {
+        if(!resumed && (continuous || listening)) endLoop()
+    }
+    LaunchedEffect(continuous,listening) {
+        if(continuous && listening) {
+            delay(60000)
+            endLoop()
+            speechHint="本轮已超时，连续对话已停止"
+        }
+    }
+    LaunchedEffect(continuous,rearm,resumed) {
+        if(continuous && rearm && resumed) {
+            if(withTimeoutOrNull(120000) {while(ConversationController.voiceBusy) delay(300);true}!=true) {
+                endLoop()
+                return@LaunchedEffect
+            }
+            delay(1000)
+            if(draft.isBlank() && !ConversationController.voiceBusy) {
+                rearm=false
+                onMicTap()
+            } else endLoop()
+        }
+    }
+    if(askContinuous) androidx.compose.material3.MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme()) {
+        com.livetts.android.space.Confirm("开启连续对话？","每次识别成功后自动发送，回复结束后重新收听。沿用当前语音与对话服务，切页或离开应用即停止。",{askContinuous=false}) {
+            askContinuous=false
+            if(draft.isNotBlank() || listening || ConversationController.voiceBusy) speechHint="请先结束当前输入或回复"
+            else if(asrUnusable) speechHint=KEYBOARD_MIC_HINT
+            else {continuous=true;onMicTap()}
+        }
+    }
     // 发送：清空输入框 → 交给 ConversationController（不等待、不阻塞）
     fun sendText() {
         val text = draft.trim()
@@ -224,6 +274,30 @@ internal fun CharacterOverlay(
             StageAction("模型", R.drawable.icon_model, onOpenModels)
             StageAction("对话", R.drawable.icon_chat, onOpenChat)
             StageAction("设置", null, onOpenSettings)
+        }
+        val space=remember {com.livetts.android.space.SpaceStore(context)}
+        var timer by remember { mutableStateOf(space.focus()) }
+        var clock by remember { mutableStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(resumed) {
+            while(resumed) {
+                clock=System.currentTimeMillis()
+                timer=space.focus(clock)
+                if(timer.end==0L) break
+                delay(15000)
+            }
+        }
+        Row(Modifier.align(Alignment.TopCenter).padding(top=70.dp).widthIn(max=760.dp).fillMaxWidth(),
+            horizontalArrangement=Arrangement.SpaceBetween) {
+            androidx.compose.material3.MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme()) {
+                com.livetts.android.space.Pill(when {
+                    timer.end>0 -> "专注 "+((timer.left(clock)+59999)/60000)+" 分"
+                    timer.active -> "专注已暂停"
+                    else -> "今日  ›"
+                },timer.active,onToday)
+                com.livetts.android.space.Pill(if(continuous)"停止连聊" else "连续对话",continuous) {
+                    if(continuous) endLoop() else askContinuous=true
+                }
+            }
         }
         Column(
             Modifier.align(Alignment.BottomCenter).widthIn(max = 660.dp).fillMaxWidth()
@@ -281,7 +355,7 @@ internal fun CharacterOverlay(
                                 colors.surfaceVariant
                             },
                         )
-                        .clickable { onMicTap() },
+                        .clickable { if(continuous) endLoop() else onMicTap() },
                     contentAlignment = Alignment.Center,
                 ) {
                     androidx.compose.foundation.Image(

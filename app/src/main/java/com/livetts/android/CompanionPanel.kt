@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.*
+import kotlinx.coroutines.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -21,10 +24,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private fun Field(label: String, value: String, secret: Boolean = false, lines: Int = 1, change: (String)->Unit) {
     val c = MiuixTheme.colorScheme
     OutlinedTextField(value,change,Modifier.fillMaxWidth(),label = { Text(label,fontSize = 13.sp) },
+        keyboardOptions=if(secret) KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false) else KeyboardOptions.Default,
         singleLine = lines==1,maxLines = lines,
         visualTransformation = if(secret) PasswordVisualTransformation() else VisualTransformation.None,
         colors = OutlinedTextFieldDefaults.colors(focusedTextColor=c.onSurface,unfocusedTextColor=c.onSurface,
-            focusedBorderColor=c.primary,unfocusedBorderColor=c.outline,cursorColor=c.primary))
+            focusedBorderColor=c.primary,unfocusedBorderColor=c.onSurfaceVariantSummary,cursorColor=c.primary,
+            focusedLabelColor=c.primary,unfocusedLabelColor=c.onSurfaceSecondary))
 }
 
 @Composable
@@ -32,16 +37,9 @@ internal fun CompanionPanel() {
     val ctx = LocalContext.current
     val card = remember { CardStore.active(ctx) }
     val id = card?.id
-    val c = MiuixTheme.colorScheme
     var greet by remember { mutableStateOf(Assistant.greetings(ctx,id)) }
     var edit by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf(Assistant.memory(ctx,id)) }
-    var open by remember { mutableStateOf(false) }
-    var online by remember { mutableStateOf(CloudChat.enabled) }
-    var address by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf("") }
     SmallTitle("陪伴 · " + (card?.name ?: "HK416"))
     Card(insideMargin = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -55,38 +53,111 @@ internal fun CompanionPanel() {
                 Row {
                     TextButton(text="清空草稿",onClick={ notes = "" })
                     TextButton(text="保存",onClick={
-                        Assistant.save(ctx,id,notes)
-                        notes = Assistant.memory(ctx,id)
-                        edit = false
+                        val prior=Assistant.memory(ctx,id).lines()
+                        val list=notes.lines().filter {it.isNotBlank()}
+                        if(list.size>40 || list.any { it !in prior && !com.livetts.android.space.Facts.valid(it) }) {
+                            android.widget.Toast.makeText(ctx,"请检查记忆长度、数量及敏感内容",android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            Assistant.save(ctx,id,notes)
+                            notes = Assistant.memory(ctx,id)
+                            edit = false
+                        }
                     })
                 }
             }
         }
     }
+    CloudSettings()
+}
+
+@Composable private fun CloudSettings() {
+    val ctx=LocalContext.current.applicationContext
+    val c=MiuixTheme.colorScheme
+    val scope=rememberCoroutineScope()
+    var online by remember {mutableStateOf(CloudChat.enabled)}
+    var stored by remember {mutableStateOf(CloudChat.saved)}
+    var failed by remember {mutableStateOf(CloudChat.failed)}
+    var open by remember {mutableStateOf(failed)}
+    var address by remember {mutableStateOf(CloudChat.address)}
+    var model by remember {mutableStateOf(CloudChat.modelName)}
+    var token by remember {mutableStateOf("")}
+    var busy by remember {mutableStateOf(false)}
+    var error by remember {mutableStateOf("")}
+    var remove by remember {mutableStateOf(false)}
+    var replace by remember {mutableStateOf(false)}
+    fun reset() {
+        address=CloudChat.address
+        model=CloudChat.modelName
+        token=""
+        replace=false
+        error=""
+        online=CloudChat.enabled
+        stored=CloudChat.saved
+        failed=CloudChat.failed
+    }
+    fun applyProfile(keep:Boolean,clear:Boolean=false) {
+        if(busy) return
+        val url=address
+        val engine=model
+        val secret=token
+        val reuse=CloudChat.hasKey && !replace
+        busy=true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if(clear) CloudChat.disconnect(ctx)
+                    else CloudChat.connect(ctx,url,engine,secret,keep,reuse)
+                }
+                reset()
+                open=false
+                if(clear) LlmSession.ensureLoaded(ctx)
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                online=CloudChat.enabled
+                error=when {
+                    clear -> "未能确认已清除，请重试。"
+                    e is IllegalArgumentException || e is java.net.URISyntaxException -> "请检查 HTTPS 地址、模型名称和密钥。"
+                    e is IllegalStateException -> "请等待当前回复结束后重试。"
+                    else -> "无法保存本机配置，请检查设备密钥库或选择仅本次使用。"
+                }
+            } finally {busy=false}
+        }
+    }
     SmallTitle("对话服务")
-    Card(insideMargin = PaddingValues(14.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            BasicComponent(title = if (online) "云端模型 · 已启用" else "本地优先 · 云端已关闭",
-                summary = "OpenAI 兼容接口，重启后恢复本地模式", onClick = { open = !open })
-            if (online) TextButton(text="关闭云端并清除密钥",onClick={
-                CloudChat.disconnect()
-                token = ""
-                online = false
-                open = false
-                LlmSession.ensureLoaded(ctx)
-            })
-            if (open && !online) {
-                Field("HTTPS 接口地址，含 /v1",address) { address = it }
-                Field("模型名称",model) { model = it }
-                Field("API Key（只保存在内存）",token,secret=true) { token = it }
-                Text("启用后，当前问题和角色人格会发送到你指定的服务。不会附带本地记忆或过往对话。",fontSize=14.sp,color=c.onSurfaceSecondary)
-                if (error.isNotEmpty()) Text(error,color=c.error)
-                Button(onClick={
-                    runCatching { CloudChat.connect(address,model,token) }.onSuccess {
-                        token = ""; online = true; open = false; error = ""
-                    }.onFailure { error = "请确认 HTTPS 地址和模型名，等待当前回复完成后重试" }
-                }, colors=ButtonDefaults.buttonColorsPrimary()) { Text("同意并启用云端对话") }
+    Card(insideMargin=PaddingValues(14.dp)) {
+        Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            BasicComponent(title=if(online) "云端 · "+CloudChat.modelName else "本地对话",
+                summary=when {
+                    failed -> "读取失败，已停用联网"
+                    stored -> "本机加密保存 · 重启自动启用"
+                    online -> "仅本次使用 · 进程退出后失效"
+                    else -> "配置 OpenAI 兼容服务 ›"
+                },onClick={ if(!busy) {reset();open=!open} })
+            if(error.isNotBlank()) Text(error,color=c.error)
+            if(busy) Text("正在更新配置…",color=c.primary)
+            else if(open) {
+                Field("HTTPS 接口地址，含 /v1",address) {
+                    if(it!=address) {replace=true;token=""}
+                    address=it
+                }
+                Field("模型名称",model) {model=it}
+                if(CloudChat.hasKey && !replace) {
+                    TextButton(text="已配置密钥 · 点此更换",onClick={replace=true})
+                } else Field("API Key（按服务要求填写）",token,secret=true) {token=it}
+                Text("启用后，本轮问题和角色人格会发送到指定服务。保存后将自动恢复云端模式，密钥仅在本机加密保存。",
+                    fontSize=14.sp,color=c.onSurfaceSecondary)
+                Button(onClick={applyProfile(true)},modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColorsPrimary()) {
+                    Text("同意，保存并启用")
+                }
+                TextButton(text=if(stored)"移除已存配置，仅本次使用" else "仅本次使用",onClick={applyProfile(false)})
             }
+            if(!busy && (online || failed || stored)) TextButton(text="切回本地并清除配置",onClick={remove=true})
+        }
+    }
+    if(remove) androidx.compose.material3.MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme()) {
+        com.livetts.android.space.Confirm("清除云端配置？","将删除本机保存的接口、模型名称和密钥。",{remove=false}) {
+            remove=false
+            applyProfile(false,true)
         }
     }
 }

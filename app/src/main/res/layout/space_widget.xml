@@ -1,0 +1,4 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#161A22" android:gravity="center">
+    <TextView android:id="@+id/plan" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:gravity="center" android:text="计划" android:textSize="16sp" android:textColor="#E8ECF1"/>
+    <TextView android:id="@+id/focus" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:gravity="center" android:text="专注" android:textSize="16sp" android:textColor="#5FD3A0"/>
+</LinearLayout>

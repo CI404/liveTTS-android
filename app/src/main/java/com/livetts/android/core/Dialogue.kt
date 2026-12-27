@@ -7,12 +7,15 @@ import kotlinx.coroutines.flow.update
 internal class Dialogue {
     data class Turn(val user: String, val jp: String, val zh: String)
     val turns = MutableStateFlow<List<Turn>>(emptyList())
+    private val context = MutableStateFlow<List<Turn>>(emptyList())
+    fun forgetContext() { context.value=emptyList() }
     fun record(user: String, jp: String, zh: String) {
         if (jp.isBlank() && zh.isBlank()) return
+        context.update { (it + Turn(user,jp,zh)).takeLast(2) }
         turns.update { (it + Turn(user, jp, zh)).takeLast(50) }
     }
     fun prompt(input: String): String {
-        val prior = turns.value.takeLast(2)
+        val prior = context.value
         if (prior.isEmpty()) return input
         return prior.joinToString("\n", postfix = "\n用户：$input") {
             "用户：${it.user.take(100)}\n角色：${it.zh.ifBlank { it.jp }.take(100)}"

@@ -1,0 +1,94 @@
+package com.livetts.android.space
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.*
+import java.util.UUID
+
+internal fun Long.day(): LocalDate = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
+internal fun LocalDate.time() = atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+internal data class Item(val title:String, val due:Long, val kind:String="task", val done:Boolean=false,
+                         val id:String=UUID.randomUUID().toString()) {
+    val note get() = kind=="note"
+}
+internal enum class Filter(val scope:String) {
+    DAY("所选日期任务"), OPEN("全部待办任务"), DONE("已完成任务"), NOTES("全部笔记")
+}
+internal object Book {
+    fun split(text:String):List<String> = text.split(Regex("[\\n；;、]+|然后|接着|最后"))
+        .map { it.trim().trimStart('•','-','·',' ') }.filter { it.isNotBlank() }.distinct()
+        .also { require(it.size in 1..30 && it.all { s -> s.length<=240 }) { "每次 1 至 30 项，每项限 240 字" } }
+    fun view(items:List<Item>, mode:Filter, date:LocalDate, query:String):List<Item> {
+        val rows=items.filter { it.title.contains(query.trim(),true) && when(mode) {
+            Filter.DAY -> !it.note && it.due.day()==date
+            Filter.OPEN -> !it.note && !it.done
+            Filter.DONE -> !it.note && it.done
+            Filter.NOTES -> it.note
+        } }
+        return when(mode) {
+            Filter.OPEN -> rows.sortedBy { it.due }
+            Filter.DONE -> rows.sortedByDescending { it.due }
+            else -> rows
+        }
+    }
+    private fun conflict(rows:List<Item>, x:Item) = !x.done && rows.any {
+        it.id!=x.id && !it.done && it.title==x.title && it.kind==x.kind && it.due.day()==x.due.day()
+    }
+    fun add(rows:List<Item>, batch:List<Item>):List<Item> {
+        val fresh=batch.distinctBy { Triple(it.title,it.kind,it.due.day()) }.filterNot { conflict(rows,it) }
+        require(fresh.isNotEmpty()) { "已有相同条目" }
+        require(rows.size+fresh.size<=300) { "任务和笔记最多 300 条" }
+        fresh.forEach { checkItem(it) }
+        return fresh+rows
+    }
+    fun change(rows:List<Item>, old:Item, new:Item?):List<Item> {
+        require(old in rows) { "条目已更新，请重试" }
+        if(new==null) return rows-old
+        checkItem(new)
+        require(new.id==old.id && !conflict(rows,new)) { "该日期已有同名条目" }
+        return rows.map { if(it==old) new else it }
+    }
+    private fun checkItem(x:Item) {
+        require(x.due in 0..253402300799999L && x.title.isNotBlank() && x.title.length<=if(x.note) 1000 else 240) {
+            "请检查日期、任务（1–240 字）或笔记（1–1000 字）" }
+    }
+    fun encode(rows:List<Item>):String {
+        val a=JSONArray()
+        rows.forEach { a.put(JSONObject().put("id",it.id).put("title",it.title).put("kind",it.kind)
+            .put("done",it.done).put("due",it.due)) }
+        return JSONObject().put("schema","livetts.companion/1").put("items",a).toString()
+    }
+    fun decode(raw:String):List<Item> {
+        require(raw.length<=1500000)
+        val obj=JSONObject(raw)
+        require(obj.get("schema")=="livetts.companion/1")
+        val a=obj.getJSONArray("items")
+        require(a.length()<=300)
+        val ids=mutableSetOf<String>()
+        return List(a.length()) {
+            val x=a.getJSONObject(it)
+            val id=x.get("id") as String
+            val kind=x.get("kind") as String
+            val title=x.get("title") as String
+            val due=x.integer("due")
+            require(id.matches(Regex("[a-zA-Z0-9_-]{1,80}")) && ids.add(id))
+            require(kind in listOf("task","note") && title.isNotBlank() && title.length<=1000 && due in 0..253402300799999L)
+            Item(title,due,kind,x.get("done") as Boolean,id)
+        }
+    }
+}
+internal fun JSONObject.integer(key:String):Long {
+    val n=get(key)
+    require(n is Int || n is Long)
+    return (n as Number).toLong()
+}
+internal data class Focus(val end:Long=0,val remaining:Long=0,val sessions:Int=0) {
+    val active get()=end>0 || remaining>0
+    fun left(now:Long)=if(end>0) (end-now).coerceAtLeast(0) else remaining
+    fun tick(now:Long)=if(end>0 && now>=end) Focus(sessions=sessions+1) else this
+    fun toggle(now:Long)=when {
+        end>0 && now>=end -> tick(now)
+        end>0 -> Focus(0,end-now,sessions)
+        else -> if(remaining>0) Focus(now+remaining,0,sessions) else this
+    }
+}

@@ -513,6 +513,7 @@ object ConversationController {
      *
      * @param text 用户原话（中文/日语都行；意图层自己会判）
      */
+    val voiceBusy get()=busy || Voice.playing
     fun greet(ctx: Context,id: String?) {
         if (busy || CloudChat.generating || LlmSession.generating) return
         val (zh,jp) = Companion.greeting(ctx,id) ?: return
@@ -552,7 +553,9 @@ object ConversationController {
     private fun runTurn(ctx: Context, input: String) {
         val id = CardStore.activeId(ctx)
         val dialogue = Dialogue.forCard(id)
+
         Companion.local(ctx,id,input)?.let {
+            Companion.diary(ctx,id,input)
             dialogue.record(input,"",it)
             bubble("",it)
             return
@@ -592,6 +595,7 @@ object ConversationController {
                 }
                 else -> Unit
             }
+            Companion.diary(ctx,id,input)
             dialogue.record(input, ja, zh)
             bubble(ja, zh)
             setStage("意图：${route.intent.id}")
@@ -794,6 +798,7 @@ object ConversationController {
                     "format fallback: both attempts malformed, LineBank key=${line.key} " +
                         "ja=\"${line.text}\" modelZh=\"$modelZh\" raw=<<<$finalRaw>>>",
                 )
+                Companion.diary(ctx,id,input)
                 dialogue.record(input, line.text, modelZh.ifBlank { line.zh })
                 bubble(line.text, modelZh.ifBlank { line.zh })
                 Voice.speak(ctx, line.text)
@@ -801,6 +806,7 @@ object ConversationController {
             } else if (finalRaw.isNotBlank()) {
                 val reply = ReplyParser.parse(finalRaw, done = true)
                 val (jp, zh) = normalizeBilingual(reply.jp, reply.zh)
+                Companion.diary(ctx,id,input)
                 dialogue.record(input, jp, zh)
             }
             val llmMs = SystemClock.elapsedRealtime() - llmStart
@@ -1143,6 +1149,7 @@ object ConversationController {
 
         /** 还没播完的语音段数（[awaitIdle] 用它判断"念完了没有"） */
         private var pending = 0
+        val playing get()=synchronized(lock) {pending>0}
 
         // 一轮的累计统计（[resetTurn] 清零）
         private var turnSegments = 0

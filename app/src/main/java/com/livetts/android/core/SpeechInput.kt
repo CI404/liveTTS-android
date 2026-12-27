@@ -476,7 +476,7 @@ object SpeechInput {
                 if (recognizer !== r) return
                 val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val text = list?.firstOrNull()?.trim().orEmpty()
-                Log.i(TAG, "[$path] onResults: \"$text\"")
+                Log.i(TAG, "[$path] received speech result")
                 done()
                 if (text.isEmpty()) {
                     callbacks.onError(humanError(SpeechRecognizer.ERROR_NO_MATCH), SpeechRecognizer.ERROR_NO_MATCH)
