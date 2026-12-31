@@ -10,6 +10,39 @@ import com.livetts.android.core.CardStore
 import kotlinx.coroutines.*
 import java.time.LocalTime
 
+/** 清空日记的确认步骤：当前角色一次确认，全部角色两次独立确认。 */
+internal enum class DiaryClearStep { NONE, CURRENT, ALL_FIRST, ALL_SECOND }
+
+internal object DiaryClearFlow {
+    fun request(step: DiaryClearStep, all: Boolean): DiaryClearStep = when {
+        all -> if (step == DiaryClearStep.ALL_FIRST) DiaryClearStep.ALL_SECOND else DiaryClearStep.ALL_FIRST
+        else -> DiaryClearStep.CURRENT
+    }
+    /** 只有当前角色的一次确认或全部角色的第二次确认才允许执行清空。 */
+    fun confirmed(step: DiaryClearStep): Boolean =
+        step == DiaryClearStep.CURRENT || step == DiaryClearStep.ALL_SECOND
+    fun title(step: DiaryClearStep): String = when (step) {
+        DiaryClearStep.CURRENT -> "清空当前角色日记？"
+        DiaryClearStep.ALL_FIRST -> "清空全部角色的日记？"
+        DiaryClearStep.ALL_SECOND -> "再次确认：清空全部角色的日记？"
+        DiaryClearStep.NONE -> ""
+    }
+    fun body(step: DiaryClearStep, name: String): String = when (step) {
+        DiaryClearStep.CURRENT -> "只清空「$name」最近 30 天的日记；记忆、对话、角色状态、计划和提醒会保留。"
+        DiaryClearStep.ALL_FIRST, DiaryClearStep.ALL_SECOND ->
+            "危险操作：这将清空所有角色的日记，操作不可撤销；记忆、对话、角色状态、计划和提醒会保留。"
+        DiaryClearStep.NONE -> ""
+    }
+}
+
+/** 仅移除 journal 键，绝不调用 Memory.clear（保留事实/记忆/对话/计划/提醒等）。 */
+internal fun executeDiaryClear(ctx: android.content.Context, id: String?, all: Boolean) {
+    if (all) {
+        Memory.clearDiary(ctx, null)
+        CardStore.list(ctx).forEach { Memory.clearDiary(ctx, it.id) }
+    } else Memory.clearDiary(ctx, id)
+}
+
 @Composable internal fun Memories(id:String?,name:String) {
     val ctx=LocalContext.current
     var facts by remember(id) {mutableStateOf(Memory.facts(ctx,id))}
@@ -17,8 +50,9 @@ import java.time.LocalTime
     var editing by remember {mutableStateOf<Fact?>(null)}
     var deleting by remember {mutableStateOf<Fact?>(null)}
     var diary by remember(id) {mutableStateOf(Memory.diary(ctx,id))}
-    var clear by remember {mutableStateOf(0)}
+    var clear by remember {mutableStateOf(DiaryClearStep.NONE)}
     val scope=rememberCoroutineScope()
+    LaunchedEffect(id) { Memory.lastFactsError?.let { ctx.tip(it) } }
     fun save(next:List<Fact>):Boolean {
         if(next.size>40 || next.distinctBy {it.text}.size!=next.size || next.distinctBy {it.key}.size!=next.size) {
             ctx.tip("最多 40 条，不能重复");return false
@@ -51,22 +85,21 @@ import java.time.LocalTime
         if(diary.isEmpty()) Label("最近 30 天还没有日记。完成一次对话后，回到这里查看。")
         diary.forEach {Label(it)}
         Line {
-            if(diary.isNotEmpty()) Pill("清空日记"){clear=1}
-            Pill("清空全部角色的日记"){clear=2}
+            if(diary.isNotEmpty()) Pill("清空日记"){clear=DiaryClearFlow.request(clear,false)}
+            Pill("清空全部角色的日记"){clear=DiaryClearFlow.request(clear,true)}
         }
     }
-    if(clear!=0) Confirm(if(clear==1)"清空当前角色日记？" else "清空全部角色的日记？",
-        "操作无法撤销。只清空所选角色的日记；记忆、对话、计划和提醒会保留。",{clear=0}) {
-        val all=clear==2
-        clear=0
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                if(all) {
-                    Memory.clearDiary(ctx,null)
-                    CardStore.list(ctx).forEach {Memory.clearDiary(ctx,it.id)}
-                } else Memory.clearDiary(ctx,id)
+    if(clear!=DiaryClearStep.NONE) Confirm(DiaryClearFlow.title(clear),DiaryClearFlow.body(clear,name),
+        {clear=DiaryClearStep.NONE}) {
+        if(!DiaryClearFlow.confirmed(clear)) {
+            clear=DiaryClearFlow.request(clear,true)
+        } else {
+            val all=clear==DiaryClearStep.ALL_SECOND
+            clear=DiaryClearStep.NONE
+            scope.launch {
+                withContext(Dispatchers.IO) {executeDiaryClear(ctx,id,all)}
+                diary=Memory.diary(ctx,id)
             }
-            diary=Memory.diary(ctx,id)
         }
     }
     deleting?.let {x->Confirm("删除这条记忆？",x.text,{deleting=null}) {save(facts-x);deleting=null}}
@@ -75,7 +108,7 @@ import java.time.LocalTime
         AlertDialog(onDismissRequest={editing=null},title={Label("记录给 $name",true)},text={Input(text,"非敏感内容，限 60 字",60){text=it}},
             confirmButton={Pill("保存",true) {
                 val s=text.trim()
-                if(!Facts.valid(s)) ctx.tip("请输入单行、非敏感内容")
+                if(!Facts.valid(s) || !Facts.safeKey(x.kind,s)) ctx.tip("请输入单行、非敏感内容")
                 else {
                     val changed=x.copy(text=s,key=x.kind+":"+s,source="manual",updated=System.currentTimeMillis())
                     if(save(if(x.text.isEmpty()) facts+changed else facts.map {if(it==x) changed else it})) editing=null
