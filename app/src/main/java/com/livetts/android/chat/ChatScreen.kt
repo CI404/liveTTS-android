@@ -28,9 +28,10 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun ChatScreen(onToday:()->Unit, onBack: () -> Unit, onModels: () -> Unit) {
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
-    val card = remember { CardStore.active(context) }
+    val activeId = CardStore.activeId(context)
+    val card = remember(activeId) { CardStore.active(context) }
     val name = card?.name ?: "HK416"
-    val dialogue = remember { Dialogue.forCard(card?.id) }
+    val dialogue = remember(activeId) { Dialogue.forCard(card?.id) }
     val turns by dialogue.turns.collectAsState()
     val list = rememberLazyListState()
     val main = remember { Handler(Looper.getMainLooper()) }

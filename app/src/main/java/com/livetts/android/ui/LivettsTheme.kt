@@ -48,9 +48,9 @@ internal val livettsDarkColors: Colors = darkColorScheme(
     onErrorContainer = Color(0xFFFFDADA),
 
     disabledPrimary = Color(0xFF243B31),
-    disabledOnPrimary = Color(0xFF7C8A83),
+    disabledOnPrimary = Color(0xFF93A89C),
     disabledPrimaryButton = Color(0xFF243B31),
-    disabledOnPrimaryButton = Color(0xFF7C8A83),
+    disabledOnPrimaryButton = Color(0xFF93A89C),
     disabledPrimarySlider = Color(0xFF243B31),
 
     secondary = Color(0xFF2A323F),
@@ -58,9 +58,9 @@ internal val livettsDarkColors: Colors = darkColorScheme(
     secondaryVariant = LivettsPalette.pill,
     onSecondaryVariant = LivettsPalette.text,
     disabledSecondary = Color(0xFF232A35),
-    disabledOnSecondary = Color(0xFF5E6673),
+    disabledOnSecondary = Color(0xFF8B95A5),
     disabledSecondaryVariant = LivettsPalette.pillDisabled,
-    disabledOnSecondaryVariant = Color(0xFF5E6673),
+    disabledOnSecondaryVariant = Color(0xFF8B95A5),
     secondaryContainer = Color(0xFF1F2630),
     onSecondaryContainer = LivettsPalette.textDim,
     secondaryContainerVariant = Color(0xFF232B37),
@@ -80,7 +80,7 @@ internal val livettsDarkColors: Colors = darkColorScheme(
     onSurfaceSecondary = LivettsPalette.textSecondary,
     onSurfaceVariantSummary = LivettsPalette.textDim,
     onSurfaceVariantActions = LivettsPalette.textFaint,
-    disabledOnSurface = Color(0xFF5E6673),
+    disabledOnSurface = Color(0xFF8B95A5),
 
     surfaceContainer = LivettsPalette.card,
     onSurfaceContainer = LivettsPalette.text,
