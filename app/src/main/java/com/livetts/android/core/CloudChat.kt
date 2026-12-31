@@ -11,8 +11,20 @@ import javax.net.ssl.HttpsURLConnection
 
 /** Restore only an explicitly saved profile before choosing the inference backend. */
 internal object CloudChat {
-    class Session(val endpoint: String, val model: String, val token: String)
+    data class Session(val endpoint: String, val model: String, val token: String)
+
+    /** 多模型配置扩展点：默认只有一个 "default" profile，现有单 profile API 完全不变。 */
+    data class Profile(val id: String, val endpoint: String, val model: String, val token: String) {
+        val session: Session get() = Session(endpoint, model, token)
+    }
+    data class Profiles(val activeId: String, val entries: List<Profile>) {
+        fun active(): Profile? = entries.firstOrNull { it.id == activeId }
+    }
+
     @Volatile private var session: Session? = null
+    /** 加密持久化的 profile 列表（仅内存缓存，进程结束即消失，重启从本机加密存储恢复）。 */
+    @Volatile var profiles: Profiles? = null
+        private set
     val enabled get() = session != null
     private val worker = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean()
@@ -51,15 +63,56 @@ internal object CloudChat {
     @Synchronized fun restore(ctx:android.content.Context) {
         if(restored) return
         try {
-            session=CloudProfile(ctx).read()
+            restoreFrom(CloudProfile(ctx).backend)
+        } catch(_:Exception) {
+            // Keystore 不可用 / 密钥损坏 / 密文被篡改：删掉不可读密文，安全回退本地，
+            // 不明文保存密钥、不发起任何网络请求、不崩溃。
+            runCatching { CloudProfile(ctx).clearQuietly() }
+            failed=true
+            session=null
+            profiles=null
+            saved=false
+            restored=true
+        }
+    }
+    /** 真实恢复逻辑（与单测共用）：任何读取/解密异常都安全回退本地并清理不可读密文。 */
+    @Synchronized internal fun restoreFrom(store:CloudProfileStore) {
+        if(restored) return
+        try {
+            val p=store.read()
+            profiles=p?.let { Profiles(it.activeId,it.profiles) }
+            session=p?.active()
             saved=enabled
-        } catch(_:Exception) {failed=true;session=null}
+        } catch(_:Exception) {
+            runCatching { store.clear() }
+            failed=true
+            session=null
+            profiles=null
+            saved=false
+        }
         restored=true
     }
     @Synchronized fun connect(ctx:android.content.Context,url:String,model:String,key:String,keep:Boolean,reuse:Boolean) {
         check(!generating && !ConversationController.busy && !LlmSession.generating)
         val next=resolve(session,url,model,key,reuse)
-        if(keep) CloudProfile(ctx).save(next) else if(saved || failed) CloudProfile(ctx).clear()
+        if(keep) {
+            try {
+                CloudProfile(ctx).save(next)
+            } catch(_:Exception) {
+                // 持久化失败：不进入云端模式，避免无加密存储时明文保存或误发网络请求
+                session=null
+                profiles=null
+                saved=false
+                failed=true
+                restored=true
+                return
+            }
+            profiles=Profiles(CloudProfileStore.DEFAULT_PROFILE_ID,
+                listOf(Profile(CloudProfileStore.DEFAULT_PROFILE_ID,next.endpoint,next.model,next.token)))
+        } else {
+            if(saved || failed) CloudProfile(ctx).clearQuietly()
+            profiles=null
+        }
         session=next
         saved=keep
         restored=true
@@ -67,14 +120,44 @@ internal object CloudChat {
     }
     @Synchronized fun disconnect(ctx:android.content.Context) {
         session=null
+        profiles=null
         stop()
-        if(saved || failed) CloudProfile(ctx).clear()
+        if(saved || failed) runCatching { CloudProfile(ctx).clear() }
         saved=false
+        failed=false
+    }
+    /** 快速切换已保存的多模型配置（不重新输入密钥）。 */
+    @Synchronized fun useProfile(id: String): Boolean {
+        val p=profiles?.entries?.firstOrNull { it.id==id } ?: return false
+        session=p.session
+        return true
+    }
+    /** 多模型配置持久化入口（加密保存，供后续设置页扩展）。 */
+    @Synchronized fun saveProfiles(ctx:android.content.Context, entries:List<Profile>, activeId:String) {
+        check(!generating && !ConversationController.busy && !LlmSession.generating)
+        require(entries.isNotEmpty() && entries.any { it.id==activeId })
+        val payload=CloudProfileStore.Payload(activeId,entries.map {
+            Profile(it.id,endpoint(it.endpoint),it.model.trim(),it.token.trim())
+        })
+        CloudProfile(ctx).savePayload(payload)
+        profiles=Profiles(payload.activeId,payload.profiles)
+        session=payload.active()
+        saved=true
+        restored=true
         failed=false
     }
     @Synchronized fun stop() {
         cancelled = true
         request?.let { old -> Thread { old.disconnect() }.start() }
+    }
+
+    /** 仅供 JVM 单测重置进程级内存态，模拟进程重启。 */
+    @Synchronized internal fun resetStateForTests() {
+        session = null
+        profiles = null
+        restored = false
+        saved = false
+        failed = false
     }
 
     fun parse(reader: BufferedReader, stream: Boolean, partial: (String) -> Unit): String {
@@ -106,6 +189,7 @@ internal object CloudChat {
 
     @Synchronized fun generate(system: String, user: String, listener: LlmSession.GenerateListener): Boolean {
         val config = session ?: return false
+        if (failed) return false
         if (!busy.compareAndSet(false,true)) return false
         cancelled = false
         worker.execute {
