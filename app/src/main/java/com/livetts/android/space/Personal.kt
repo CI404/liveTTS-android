@@ -48,7 +48,7 @@ import java.time.LocalTime
     }
     Panel {
         Label("最近 30 天的日记",true)
-        if(diary.isEmpty()) Label("完成一次对话后，回到这里查看。")
+        if(diary.isEmpty()) Label("最近 30 天还没有日记。完成一次对话后，回到这里查看。")
         diary.forEach {Label(it)}
         Line {
             if(diary.isNotEmpty()) Pill("清空日记"){clear=1}
@@ -56,7 +56,7 @@ import java.time.LocalTime
         }
     }
     if(clear!=0) Confirm(if(clear==1)"清空当前角色日记？" else "清空全部角色的日记？",
-        "操作无法撤销。记忆、对话、计划和提醒会保留。",{clear=0}) {
+        "操作无法撤销。只清空所选角色的日记；记忆、对话、计划和提醒会保留。",{clear=0}) {
         val all=clear==2
         clear=0
         scope.launch {

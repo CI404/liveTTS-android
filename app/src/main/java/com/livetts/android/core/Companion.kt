@@ -45,7 +45,14 @@ internal object Companion {
     @Synchronized fun diary(ctx:Context,id:String?,input:String=""):List<String> {
         val p=prefs(ctx,id)
         val today=java.time.LocalDate.now()
-        val days=p.getString("journal","").orEmpty().lines().filter { it.length>=12 && it.take(10)>=today.minusDays(29).toString() }
+          val floor=today.minusDays(29).toString()
+          val days=p.getString("journal","").orEmpty().lines().filter { line ->
+              if(line.length<12) return@filter false
+              val key=line.take(10)
+              if(key<floor) return@filter false
+              val parsed=runCatching { java.time.LocalDate.parse(key) }.getOrNull()
+              parsed!=null && parsed.year>=1970 && key<=today.toString()
+          }
         if(input.isBlank()) return days.map { it.take(10)+"   ·   "+it.drop(11).substringBefore("  ")+" 次对话\n"+it.substringAfter("  ","") }
         val row=days.firstOrNull { it.startsWith(today.toString()) }.orEmpty().drop(11).split("  ")
         val count=(row.first().toIntOrNull() ?: 0)+1

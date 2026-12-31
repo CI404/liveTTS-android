@@ -59,12 +59,27 @@ class ParityTest {
         for(s in listOf("我的密 碼","验-证-码","ｐａｓｓｗｏｒｄ","API Key","銀行卡","1234567890")) assertFalse(Facts.valid(s))
         assertTrue(Facts.valid("我的生日是六月一日"))
     }
-    @Test fun memoryStaysWithCard() {
-        val fact=Fact("喜欢茶",true)
-        val raw=Facts.encode("a",listOf(fact))
-        assertEquals(fact.copy(source="import"),Facts.decode("a",raw).single())
-        assertTrue(runCatching {Facts.decode("b",raw)}.isFailure)
-        assertTrue(runCatching {Facts.decode("a",raw.replace("喜欢茶","密码"))}.isFailure)
-        assertTrue(Facts.merge(listOf(fact),listOf(fact.text)+(1..41).map {it.toString()}).contains(fact))
-    }
-}
+      @Test fun memoryStaysWithCard() {
+          val fact=Fact("喜欢茶",true)
+          val raw=Facts.encode("a",listOf(fact))
+          assertEquals(fact.copy(source="import"),Facts.decode("a",raw).single())
+          assertTrue(runCatching {Facts.decode("b",raw)}.isFailure)
+          assertTrue(runCatching {Facts.decode("a",raw.replace("喜欢茶","密码"))}.isFailure)
+          assertTrue(Facts.merge(listOf(fact),listOf(fact.text)+(1..41).map {it.toString()}).contains(fact))
+      }
+      @Test fun completeTitleIncludesCornerBrackets() {
+          assertTrue(Facts.isCompleteTitle("『星野爱』"))
+          assertTrue(Facts.isCompleteTitle("《少女前线》"))
+          assertTrue(Facts.isCompleteTitle("「生日」"))
+          assertTrue(Facts.isCompleteTitle("“笔记”"))
+          assertFalse(Facts.isCompleteTitle("『星野爱」"))
+          assertFalse(Facts.isCompleteTitle("他『喜欢』茶"))
+      }
+      @Test fun diaryAndDayRejectOutOfRangeDates() {
+          assertNull(Long.MAX_VALUE.safeDay())
+          assertNull((-1L).safeDay())
+          assertTrue(date.validDay())
+          assertFalse(LocalDate.of(1969,12,31).validDay())
+          assertTrue(runCatching { LocalDate.parse("2026-02-30") }.isFailure)
+      }
+  }

@@ -5,7 +5,14 @@ import org.json.JSONObject
 import java.time.*
 import java.util.UUID
 
-internal fun Long.day(): LocalDate = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
+/** 越界时间戳安全转 LocalDate；失败回退 1970-01-01，避免损坏数据导致渲染崩溃（对齐鸿蒙 CardState 日期容错）。 */
+internal fun Long.safeDay(): LocalDate? = runCatching {
+    if (this < 0 || this > 253402300799999L) return null
+    Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
+}.getOrNull()
+internal fun Long.day(): LocalDate = safeDay() ?: LocalDate.of(1970,1,1)
+/** 严格日历日期：拒绝 1970 前与不可能的日期（如 2026-02-30）。 */
+internal fun LocalDate?.validDay(): Boolean = this != null && year >= 1970 && year <= 9999
 internal fun LocalDate.time() = atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 internal data class Item(val title:String, val due:Long, val kind:String="task", val done:Boolean=false,
                          val id:String=UUID.randomUUID().toString()) {
