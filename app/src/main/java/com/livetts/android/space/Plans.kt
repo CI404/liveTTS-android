@@ -11,7 +11,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.livetts.android.core.CardStore
+import com.livetts.android.core.FollowUp
+import com.livetts.android.core.FollowUpCoordinator
 
 @Composable internal fun Plans(rows:List<Item>,today:LocalDate,draft:String,write:(String)->Unit,
     save:(List<Item>)->Unit,header:@Composable ()->Unit) {
@@ -26,10 +31,26 @@ import kotlinx.coroutines.launch
     var fromNote by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Item?>(null) }
     var editing by remember { mutableStateOf<Item?>(null) }
+    var followUpTarget by remember { mutableStateOf<Item?>(null) }
+    var authorizedIds by remember { mutableStateOf(emptySet<String>()) }
     val list=rememberLazyListState()
     val found=remember(rows,mode,date,query) { Book.view(rows,mode,date,query) }
     fun update(action:()->Unit) {
         try { action() } catch(e:IllegalArgumentException) { ctx.tip(e.message ?: "请检查输入") }
+    }
+    fun refreshAuths() {
+        scope.launch {
+            authorizedIds = withContext(Dispatchers.IO) {
+                FollowUpCoordinator.authorizations(ctx).map { it.taskId }.toSet()
+            }
+        }
+    }
+    LaunchedEffect(Unit) { refreshAuths() }
+    /** 所有修改路径（完成/恢复/延期/编辑/删除）统一让旧授权失效。 */
+    fun commit(next:List<Item>) {
+        scope.launch(Dispatchers.IO) { FollowUpCoordinator.syncWithRows(ctx,next) }
+        save(next)
+        refreshAuths()
     }
     fun reset() { scope.launch { list.scrollToItem(2) } }
     fun select(f:Filter) {mode=f;query="";reset()}
@@ -73,8 +94,20 @@ import kotlinx.coroutines.launch
                 Line {
                     if(x.note) Pill("转为待办",true) {update {batch=Book.split(x.title).map {Item(it,date.time())};fromNote=true}}
                     else {
-                        Pill(if(x.done) "恢复" else "完成",!x.done) {update {save(Book.change(rows,x,x.copy(done=!x.done)))}}
-                        if(!x.done) Pill("延期一天") {update {save(Book.change(rows,x,x.copy(due=x.due.day().plusDays(1).time())))}}
+                        Pill(if(x.done) "恢复" else "完成",!x.done) {update {commit(Book.change(rows,x,x.copy(done=!x.done)))}}
+                        if(!x.done) {
+                            Pill("延期一天") {update {commit(Book.change(rows,x,x.copy(due=x.due.day().plusDays(1).time())))}}
+                            val granted=x.id in authorizedIds
+                            Pill(if(granted) "撤销跟进" else "请角色跟进",granted) {
+                                if(granted) {
+                                    scope.launch(Dispatchers.IO) { FollowUpCoordinator.revoke(ctx,x.id) }
+                                    refreshAuths()
+                                    ctx.tip("已撤销跟进")
+                                } else {
+                                    followUpTarget=x
+                                }
+                            }
+                        }
                     }
                     Pill("编辑") {editing=x}
                     Pill("删除") {deleting=x}
@@ -105,13 +138,33 @@ import kotlinx.coroutines.launch
             } }
     }
     deleting?.let { x -> Confirm("删除这条记录？",x.title,{deleting=null}) {
-        update {save(Book.change(rows,x,null))};deleting=null
+        update {commit(Book.change(rows,x,null))};deleting=null
     } }
     editing?.let { x ->
         var text by remember(x) {mutableStateOf(x.title)}
         AlertDialog(onDismissRequest={editing=null},title={Label("编辑",true)},text={
             Input(text,"正文",if(x.note)1000 else 240) {text=it}
-        },confirmButton={Pill("保存",true) {update {save(Book.change(rows,x,x.copy(title=text.trim())));editing=null}}},
+        },confirmButton={Pill("保存",true) {update {commit(Book.change(rows,x,x.copy(title=text.trim())));editing=null}}},
             dismissButton={Pill("取消"){editing=null}})
+    }
+    followUpTarget?.let { x ->
+        val cardName=CardStore.active(ctx)?.name ?: "当前角色"
+        Confirm("请「$cardName」跟进？",FollowUp.CONFIRM_TEXT,{followUpTarget=null}) {
+            followUpTarget=null
+            val cardId=CardStore.activeId(ctx)
+            if(cardId==null) { ctx.tip("请先选择角色"); return@Confirm }
+            if(FollowUp.isSensitive(x.title)) {
+                ctx.tip("含敏感信息的待办不能开启跟进")
+                return@Confirm
+            }
+            val task=FollowUp.Task(x.id,x.title,x.due,x.done,x.note)
+            scope.launch(Dispatchers.IO) {
+                val ok=FollowUpCoordinator.grant(ctx,task,cardId)
+                withContext(Dispatchers.Main) {
+                    refreshAuths()
+                    ctx.tip(if(ok) "已允许角色跟进一次" else "无法开启跟进")
+                }
+            }
+        }
     }
 }

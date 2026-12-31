@@ -90,9 +90,14 @@ class Live2DController internal constructor(private val web: WebView) {
         eval("window.vits && window.vits.stopLipSync()")
     }
 
-    /** 情绪：angry / shy / happy / sad / neutral（约 3 秒后自动回落）。 */
+    /**
+     * 情绪：angry / shy / happy / sad / neutral（约 3 秒后自动回落）。
+     *
+     * PMX / scene 页面可能没有 `window.vits.setMood`：用 `typeof ... === 'function'` 守卫，
+     * 缺失时安全降级为 no-op，不影响气泡与对话。
+     */
     fun setMood(name: String) {
-        eval("window.vits && window.vits.setMood(${quote(name)})")
+        eval("(window.vits && typeof window.vits.setMood === 'function' ? window.vits.setMood(${quote(name)}) : undefined)")
     }
 
     /** 动作组：Idle / TapHead / TapBody（组名必须与卡内 model3.json 的 Motions 键一致）。 */
