@@ -384,6 +384,18 @@ object ConversationController {
     private val pausedByUi = AtomicBoolean(false)
 
     /**
+     * 正在朗读（音频实际播放中）。说话期间渲染**跟随「动画流畅度」设置**（可为无上限），
+     * 不再锁 20fps——口型/动作与音频同步时 20fps 明显卡；生成等待期（还没出声）才降帧让推理优先。
+     */
+    private val speaking = AtomicBoolean(false)
+
+    /** 朗读开始/结束：切换时重算渲染模式。幂等；在 Voice worker 线程调用。 */
+    fun setSpeaking(active: Boolean) {
+        if (speaking.getAndSet(active) == active) return
+        applyRenderMode()
+    }
+
+    /**
      * 生成期间降到的帧率（用户反馈"思考中人物定住" → 从"暂停"改成"降帧"）。
      *
      * 用户报的问题是：prefill+decode 那 2~7 秒角色完全不动，以为卡死。
@@ -423,6 +435,7 @@ object ConversationController {
     /** 当前应该下发的渲染模式。 */
     private fun computeRenderMode(): RenderMode = when {
         pausedByUi.get() -> RenderMode.PAUSED
+        speaking.get() -> RenderMode.IDLE
         generating.get() && !renderPauseEnabled -> RenderMode.IDLE
         generating.get() && keepAnimatingDuringGeneration -> RenderMode.GEN_FPS
         generating.get() -> RenderMode.PAUSED
@@ -1211,7 +1224,9 @@ object ConversationController {
             val pcm = fillerPcm[phrase] ?: return null
             val queuedAt = SystemClock.elapsedRealtime()
             worker.execute {
+                // 语气词也是真实朗读：播放期间渲染跟随「动画流畅度」设置，不锁生成帧率。
                 try {
+                    setSpeaking(true)
                     val startedAt = SystemClock.elapsedRealtime()
                     val env = envelopeOf(pcm)
                     main.post { sink?.startLipSync(env, ENVELOPE_STEP_MS) }
@@ -1228,6 +1243,8 @@ object ConversationController {
                     )
                 } catch (t: Throwable) {
                     Log.w(TAG, "filler play failed: ${t.message}")
+                } finally {
+                    setSpeaking(false)
                 }
             }
             return phrase
@@ -1376,6 +1393,8 @@ object ConversationController {
             // 出声前恢复 Live2D 渲染：生成期间它是暂停的（让 CPU 给 llama），
             // 但播口型那一刻必须恢复，否则画面停在最后一帧、嘴不动。
             resumeRenderingForSpeech()
+            // 说话期间渲染跟随「动画流畅度」设置（可无上限），不锁 20fps。
+            setSpeaking(true)
             val startedAt = SystemClock.elapsedRealtime()
             if (s != null) {
                 // startLipSync 立即推给页面；页面按 20 ms 自推进（与音频同一份 PCM 算出来）
@@ -1392,6 +1411,7 @@ object ConversationController {
             val playMs = try {
                 out.playBlocking(result.pcm)
             } finally {
+                setSpeaking(false)
                 runCatching { out.close() }
             }
             val playWall = SystemClock.elapsedRealtime() - startedAt

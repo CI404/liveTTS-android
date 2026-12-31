@@ -26,12 +26,21 @@ object Live2DRenderSettings {
     /** 默认 60fps（待机/播放都顺滑）。 */
     const val DEFAULT_FPS = 60
 
-    /** 可选项：流畅 / 均衡 / 省电。 */
+    /** 0 = 无上限：跟随屏幕刷新率（PIXI Ticker.maxFPS=0 / scene·PMX 帧循环不节流）。 */
+    const val UNLIMITED = 0
+
+    /** 可选项：省电 / 均衡 / 流畅 / 高刷 / 极致 / 无上限。 */
     val CHOICES: List<Pair<Int, String>> = listOf(
-        60 to "流畅 60fps",
-        45 to "均衡 45fps",
         30 to "省电 30fps",
+        45 to "均衡 45fps",
+        60 to "流畅 60fps",
+        90 to "高刷 90fps",
+        120 to "极致 120fps",
+        UNLIMITED to "无上限",
     )
+
+    /** 归一化用户输入：0 = 无上限；其余允许 15..240（覆盖 90/120/165 等高刷屏）。 */
+    fun normalize(fps: Int): Int = if (fps <= 0) UNLIMITED else fps.coerceIn(15, 240)
 
     private val state = mutableStateOf(DEFAULT_FPS)
 
@@ -43,14 +52,14 @@ object Live2DRenderSettings {
 
     /** 从磁盘读回用户选择；在 Activity/Composable 启动时调一次。 */
     fun load(context: Context): Int {
-        val saved = prefs(context).getInt(KEY_FPS, DEFAULT_FPS).coerceIn(15, 120)
+        val saved = normalize(prefs(context).getInt(KEY_FPS, DEFAULT_FPS))
         if (state.value != saved) state.value = saved
         return state.value
     }
 
     /** 写入用户选择（同时更新 Compose 状态，正在显示的 WebView 会立刻切帧率）。 */
     fun set(context: Context, fps: Int) {
-        val v = fps.coerceIn(15, 120)
+        val v = normalize(fps)
         state.value = v
         prefs(context).edit().putInt(KEY_FPS, v).apply()
     }

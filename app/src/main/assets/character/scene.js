@@ -19,8 +19,10 @@
   const model = a.model || a.entry;
   const folder = model.substring(0,model.lastIndexOf('/')+1);
   const paths = await read('__images__');
-  window.androidFps = Number(params.get('fps')) || 30;
-  window.__probe = {setTargetFps(n) { window.androidFps = Math.max(1,n); }};
+  // 帧率：?fps=0 = 无上限（跟随屏幕刷新率，帧循环不节流）；未传 = 30。
+  var fpsParam = Number(params.get('fps'));
+  window.androidFps = isNaN(fpsParam) ? 30 : fpsParam;
+  window.__probe = {setTargetFps(n) { n = n|0; window.androidFps = (n > 0) ? n : 0; }};
   const pause = b => {window.androidPaused = b;};
   if (a.type.toLowerCase() === 'pmx') {
     const b64 = async path => {
@@ -89,7 +91,7 @@
   };
   canvas.onpointercancel=()=>{clearTimeout(hold);hold=null;};
   function frame(now) {
-    if (!window.androidPaused && now-last>=1000/Math.min(window.androidFps,30)-1) {
+    if (!window.androidPaused && (!window.androidFps || now-last>=1000/window.androidFps-1)) {
       const mouthOpen=lip[Math.floor((now-start)/step)]||0;
       adapter.update(Math.min(100,now-last),{mouthOpen,speaking:mouthOpen>0});
       adapter.render();

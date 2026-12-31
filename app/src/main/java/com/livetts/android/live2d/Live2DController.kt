@@ -116,7 +116,8 @@ class Live2DController internal constructor(private val web: WebView) {
      * decode 从 111ms 掉到 178ms、1.67s 的音频播了 3.67s。30fps 对表情/口型完全够。
      */
     fun setTargetFps(fps: Int, onResult: ((String) -> Unit)? = null) {
-        val v = fps.coerceIn(1, 120)
+        // 0 = 无上限（跟随屏幕刷新率，页面侧不设节流）；其余 1..240。
+        val v = if (fps <= 0) 0 else fps.coerceIn(1, 240)
         eval("(window.__probe ? window.__probe.setTargetFps($v) : null)", onResult = onResult)
     }
 

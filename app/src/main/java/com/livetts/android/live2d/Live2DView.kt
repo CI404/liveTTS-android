@@ -104,8 +104,9 @@ fun Live2DView(
     // 不需要 INTERNET 权限：这是 WebView 内部请求拦截，不发网络。
     val cardRoot = remember { java.io.File(context.filesDir, "cards") }
     // targetFps <= 0 表示跟随「设置 / 动画流畅度」（默认 60fps）
-    val settingsFps by Live2DRenderSettings.fpsState
-    val fps = (if (targetFps > 0) targetFps else settingsFps).coerceIn(1, 120)
+        val settingsFps by Live2DRenderSettings.fpsState
+        // 0 = 无上限（跟随屏幕刷新率）：设置里选「无上限」时透传 0，页面侧不设节流。
+        val fps = (if (targetFps > 0) targetFps else settingsFps).let { v -> if (v <= 0) 0 else v.coerceIn(1, 240) }
     val pageUrl = if (scene == null) "$PAGE_URL?hint=$normalizedHint&fps=$fps" else {
         val page = if (scene.avatarType == "pmx") "pmx" else "scene"
         "file:///android_asset/character/$page.html?card=${scene.id}&fps=$fps"

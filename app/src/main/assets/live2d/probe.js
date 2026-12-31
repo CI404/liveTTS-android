@@ -53,15 +53,17 @@
     if (hintMatch) { window.LIVE2D_VIEW_HINT = hintMatch[1]; }
   } catch (e) { /* 忽略 */ }
 
-  // 目标帧率：Live2DView 用 ?fps=30 传进来。角色是待机立绘，120fps 没有意义，
-  // 而且 WebView 渲染进程会跟 llama.cpp / TTS 抢 CPU（真机 decode 178ms vs 111ms、
-  // TTS 1.67s 音频播 3.67s 就是被抢出来的）。30fps 对表情/口型完全够。
+  // 目标帧率：Live2DView 用 ?fps=60 传进来；?fps=0 = 无上限（跟随屏幕刷新率，
+  // PIXI Ticker.maxFPS=0 时 tick 不再节流）。默认 30：WebView 渲染进程会跟
+  // llama.cpp / TTS 抢 CPU（真机 decode 178ms vs 111ms、TTS 1.67s 音频播 3.67s
+  // 就是被抢出来的）。说话期间由宿主恢复完整帧率（ConversationController.speaking）。
   var targetFps = 30;
   try {
     var fpsMatch = /[?&]fps=(\d{1,3})/.exec(window.location.search || '');
     if (fpsMatch) {
       var parsedFps = parseInt(fpsMatch[1], 10);
-      if (parsedFps > 0) { targetFps = Math.max(1, Math.min(120, parsedFps)); }
+      if (parsedFps === 0) { targetFps = 0; }
+      else if (parsedFps > 0) { targetFps = Math.max(1, Math.min(240, parsedFps)); }
     }
   } catch (e) { /* 忽略 */ }
   P.targetFps = targetFps;
@@ -159,11 +161,11 @@
     }
   } catch (e) { err('wrap-app-fail'); }
 
-  /** 运行时改目标帧率（1..120）。 */
+  /** 运行时改目标帧率（0 = 无上限；1..240）。 */
   P.setTargetFps = function (n) {
     var v = parseInt(n, 10);
-    if (!(v > 0)) { v = 30; }
-    v = Math.max(1, Math.min(120, v));
+    if (!(v > 0)) { v = 0; }
+    else { v = Math.max(1, Math.min(240, v)); }
     P.targetFps = v;
     try {
       if (P.app && P.app.ticker) { P.app.ticker.maxFPS = v; }
