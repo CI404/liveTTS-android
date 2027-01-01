@@ -91,6 +91,36 @@ class Live2DController internal constructor(private val web: WebView) {
     }
 
     /**
+     * RC03 DS-05：清空气泡并隐藏（切卡 / 打断 / 清场用）。
+     *
+     * app.js / pmx.html 的 `showBubble('', '')` 是 no-op（空文本直接 return），所以不能用
+     * `say("", "")` 清屏；这里直接操作两页共有的 `#bubble` / `#bubble-text` DOM。
+     * 页面自己 4.2 s 的自动隐藏定时器仍在，稍后再次 add('hidden') 无副作用。
+     */
+    fun clearBubble() {
+        eval(
+            "(function(){try{" +
+                "var b=document.getElementById('bubble'),t=document.getElementById('bubble-text');" +
+                "if(t){t.innerHTML='';}" +
+                "if(b){b.classList.add('hidden');}" +
+                "return 'bubble:cleared';" +
+                "}catch(e){return 'err:'+e;}})()"
+        )
+    }
+
+    /**
+     * RC03 DS-05：结束上一轮"角色表现"——停口型 + 清气泡 + 表情回 neutral。
+     *
+     * 切卡 / 打断时由编排层调用（配合停止 TTS 音频），防止旧角色的口型包络、气泡、表情
+     * 残留到新角色身上。PMX / scene 页由页面侧的 window.vits 垫片安全降级。
+     */
+    fun resetSpeechPresentation() {
+        stopLipSync()
+        clearBubble()
+        setMood("neutral")
+    }
+
+    /**
      * 情绪：angry / shy / happy / sad / neutral（约 3 秒后自动回落）。
      *
      * PMX / scene 页面可能没有 `window.vits.setMood`：用 `typeof ... === 'function'` 守卫，

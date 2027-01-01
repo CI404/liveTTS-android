@@ -339,3 +339,15 @@ if (externalAssetsEnabled) {
     tasks.matching { it.name.contains("lint", ignoreCase = true) }
         .configureEach { dependsOn("stageExternalAssets") }
 }
+
+// RC03：时区矩阵注入。Windows 上 TZ 环境变量对 JVM 无效（TimeZone.getDefault 仍取系统时区），
+// 所以由 `-PlivettsTestTz=<ZoneId>` 显式把 user.timezone 注入**测试工作 JVM**，并在
+// livetts.expectedTz 里留下期望值供 Rc03RuntimeTzTest 断言"测试确实跑在该时区"。
+// 不传该参数时保持 JVM 默认时区，不影响普通构建。
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    val testTz = providers.gradleProperty("livettsTestTz").orNull?.trim().orEmpty()
+    if (testTz.isNotEmpty()) {
+        systemProperty("user.timezone", testTz)
+        systemProperty("livetts.expectedTz", testTz)
+    }
+}

@@ -4,6 +4,7 @@ import com.livetts.android.space.Book
 import com.livetts.android.space.Facts
 import com.livetts.android.space.Item
 import org.junit.Assert.*
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -58,6 +59,15 @@ class CloudProfilePersistenceTest {
         dir = tmp.newFolder("no_backup_files")
         file = File(dir, "cloud-profile-v1")
         keystore = FakeKeystore()
+        CloudChat.resetStateForTests()
+    }
+
+    /**
+     * DS-03 修复：CloudChat 是进程级单例，用例结束时若留下 enabled=true / saved=true，
+     * 会污染同一 JVM 里后续依赖「未启用云端」的测试（V3AuditFixTest prompt* 曾因此失败）。
+     * 每个用例结束后必须重置：session/profiles/busy/取消令牌/transport 等全部清零。
+     */
+    @After fun tearDown() {
         CloudChat.resetStateForTests()
     }
 

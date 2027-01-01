@@ -84,3 +84,5 @@ keystore/
 PASSWORD.txt
 
 delivery/
+
+.kotlin/

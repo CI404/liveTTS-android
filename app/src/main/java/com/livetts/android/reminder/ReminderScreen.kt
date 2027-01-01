@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -29,7 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -190,10 +194,12 @@ fun ReminderScreen(onBack: () -> Unit) {
         },
         containerColor = colors.surface,
     ) { innerPadding ->
+        // 宽屏/横屏下内容最宽 760dp 并居中，和设置页、陪伴空间保持同一版心。
+        Box(Modifier.padding(innerPadding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
+                .widthIn(max = 760.dp)
                 .fillMaxSize()
-                .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -274,7 +280,8 @@ fun ReminderScreen(onBack: () -> Unit) {
             // ---------------- 一次性提醒（语音设的提醒；以前不可见/不可取消） ----------------
             pendingList.forEach { entry ->
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    // 页面已有 16dp 左右边距，这里不再叠加 16dp，否则一次性提醒卡比槽位卡窄一截。
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -305,7 +312,7 @@ fun ReminderScreen(onBack: () -> Unit) {
                     text = "一次性提醒：还没有排定的提醒（说「明天早上八点叫我」即可）",
                     fontSize = 12.sp,
                     color = colors.onBackgroundVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                 )
             }
             TextButton(
@@ -334,6 +341,7 @@ fun ReminderScreen(onBack: () -> Unit) {
             ) {
                 Text("回到首页")
             }
+        }
         }
     }
 }
@@ -378,24 +386,55 @@ private fun SlotCard(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            StepButton(text = "-1时", colors = stepColors) { onShift(-60) }
-            StepButton(text = "-1分", colors = stepColors) { onShift(-1) }
-            Text(
-                text = hourMinuteOf(slot),
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Center,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            StepButton(text = "+1分", colors = stepColors) { onShift(1) }
-            StepButton(text = "+1时", colors = stepColors) { onShift(60) }
+        // 时间步进器：360dp/大字号下「-1时 -1分 07:30 +1分 +1时」一行放不下会把时间挤成两行，
+        // 这里只在确实放得下（宽屏且常规字号）时用单行，其余情况时间单独一行、按钮自动换行。
+        val inline = LocalConfiguration.current.screenWidthDp >= 420 && LocalDensity.current.fontScale <= 1.15f
+        if (inline) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StepButton(text = "-1时", colors = stepColors) { onShift(-60) }
+                StepButton(text = "-1分", colors = stepColors) { onShift(-1) }
+                Text(
+                    text = hourMinuteOf(slot),
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                StepButton(text = "+1分", colors = stepColors) { onShift(1) }
+                StepButton(text = "+1时", colors = stepColors) { onShift(60) }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = hourMinuteOf(slot),
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    StepButton(text = "-1时", colors = stepColors) { onShift(-60) }
+                    StepButton(text = "-1分", colors = stepColors) { onShift(-1) }
+                    StepButton(text = "+1分", colors = stepColors) { onShift(1) }
+                    StepButton(text = "+1时", colors = stepColors) { onShift(60) }
+                }
+            }
         }
 
         Column(
@@ -460,10 +499,11 @@ private fun StepButton(
     TextButton(
         text = text,
         onClick = onClick,
-        minWidth = 44.dp,
-        minHeight = 34.dp,
+        // 触摸目标从 44x34 提到 48x48（Android 可点区域下限），减少连点/误触。
+        minWidth = 48.dp,
+        minHeight = 48.dp,
         colors = colors,
-        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
     )
 }
 

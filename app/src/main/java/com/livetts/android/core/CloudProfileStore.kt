@@ -11,9 +11,14 @@ import java.io.File
  * 加密由 [Crypto] 注入：生产是 Android Keystore AES-GCM（稳定别名，重启手机后仍可解密），
  * 测试是固定假密钥的模拟后端；**任何路径都不把 token 以明文写盘或写日志**。
  *
- * 格式 v2：`{"version":2,"activeId":...,"profiles":[{"id","url","model","token"}]}`，
- * 兼容旧版 v1 单 profile `{"url","model","token"}`（避免 3.0.0 已保存配置的用户升级后丢失）。
- * `profiles` 也是多模型配置与快速切换的扩展点，默认仍只有一个 `"default"` profile。
+ * 格式 v3：`{"version":3,"activeId":...,"profiles":[{"id","name","url","model","token"}]}`。
+ * - `name` 是自定义显示名（缺省回退 model）；`id` 稳定唯一，不依赖数组下标。
+ * - `activeId` 指向 `profiles` 中一条；`activeId == ""` 是「本地模式（保留已保存配置）」标记，
+ *   重启后仍保持本地模式，但配置列表不丢。
+ * - 兼容旧版 v2（无 `name` 字段：name 取 model）与 v1 单 profile `{"url","model","token"}`；
+ *   id / url / model / token / activeId 原样保留，迁移无损。
+ * - 解码对损坏条目健壮：非对象条目 / 缺 url / 缺 model / 非 https 地址直接跳过；
+ *   重复 id 改写成唯一 id；空白名称回退 model；损坏（含控制字符或超长）的 token 清空但保留条目。
  */
 internal class CloudProfileStore(
     private val file: File,
@@ -28,8 +33,41 @@ internal class CloudProfileStore(
     }
 
     data class Payload(val activeId: String, val profiles: List<CloudChat.Profile>) {
-        fun active(): CloudChat.Session? =
-            profiles.firstOrNull { it.id == activeId }?.let { CloudChat.Session(it.endpoint, it.model, it.token) }
+        /**
+         * 当前生效的会话。`activeId == ""`（本地模式标记）或没有配置时返回 null。
+         * activeId 意外悬空时退回第一条，避免出现"有配置却无法使用"的悬空状态。
+         */
+        fun active(): CloudChat.Session? {
+            if (profiles.isEmpty() || activeId.isEmpty()) return null
+            val p = profiles.firstOrNull { it.id == activeId } ?: profiles.first()
+            return p.session
+        }
+
+        /** 规范化：去重 id、补全名称、清洗坏 token、保证 activeId 不悬空（显式 "" 本地标记除外）。 */
+        fun normalized(): Payload {
+            val seen = HashSet<String>()
+            val out = ArrayList<CloudChat.Profile>(profiles.size)
+            for (p in profiles) {
+                val model = p.model.trim()
+                val name = p.name.trim().ifEmpty { model.ifEmpty { "未命名配置" } }.take(CloudChat.PROFILE_NAME_MAX)
+                val trimmedToken = p.token.trim()
+                val token = if (trimmedToken.length <= CloudChat.TOKEN_MAX && trimmedToken.none { it.isISOControl() }) trimmedToken else ""
+                val baseId = p.id.trim().ifEmpty { DEFAULT_PROFILE_ID }
+                var id = baseId
+                var n = 2
+                while (!seen.add(id)) {
+                    id = "$baseId-$n"
+                    n++
+                }
+                out += p.copy(id = id, name = name, model = model, token = token)
+            }
+            val active = when {
+                out.isEmpty() -> ""
+                activeId.isEmpty() -> ""
+                else -> out.firstOrNull { it.id == activeId }?.id ?: out.first().id
+            }
+            return Payload(active, out)
+        }
     }
 
     /** 文件不存在返回 null；密钥损坏/密文被篡改时抛异常，由上层安全回退本地模式。 */
@@ -63,6 +101,7 @@ internal class CloudProfileStore(
 
     companion object {
         const val DEFAULT_PROFILE_ID = "default"
+        const val VERSION = 3
 
         fun single(session: CloudChat.Session): Payload = Payload(
             activeId = DEFAULT_PROFILE_ID,
@@ -70,47 +109,92 @@ internal class CloudProfileStore(
         )
 
         fun encode(payload: Payload): String {
+            val p = payload.normalized()
             val arr = JSONArray()
-            for (p in payload.profiles) {
+            for (item in p.profiles) {
                 arr.put(JSONObject()
-                    .put("id", p.id)
-                    .put("url", p.endpoint)
-                    .put("model", p.model)
-                    .put("token", p.token)
+                    .put("id", item.id)
+                    .put("name", item.displayName)
+                    .put("url", item.endpoint)
+                    .put("model", item.model)
+                    .put("token", item.token)
                 )
             }
             return JSONObject()
-                .put("version", 2)
-                .put("activeId", payload.activeId)
+                .put("version", VERSION)
+                .put("activeId", p.activeId)
                 .put("profiles", arr)
                 .toString()
         }
 
         fun decode(raw: String): Payload {
             val o = JSONObject(raw)
-            // 旧版单 profile：补齐 id 后按 v2 结构读
+            // 旧版 v1 单 profile：补齐 id / name 后按 v3 结构读（无损）
             if (!o.has("profiles") && o.has("url")) {
-                val url = o.getString("url")
-                val model = o.optString("model")
-                val token = o.optString("token")
-                return single(CloudChat.Session(CloudChat.endpoint(url), model, token))
+                val url = o.optString("url").trim()
+                val model = o.optString("model").trim()
+                val token = sanitizeToken(o.optString("token"))
+                if (url.isEmpty() || model.isEmpty() || model.length > CloudChat.MODEL_MAX || model.any { it.isISOControl() }) {
+                    return Payload("", emptyList())
+                }
+                val endpoint = runCatching { CloudChat.endpoint(url) }.getOrNull()
+                    ?: return Payload("", emptyList())
+                val p = CloudChat.Profile(
+                    id = DEFAULT_PROFILE_ID,
+                    endpoint = endpoint,
+                    model = model,
+                    token = token,
+                    name = model,
+                )
+                return Payload(DEFAULT_PROFILE_ID, listOf(p))
             }
-            val arr = o.optJSONArray("profiles") ?: return Payload(DEFAULT_PROFILE_ID, emptyList())
+            val arr = o.optJSONArray("profiles") ?: return Payload("", emptyList())
             val list = ArrayList<CloudChat.Profile>(arr.length())
+            val seen = HashSet<String>()
+            var missingId = 0
             for (i in 0 until arr.length()) {
                 val p = arr.optJSONObject(i) ?: continue
-                val url = p.optString("url")
-                val model = p.optString("model")
-                if (url.isEmpty() || model.isEmpty()) continue
+                val rawUrl = p.optString("url").trim()
+                val rawModel = p.optString("model").trim()
+                if (rawUrl.isEmpty() || rawModel.isEmpty()) continue
+                if (rawModel.length > CloudChat.MODEL_MAX || rawModel.any { it.isISOControl() }) continue
+                val endpoint = runCatching { CloudChat.endpoint(rawUrl) }.getOrNull() ?: continue
+                var id = p.optString("id").trim()
+                if (id.isEmpty() || id.any { it.isISOControl() }) {
+                    id = if (missingId == 0) DEFAULT_PROFILE_ID else "migrated-${missingId + 1}"
+                    missingId++
+                }
+                var candidate = id
+                var n = 2
+                while (!seen.add(candidate)) {
+                    candidate = "$id-$n"
+                    n++
+                }
+                val name = p.optString("name").trim().take(CloudChat.PROFILE_NAME_MAX).ifEmpty { rawModel }
                 list += CloudChat.Profile(
-                    id = p.optString("id", DEFAULT_PROFILE_ID).ifEmpty { DEFAULT_PROFILE_ID },
-                    endpoint = CloudChat.endpoint(url),
-                    model = model,
-                    token = p.optString("token"),
+                    id = candidate,
+                    endpoint = endpoint,
+                    model = rawModel,
+                    token = sanitizeToken(p.optString("token")),
+                    name = name,
                 )
             }
-            val active = o.optString("activeId", DEFAULT_PROFILE_ID).ifEmpty { DEFAULT_PROFILE_ID }
-            return Payload(if (list.any { it.id == active }) active else DEFAULT_PROFILE_ID, list)
+            val rawActive = if (o.has("activeId") && !o.isNull("activeId")) o.optString("activeId").trim() else null
+            val active = when {
+                list.isEmpty() -> ""
+                rawActive == null -> list.first().id          // 缺 activeId 字段 → 回退第一条
+                rawActive.isEmpty() -> ""                     // 显式 activeId:"" → 本地模式（保留配置）标记
+                list.any { it.id == rawActive } -> rawActive
+                else -> list.first().id                       // 悬空 activeId → 回退第一条，不留悬空
+            }
+            return Payload(active, list)
+        }
+
+        /** 非法 token（超长/含控制字符）清空但保留该条目；空 token 合法（部分兼容服务不需要密钥）。 */
+        private fun sanitizeToken(raw: String): String {
+            val t = raw.trim()
+            if (t.length > CloudChat.TOKEN_MAX || t.any { it.isISOControl() }) return ""
+            return t
         }
     }
 }

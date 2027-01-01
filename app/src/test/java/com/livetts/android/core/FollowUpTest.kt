@@ -65,10 +65,14 @@ class FollowUpTest {
 
         val d = e.evaluate(listOf(f.task), f.state)
         assertTrue(d is FollowUp.Decision.Trigger)
-        assertTrue((d as FollowUp.Decision.Trigger).text.contains(FollowUp.SOURCE) == false)
-        assertTrue(d.text.contains("记得买牛奶"))
+        val triggered = d as FollowUp.Decision.Trigger
+        assertTrue(triggered.text.contains(FollowUp.SOURCE) == false)
+        assertTrue(triggered.text.contains("记得买牛奶"))
         assertTrue("来自任务跟进由 sayProactive 标识", FollowUp.SOURCE == "来自任务跟进")
-        assertTrue(e.markShown("t1"))
+        // RC03：消耗必须带本次 Trigger 的 grantId+taskId+cardId 凭据（按 taskId 的旧 API 恒为 false）。
+        val cred = triggered.auth
+        assertTrue(cred.grantId.isNotBlank())
+        assertTrue(e.markShown(cred.grantId, cred.taskId, cred.cardId))
         assertTrue("同一任务同一时间只触发一次", e.evaluate(listOf(f.task), f.state) is FollowUp.Decision.Skip)
     }
 
@@ -121,8 +125,10 @@ class FollowUpTest {
             f.store.counts.clear()
             f.store.save(e.authorizations().map { it.copy(lastTriggeredAt = 0L, dismissed = false) })
             val fresh = f.engine()
-            assertTrue("非安静时段 minute=$minute 应可触发", fresh.evaluate(listOf(f.task), f.state) is FollowUp.Decision.Trigger)
-            fresh.markShown("t1")
+            val d = fresh.evaluate(listOf(f.task), f.state)
+            assertTrue("非安静时段 minute=$minute 应可触发", d is FollowUp.Decision.Trigger)
+            val a = (d as FollowUp.Decision.Trigger).auth
+            assertTrue(fresh.markShown(a.grantId, a.taskId, a.cardId))
         }
     }
 
@@ -136,8 +142,10 @@ class FollowUpTest {
         f.now += FollowUp.DEFAULT_COOLDOWN_MS - 1
         assertEquals(FollowUp.Decision.Skip("cooldown"), e.evaluate(listOf(f.task), f.state))
         f.now += 1
-        assertTrue(e.evaluate(listOf(f.task), f.state) is FollowUp.Decision.Trigger)
-        e.markShown("t1")
+        val d = e.evaluate(listOf(f.task), f.state)
+        assertTrue(d is FollowUp.Decision.Trigger)
+        val a = (d as FollowUp.Decision.Trigger).auth
+        assertTrue(e.markShown(a.grantId, a.taskId, a.cardId))
         // 自定义冷却（不低于 30 分钟）
         val e60 = f.engine(cooldownMs = 60 * 60_000L)
         f.now += 30 * 60_000L
@@ -153,11 +161,15 @@ class FollowUpTest {
         )
         val e = f.engine()
         tasks.forEach { e.grant(it, "A") }
-        assertTrue(e.evaluate(tasks, f.state) is FollowUp.Decision.Trigger)
-        e.markShown("t1")
+        val d1 = e.evaluate(tasks, f.state)
+        assertTrue(d1 is FollowUp.Decision.Trigger)
+        val a1 = (d1 as FollowUp.Decision.Trigger).auth
+        assertTrue(e.markShown(a1.grantId, a1.taskId, a1.cardId))
         f.now += FollowUp.DEFAULT_COOLDOWN_MS
-        assertTrue(e.evaluate(tasks, f.state) is FollowUp.Decision.Trigger)
-        e.markShown("t2")
+        val d2 = e.evaluate(tasks, f.state)
+        assertTrue(d2 is FollowUp.Decision.Trigger)
+        val a2 = (d2 as FollowUp.Decision.Trigger).auth
+        assertTrue(e.markShown(a2.grantId, a2.taskId, a2.cardId))
         f.now += FollowUp.DEFAULT_COOLDOWN_MS
         assertEquals("每日最多 2 次", FollowUp.Decision.Skip("daily_cap"), e.evaluate(tasks, f.state))
         // 模拟重启：新 Engine 读同一 Store，计数与 lastTriggeredAt 仍在
@@ -165,8 +177,11 @@ class FollowUpTest {
         assertEquals(FollowUp.Decision.Skip("daily_cap"), restarted.evaluate(tasks, f.state))
         f.day = "2026-01-02"
         f.now += 86_400_000L
-        assertTrue("跨天恢复配额，但已触发任务仍不重复", restarted.evaluate(tasks, f.state) is FollowUp.Decision.Trigger)
-        assertTrue((restarted.evaluate(tasks, f.state) as FollowUp.Decision.Trigger).auth.taskId == "t3")
+        // RC03：evaluate 命中即进程内预占（in_flight），同一 now 的第二次 evaluate 会 Skip；
+        // 这里保留原断言意图（跨天恢复配额、已触发任务仍不重复、轮到 t3），取本次 Trigger 结果。
+        val crossDay = restarted.evaluate(tasks, f.state)
+        assertTrue("跨天恢复配额，但已触发任务仍不重复", crossDay is FollowUp.Decision.Trigger)
+        assertEquals("已触发的 t1/t2 不重复，应轮到 t3", "t3", (crossDay as FollowUp.Decision.Trigger).auth.taskId)
     }
 
     @Test fun crossCardNeverTriggers() {
@@ -176,14 +191,16 @@ class FollowUpTest {
         assertEquals(FollowUp.Decision.Skip("card_mismatch"), e.evaluate(listOf(f.task), f.state.copy(activeCardId = "B")))
         assertEquals(FollowUp.Decision.Skip("no_card"), e.evaluate(listOf(f.task), f.state.copy(activeCardId = null)))
         // 当前卡是 B 时 A 的授权不触发；切回 A 仍可触发
-        assertTrue(e.evaluate(listOf(f.task), f.state) is FollowUp.Decision.Trigger)
-        e.markShown("t1")
+        val d = e.evaluate(listOf(f.task), f.state)
+        assertTrue(d is FollowUp.Decision.Trigger)
+        val a = (d as FollowUp.Decision.Trigger).auth
+        assertTrue(e.markShown(a.grantId, a.taskId, a.cardId))
         // 两个角色各有一条授权：只触发当前角色那条
         val t2 = f.task.copy(id = "t2", title = "喝水")
         e.grant(t2, "B")
         f.now += FollowUp.DEFAULT_COOLDOWN_MS
-        val d = e.evaluate(listOf(f.task, t2), f.state)
-        assertTrue(d is FollowUp.Decision.Skip) // A 的唯一授权已触发，B 的不匹配
+        val d2 = e.evaluate(listOf(f.task, t2), f.state)
+        assertTrue(d2 is FollowUp.Decision.Skip) // A 的唯一授权已触发，B 的不匹配
     }
 
     @Test fun duplicateTriggerAndSessionGate() {
@@ -194,12 +211,14 @@ class FollowUpTest {
         e.grant(t2, "A")
         val d = e.evaluate(listOf(f.task, t2), f.state.copy(sessionId = 100L))
         assertTrue(d is FollowUp.Decision.Trigger)
-        e.markShown((d as FollowUp.Decision.Trigger).auth.taskId)
+        val first = d as FollowUp.Decision.Trigger
+        assertTrue(e.markShown(first.auth.grantId, first.auth.taskId, first.auth.cardId))
         f.store.setLastProactiveAt(0L) // 单独测 session 去重
         val next = e.evaluate(listOf(f.task, t2), f.state.copy(sessionId = 100L))
         assertTrue("同一前台 session 不重复弹已展示的 t1，但另一条未触发任务可触发",
             next is FollowUp.Decision.Trigger && (next as FollowUp.Decision.Trigger).auth.taskId == "t2")
-        e.markShown("t2")
+        val second = next as FollowUp.Decision.Trigger
+        assertTrue(e.markShown(second.auth.grantId, second.auth.taskId, second.auth.cardId))
         assertTrue(e.evaluate(listOf(f.task, t2), f.state.copy(sessionId = 100L)) is FollowUp.Decision.Skip)
         f.now += FollowUp.DEFAULT_COOLDOWN_MS
         assertTrue("已触发授权跨 session 也不重复",

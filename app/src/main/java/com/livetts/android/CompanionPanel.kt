@@ -1,5 +1,6 @@
 package com.livetts.android
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -11,10 +12,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.core.CardStore
 import com.livetts.android.core.CloudChat
+import com.livetts.android.core.CloudProfile
+import com.livetts.android.core.CloudProfileException
 import com.livetts.android.core.ConversationController
 import com.livetts.android.core.FollowUp
 import com.livetts.android.core.FollowUpCoordinator
@@ -47,11 +51,18 @@ internal fun CompanionPanel() {
     var showAuths by remember { mutableStateOf(false) }
     var authRows by remember { mutableStateOf(emptyList<FollowUp.Authorization>()) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        authCount = withContext(Dispatchers.IO) { FollowUpCoordinator.authorizations(ctx).size }
+    // DS-01：只统计当前角色的有效授权——已消耗（dismissed / lastTriggeredAt > 0）与失效的不再计入
+    LaunchedEffect(activeId) {
+        authCount = withContext(Dispatchers.IO) {
+            FollowUpCoordinator.authorizations(ctx)
+                .count { it.cardId == activeId && !it.dismissed && it.lastTriggeredAt <= 0L }
+        }
     }
-    LaunchedEffect(showAuths) {
-        if (showAuths) authRows = withContext(Dispatchers.IO) { FollowUpCoordinator.authorizations(ctx) }
+    LaunchedEffect(showAuths, activeId) {
+        if (showAuths) authRows = withContext(Dispatchers.IO) {
+            FollowUpCoordinator.authorizations(ctx)
+                .filter { it.cardId == activeId && !it.dismissed && it.lastTriggeredAt <= 0L }
+        }
     }
     var edit by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf(Assistant.memory(ctx,id)) }
@@ -69,7 +80,7 @@ internal fun CompanionPanel() {
                     ConversationController.setTurnMoodEnabled(ctx, turnMood)
                 })
             BasicComponent(title = "任务跟进授权 · $authCount 条",
-                summary = "在「今日」任务行点「请角色跟进」授权；仅保存在本机，可集中撤销",
+                summary = "当前角色的有效授权（已消耗/已失效的不显示）；仅保存在本机，可集中撤销",
                 onClick = { showAuths = true })
             BasicComponent(title = "本地长期记忆", summary = "发送「记住：内容」或点此编辑，仅用于本地对话",
                 onClick = { edit = !edit })
@@ -94,9 +105,9 @@ internal fun CompanionPanel() {
     }
     CloudSettings()
     if (showAuths) {
-        val info = if (authRows.isEmpty()) "当前没有任务跟进授权。" else
+        val info = if (authRows.isEmpty()) "当前角色没有有效的任务跟进授权（已消耗或已失效的授权不显示）。" else
             authRows.joinToString("\n") { "• ${it.title}（角色 ${it.cardId}）" }
-        com.livetts.android.space.Confirm("任务跟进授权", info + "\n\n可随时撤销；撤销后不再触发，且不随导入导出迁移。",
+        com.livetts.android.space.Confirm("任务跟进授权", info + "\n\n确认撤销会清除全部角色的任务跟进授权；撤销后不再触发，且不随导入导出迁移。",
             { showAuths = false }) {
             showAuths = false
             scope.launch(Dispatchers.IO) {
@@ -107,115 +118,403 @@ internal fun CompanionPanel() {
     }
 }
 
+/**
+ * 云端多模型管理（DS-03 / v3）。
+ *
+ * - 完整管理：新增 / 编辑 / 复制 / 删除 / 重命名（编辑里改名）/ 连接测试 / 快速切换 / 当前使用标记。
+ * - 每个配置独立保存接口地址、模型名称、API Key 与自定义名称；密钥只进加密存储，**从不进入 UI 状态/日志/导出**。
+ * - 所有读盘（Keystore 解密）、写盘与网络测试都在 Dispatchers.IO；主线程只读 CloudChat 的内存展示态。
+ * - 保留：仅本次使用（不写盘）、切回本地（保留已保存配置并持久化本地选择）、切回本地并清除。
+ */
 @Composable private fun CloudSettings() {
-    val ctx=LocalContext.current.applicationContext
-    val c=MiuixTheme.colorScheme
-    val scope=rememberCoroutineScope()
-    var online by remember {mutableStateOf(CloudChat.enabled)}
-    var stored by remember {mutableStateOf(CloudChat.saved)}
-    var failed by remember {mutableStateOf(CloudChat.failed)}
-    var open by remember {mutableStateOf(failed)}
-    var address by remember {mutableStateOf(CloudChat.address)}
-    var model by remember {mutableStateOf(CloudChat.modelName)}
-    var token by remember {mutableStateOf("")}
-    var busy by remember {mutableStateOf(false)}
-    var error by remember {mutableStateOf("")}
-    var remove by remember {mutableStateOf(false)}
-    var replace by remember {mutableStateOf(false)}
-    fun reset() {
-        address=CloudChat.address
-        model=CloudChat.modelName
-        token=""
-        replace=false
-        error=""
-        online=CloudChat.enabled
-        stored=CloudChat.saved
-        failed=CloudChat.failed
+    val ctx = LocalContext.current.applicationContext
+    val c = MiuixTheme.colorScheme
+    val scope = rememberCoroutineScope()
+
+    // 只读内存展示态（主线程安全）
+    var online by remember { mutableStateOf(CloudChat.enabled) }
+    var stored by remember { mutableStateOf(CloudChat.saved) }
+    var failed by remember { mutableStateOf(CloudChat.failed) }
+    var activeId by remember { mutableStateOf(CloudChat.currentProfileId) }
+    var activeName by remember { mutableStateOf(CloudChat.currentProfileName) }
+    var activeModel by remember { mutableStateOf(CloudChat.modelName) }
+    var open by remember { mutableStateOf(CloudChat.failed) }
+
+    // 已保存配置列表：只在 IO 线程解密读取
+    var rows by remember { mutableStateOf(emptyList<CloudChat.Profile>()) }
+    var loading by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf("") }
+
+    // 操作态
+    var actionBusy by remember { mutableStateOf(false) }
+    var actionLabel by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf("") }
+    var noticeIsError by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf("") }        // "" / "draft" / "row:<id>"
+    var testTarget by remember { mutableStateOf("") }
+    var testMessage by remember { mutableStateOf("") }
+    var testOk by remember { mutableStateOf(true) }
+
+    // 表单（新增 / 编辑）
+    var formMode by remember { mutableStateOf("") }       // "" / "add" / "edit"
+    var editId by remember { mutableStateOf("") }
+    var originalEndpoint by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var model by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    var replaceKey by remember { mutableStateOf(false) }
+
+    var removeAll by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    fun refreshMemory() {
+        online = CloudChat.enabled
+        stored = CloudChat.saved
+        failed = CloudChat.failed
+        activeId = CloudChat.currentProfileId
+        activeName = CloudChat.currentProfileName
+        activeModel = CloudChat.modelName
     }
-    fun applyProfile(keep:Boolean,clear:Boolean=false) {
-        if(busy) return
-        val url=address
-        val engine=model
-        val secret=token
-        val reuse=CloudChat.hasKey && !replace
-        busy=true
+
+    fun friendly(e: Exception): String = when (e) {
+        is CloudProfileException -> e.message ?: "请检查配置内容"
+        is IllegalStateException -> e.message ?: "当前正在回复或播放，请稍后再切换配置"
+        else -> "无法保存本机配置，请检查设备密钥库或稍后重试"
+    }
+
+    fun resetForm() {
+        formMode = ""
+        editId = ""
+        originalEndpoint = ""
+        name = ""
+        address = ""
+        model = ""
+        token = ""
+        replaceKey = false
+        testTarget = ""
+        testMessage = ""
+    }
+
+    fun loadRows() {
         scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    if(clear) CloudChat.disconnect(ctx)
-                    else CloudChat.connect(ctx,url,engine,secret,keep,reuse)
-                }
-                reset()
-                open=false
-                if(clear) LlmSession.ensureLoaded(ctx)
-            } catch(e:CancellationException) { throw e }
-            catch(e:Exception) {
-                online=CloudChat.enabled
-                error=when {
-                    clear -> "未能确认已清除，请重试。"
-                    e is IllegalArgumentException || e is java.net.URISyntaxException -> "请检查 HTTPS 地址、模型名称和密钥。"
-                    e is IllegalStateException -> "请等待当前回复结束后重试。"
-                    else -> "无法保存本机配置，请检查设备密钥库或选择仅本次使用。"
-                }
-            } finally {busy=false}
+            loading = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching { CloudChat.readSavedProfiles(ctx)?.entries.orEmpty() }
+            }
+            loading = false
+            result.onSuccess { rows = it; loadError = "" }.onFailure { loadError = "读取已保存配置失败，请重试" }
         }
     }
-    SmallTitle("对话服务")
-    Card(insideMargin=PaddingValues(14.dp)) {
-        Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            BasicComponent(title=if(online) "云端 · "+CloudChat.modelName else "本地对话",
-                summary=when {
-                    failed -> "读取失败，已停用联网"
-                    stored -> "本机加密保存 · 重启自动启用"
-                    online -> "仅本次使用 · 进程退出后失效"
-                    else -> "配置 OpenAI 兼容服务 ›"
-                },onClick={ if(!busy) {reset();open=!open} })
-            // AND-V3-006：多模型配置快速切换（数据层 v2 Profiles；仅本机加密保存）
-            val savedProfiles = remember(online, stored, failed, open) {
-                runCatching { com.livetts.android.core.CloudProfile(ctx).readPayload()?.profiles.orEmpty() }
-                    .getOrDefault(emptyList())
+
+    fun runAction(label: String, onSuccess: () -> Unit = {}, block: suspend () -> String) {
+        if (actionBusy) return
+        actionBusy = true
+        actionLabel = label
+        notice = ""
+        noticeIsError = false
+        scope.launch {
+            try {
+                val message = withContext(Dispatchers.IO) { block() }
+                onSuccess()
+                notice = message
+                noticeIsError = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice = friendly(e)
+                noticeIsError = true
+            } finally {
+                refreshMemory()
+                actionBusy = false
+                actionLabel = ""
+                loadRows()
             }
-            if(!open && savedProfiles.size>1) {
-                Text("快速切换已保存的配置", fontSize=13.sp, color=c.onSurfaceSecondary)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    savedProfiles.forEach { p ->
-                        TextButton(text=(if(p.id==CloudChat.profiles?.activeId) "● " else "")+p.model,onClick={
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    val entries=CloudChat.profiles?.entries ?: savedProfiles
-                                    if(CloudChat.useProfile(p.id)) CloudChat.saveProfiles(ctx,entries,p.id)
-                                }
-                                reset()
+        }
+    }
+
+    fun beginAdd() {
+        formMode = "add"; editId = ""; originalEndpoint = ""
+        name = ""; address = ""; model = ""; token = ""; replaceKey = false
+        testTarget = ""; testMessage = ""; notice = ""
+    }
+
+    fun beginEdit(p: CloudChat.Profile) {
+        formMode = "edit"; editId = p.id; originalEndpoint = p.endpoint
+        name = p.displayName; address = p.endpoint; model = p.model
+        token = ""; replaceKey = false
+        testTarget = ""; testMessage = ""; notice = ""
+    }
+
+    fun endpointChanged(): Boolean {
+        if (formMode != "edit") return false
+        val normalized = runCatching { CloudChat.endpoint(address) }.getOrNull()
+        return if (normalized != null) normalized != originalEndpoint else address.trim() != originalEndpoint
+    }
+
+    fun saveForm() {
+        if (actionBusy || testing.isNotEmpty()) return
+        val mode = formMode
+        if (mode == "add") {
+            runAction("正在保存配置…", onSuccess = { resetForm() }) {
+                val p = CloudChat.addProfile(CloudProfile(ctx).backend, name, address, model, token, activate = true)
+                "已保存并启用「${p.displayName}」· 当前模型 ${p.model}"
+            }
+            return
+        }
+        if (mode != "edit") return
+        val changed = endpointChanged()
+        if (replaceKey && token.isBlank()) {
+            notice = "请填写新的 API Key，或取消更换以保留原密钥"
+            noticeIsError = true
+            return
+        }
+        if (changed && token.isBlank()) {
+            notice = "接口地址已变更，请重新填写该接口的 API Key（不会沿用旧密钥）"
+            noticeIsError = true
+            return
+        }
+        val id = editId
+        val newKey: String? = if (changed || replaceKey || token.isNotEmpty()) token else null
+        runAction("正在保存修改…", onSuccess = { resetForm() }) {
+            val p = CloudChat.updateProfile(CloudProfile(ctx).backend, id, name, address, model, newKey)
+            "已保存「${p.displayName}」· 当前模型 ${p.model}"
+        }
+    }
+
+    fun saveOnce() {
+        if (actionBusy || testing.isNotEmpty()) return
+        runAction("正在启用（仅本次）…", onSuccess = { resetForm() }) {
+            val s = CloudChat.useOnce(address, model, token)
+            "已启用仅本次使用 · 当前模型 ${s.model}（不写盘，进程退出后失效）"
+        }
+    }
+
+    fun testForm() {
+        if (actionBusy || testing.isNotEmpty()) return
+        val mode = formMode
+        val id = editId
+        val keyForDraft: String? = if (mode == "edit" && !replaceKey && token.isEmpty()) null else token
+        testing = "draft"; testTarget = "draft"; testMessage = ""
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                if (mode == "edit") CloudChat.testEdit(ctx, id, address, model, keyForDraft)
+                else CloudChat.testDraft(address, model, token)
+            }
+            testing = ""
+            testMessage = result.message
+            testOk = result.ok
+        }
+    }
+
+    fun testRow(p: CloudChat.Profile) {
+        if (actionBusy || testing.isNotEmpty()) return
+        val tag = "row:" + p.id
+        testing = tag; testTarget = tag; testMessage = ""
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { CloudChat.testProfile(ctx, p.id) }
+            testing = ""
+            testMessage = result.message
+            testOk = result.ok
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val off = CloudChat.addObserver { scope.launch { refreshMemory() } }
+        onDispose { off() }
+    }
+    LaunchedEffect(Unit) { loadRows() }
+
+    val summaryTitle = when {
+        online -> "云端 · " + (activeName.ifBlank { activeModel })
+        else -> "本地对话"
+    }
+    val summaryBody = when {
+        failed -> "读取失败，已停用联网；可在下方重新保存或测试配置"
+        stored -> "当前模型 " + activeModel + " · 本机加密保存 · 重启自动启用"
+        online -> "当前模型 " + activeModel + " · 仅本次使用 · 进程退出后失效"
+        else -> "未启用云端 · 当前为本地模型模式；已保存的云端配置可随时切换"
+    }
+
+    SmallTitle("对话服务")
+    Card(insideMargin = PaddingValues(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            BasicComponent(
+                title = summaryTitle,
+                summary = summaryBody,
+                onClick = {
+                    if (!actionBusy && testing.isEmpty()) {
+                        open = !open
+                        if (open) loadRows()
+                    }
+                },
+            )
+            if (notice.isNotBlank()) {
+                Text(notice, fontSize = 13.sp, color = if (noticeIsError) c.error else c.primary)
+            }
+            if (actionBusy) {
+                Text(actionLabel.ifBlank { "正在更新配置…" }, fontSize = 13.sp, color = c.onSurfaceSecondary)
+            }
+            if (!open) {
+                if (rows.isNotEmpty()) {
+                    Text("已保存 ${rows.size} 个云端配置 · 点上方卡片管理或切换", fontSize = 13.sp, color = c.onSurfaceSecondary)
+                }
+            } else if (!actionBusy || rows.isNotEmpty()) {
+                Text("已保存配置（${rows.size}）", fontSize = 14.sp, color = c.onSurface)
+                if (loading && rows.isEmpty()) {
+                    Text("正在读取已保存配置…", fontSize = 13.sp, color = c.onSurfaceSecondary)
+                }
+                if (loadError.isNotBlank()) Text(loadError, fontSize = 13.sp, color = c.error)
+                if (rows.isEmpty() && !loading) {
+                    Text("还没有保存的云端配置。点「新增配置」填写自定义名称、接口地址、模型名称与 API Key。",
+                        fontSize = 13.sp, color = c.onSurfaceSecondary)
+                }
+                rows.forEach { p ->
+                    val isActive = stored && activeId == p.id
+                    val rowTesting = testing == "row:" + p.id
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            (if (isActive) "● " else "") + p.displayName + (if (isActive) " · 当前使用" else ""),
+                            fontSize = 15.sp, color = c.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text("模型：" + p.model, fontSize = 13.sp, color = c.onSurfaceSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(p.endpoint, fontSize = 12.sp, color = c.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (isActive) {
+                                Text("使用中", fontSize = 12.sp, color = c.primary)
+                            } else {
+                                TextButton(text = "切换", onClick = {
+                                    if (!actionBusy && testing.isEmpty()) {
+                                        runAction("正在切换…") {
+                                            val s = CloudChat.switchProfile(CloudProfile(ctx).backend, p.id)
+                                            "已切换到「${p.displayName}」· 当前模型 ${s.model}"
+                                        }
+                                    }
+                                })
                             }
+                            TextButton(text = if (rowTesting) "测试中…" else "测试连接", onClick = {
+                                if (!rowTesting) testRow(p)
+                            })
+                            TextButton(text = "编辑", onClick = {
+                                if (!actionBusy && testing.isEmpty()) beginEdit(p)
+                            })
+                            TextButton(text = "复制", onClick = {
+                                if (!actionBusy && testing.isEmpty()) {
+                                    runAction("正在复制…") {
+                                        val copy = CloudChat.duplicateProfile(CloudProfile(ctx).backend, p.id)
+                                        "已复制为「${copy.displayName}」（新 id，仅同接口复制密钥）"
+                                    }
+                                }
+                            })
+                            TextButton(text = "删除", onClick = {
+                                if (!actionBusy && testing.isEmpty()) deleteTarget = p.id to p.displayName
+                            })
+                        }
+                        if (testTarget == "row:" + p.id && testMessage.isNotBlank()) {
+                            Text(testMessage, fontSize = 13.sp, color = if (testOk) c.primary else c.error)
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(c.onSurfaceVariantSummary.copy(alpha = 0.25f)))
+                    }
+                }
+                if (formMode.isNotEmpty()) {
+                    val editing = formMode == "edit"
+                    val changed = endpointChanged()
+                    Text(if (editing) "编辑配置" else "新增配置", fontSize = 15.sp, color = c.onSurface)
+                    Field("配置名称（自定义，最多 ${CloudChat.PROFILE_NAME_MAX} 字）", name) { name = it.take(80) }
+                    Field("HTTPS 接口地址（含 /v1）", address) { address = it.trim().take(600) }
+                    Field("模型名称", model) { model = it.take(300) }
+                    if (editing) {
+                        if (!changed && !replaceKey && token.isEmpty()) {
+                            Text("该配置的密钥已在本机加密保存（不会显示原文）", fontSize = 12.sp, color = c.onSurfaceSecondary)
+                            TextButton(text = "更换 API Key", onClick = { replaceKey = true; token = "" })
+                        }
+                        Text(
+                            if (changed) "接口地址已变更：必须重新填写该接口的 API Key，不会沿用旧密钥。"
+                            else "密钥留空表示沿用原密钥（仅同接口可用）；更换接口地址时必须重新填写。",
+                            fontSize = 12.sp, color = if (changed) c.error else c.onSurfaceSecondary,
+                        )
+                    }
+                    if (!editing || replaceKey || changed || token.isNotEmpty()) {
+                        Field("API Key（按服务要求填写）", token, secret = true) { token = it.take(CloudChat.TOKEN_MAX + 100) }
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(text = if (testing == "draft") "测试中…" else "测试连接", onClick = {
+                            if (testing != "draft") testForm()
                         })
+                        if (!editing) {
+                            TextButton(text = "仅本次使用（不保存）", onClick = { saveOnce() })
+                        }
+                    }
+                    if (testTarget == "draft" && testMessage.isNotBlank()) {
+                        Text(testMessage, fontSize = 13.sp, color = if (testOk) c.primary else c.error)
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { saveForm() }, colors = ButtonDefaults.buttonColorsPrimary()) {
+                            Text(if (editing) "保存修改" else "保存并启用")
+                        }
+                        TextButton(text = "取消", onClick = { resetForm() })
+                    }
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(text = "＋ 新增配置", onClick = {
+                            if (!actionBusy && testing.isEmpty()) beginAdd()
+                        })
+                        if (online) {
+                            TextButton(text = "切回本地（保留配置）", onClick = {
+                                if (!actionBusy && testing.isEmpty()) {
+                                    runAction("正在切回本地…", onSuccess = { LlmSession.ensureLoaded(ctx) }) {
+                                        CloudChat.useLocal(CloudProfile(ctx).backend)
+                                        "已切回本地模型；已保存的云端配置仍保留，可随时切回"
+                                    }
+                                }
+                            })
+                        }
+                        if (online || stored || failed || rows.isNotEmpty()) {
+                            TextButton(text = "切回本地并清除配置", onClick = {
+                                if (!actionBusy && testing.isEmpty()) removeAll = true
+                            })
+                        }
                     }
                 }
             }
-            if(error.isNotBlank()) Text(error,color=c.error)
-            if(busy) Text("正在更新配置…",color=c.primary)
-            else if(open) {
-                Field("HTTPS 接口地址，含 /v1",address) {
-                    if(it!=address) {replace=true;token=""}
-                    address=it
-                }
-                Field("模型名称",model) {model=it}
-                if(CloudChat.hasKey && !replace) {
-                    TextButton(text="已配置密钥 · 点此更换",onClick={replace=true})
-                } else Field("API Key（按服务要求填写）",token,secret=true) {token=it}
-                Text("启用后，本轮问题和角色人格会发送到指定服务。保存后将自动恢复云端模式，密钥仅在本机加密保存。",
-                    fontSize=14.sp,color=c.onSurfaceSecondary)
-                Button(onClick={applyProfile(true)},modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColorsPrimary()) {
-                    Text("同意，保存并启用")
-                }
-                TextButton(text=if(stored)"移除已存配置，仅本次使用" else "仅本次使用",onClick={applyProfile(false)})
-            }
-            if(!busy && (online || failed || stored)) TextButton(text="切回本地并清除配置",onClick={remove=true})
         }
     }
-    if(remove) androidx.compose.material3.MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme()) {
-        com.livetts.android.space.Confirm("清除云端配置？","将删除本机保存的接口、模型名称和密钥。",{remove=false}) {
-            remove=false
-            applyProfile(false,true)
+
+    if (removeAll) {
+        // 根主题 LivettsTheme 已提供 Material3 livettsMaterialColors（与 Miuix 同一套色值），
+        // 这里不再套默认 darkColorScheme()（否则弹窗色板回到 Material 默认紫）。
+        com.livetts.android.space.Confirm(
+            "清除云端配置？",
+            "将删除本机加密保存的全部云端接口地址、模型名称和密钥，并切回本地模型模式。",
+            { removeAll = false },
+        ) {
+            removeAll = false
+            runAction(
+                "正在清除…",
+                onSuccess = { resetForm(); LlmSession.ensureLoaded(ctx) },
+            ) {
+                CloudChat.disconnect(CloudProfile(ctx).backend)
+                "已切回本地并清除本机保存的云端配置"
+            }
+        }
+    }
+
+    deleteTarget?.let { target ->
+        val targetId = target.first
+        val display = target.second
+        com.livetts.android.space.Confirm(
+            "删除配置？",
+            "将删除「$display」的接口地址、模型名称与密钥（仅本机）。若它正在使用，会自动切换到另一条已保存配置或本地模式。",
+            { deleteTarget = null },
+        ) {
+            deleteTarget = null
+            runAction(
+                "正在删除…",
+                onSuccess = { if (editId == targetId) resetForm() },
+            ) {
+                CloudChat.deleteProfile(CloudProfile(ctx).backend, targetId)
+                "已删除「$display」"
+            }
         }
     }
 }

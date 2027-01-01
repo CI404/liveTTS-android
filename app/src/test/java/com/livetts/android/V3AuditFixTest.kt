@@ -321,17 +321,44 @@ class V3AuditFixTest {
 
     @Test fun bookRejectsOutOfRangeDueDatesInEveryTimeZone() {
         for (tz in listOf("UTC", "Asia/Shanghai", "America/Los_Angeles")) withZone(tz) {
-            for (ms in listOf(-1L, Long.MAX_VALUE, Long.MIN_VALUE)) {
+            for (ms in listOf(-1L, Long.MAX_VALUE, Long.MIN_VALUE, 253402300800000L)) {
                 assertTrue(runCatching { Book.decode(bookJson(itemRow("整理", ms))) }.isFailure)
                 assertTrue(runCatching { Book.add(emptyList(), listOf(Item("整理", ms))) }.isFailure)
             }
-        }
-        withZone("Asia/Shanghai") {
-            assertTrue(runCatching { Book.decode(bookJson(itemRow("整理", 253402300799999L))) }.isFailure)
+            // 合法历史 epoch 时间戳：任意时区可读、raw due 原样保留、可重新编码往返（历史兼容）
+            for (ms in listOf(0L, 253402300799999L)) {
+                val row = Book.decode(bookJson(itemRow("整理", ms))).single()
+                assertEquals(ms, row.due)
+                assertEquals(listOf(row), Book.decode(Book.encode(listOf(row))))
+                assertTrue(row.due.day().validDay())
+            }
         }
         withZone("America/Los_Angeles") {
+            // due=0 在洛杉矶本地是 1969-12-31：历史数据可读可存，显示日期夹到 1970-01-01，raw due 不变
+            val row = Book.decode(bookJson(itemRow("整理", 0L))).single()
+            assertEquals(0L, row.due)
+            assertEquals(LocalDate.of(1970, 1, 1), row.due.day())
+            // 新建/改期仍必须映射到当前时区的合法日期 → 洛杉矶新建 due=0 被拒
+            assertTrue(runCatching { Book.add(emptyList(), listOf(Item("整理", 0L))) }.isFailure)
+            // 编辑历史项但保持 due 不变（完成/转笔记/缩短）：允许，绝不能因时区而无法整理
+            assertTrue(Book.change(listOf(row), row, row.copy(done = true)).single().done)
+            assertEquals(0L, Book.change(listOf(row), row, row.copy(kind = "note")).single().due)
+            // 改 due 仍按新建规则校验
+            assertTrue(runCatching { Book.change(listOf(row), row, row.copy(due = 1L)) }.isFailure)
             assertEquals(LocalDate.of(9999, 12, 31),
                 Book.decode(bookJson(itemRow("整理", 253402300799999L))).single().due.day())
+        }
+        withZone("Asia/Shanghai") {
+            // 253402300799999 在上海本地是 +10000-01-01：历史数据可读可存可导出，raw due 原样保留，显示夹到 1970-01-01
+            val row = Book.decode(bookJson(itemRow("整理", 253402300799999L))).single()
+            assertEquals(253402300799999L, row.due)
+            assertEquals(LocalDate.of(1970, 1, 1), row.due.day())
+            assertEquals(listOf(row), Book.decode(Book.encode(listOf(row))))
+            assertTrue(Book.change(listOf(row), row, row.copy(done = true)).single().done)
+            // 新建仍必须落在合法显示日期内
+            assertTrue(runCatching { Book.add(emptyList(), listOf(Item("整理", 253402300799999L))) }.isFailure)
+            // 改 due（换一个仍越界的其它值）按新建规则拒绝
+            assertTrue(runCatching { Book.change(listOf(row), row, row.copy(due = 253402300799998L)) }.isFailure)
         }
     }
 

@@ -105,6 +105,8 @@ object LlmSession {
         val info: String = "",
         val error: String? = null,
         val rssMb: Int = -1,
+        /** 进程峰值 RSS（/proc/self/status VmHWM，MB；-1 = 没读到）。加载/生成/卸载后刷新，用来对照内存峰值。 */
+        val peakRssMb: Int = -1,
         val loadMs: Long = 0L,
         val loadCount: Int = 0,
         val generating: Boolean = false,
@@ -361,6 +363,7 @@ object LlmSession {
             if (err == null) {
                 val info = runCatching { LlamaNative.modelInfo() }.getOrDefault("")
                 val rss = runCatching { LlamaNative.rssMb() }.getOrDefault(-1)
+                val peak = peakRssMb()
                 modelFile = target
                 persistModelPath(ctx, target.absolutePath)
                 busy.set(false)
@@ -369,6 +372,8 @@ object LlmSession {
                     "model loaded (switch): ${target.name} in $loadMs ms info=$info " +
                         "rss=$rssBefore -> $rssFreed(freed) -> $rss MB",
                 )
+                // 新增独立一行（不改旧日志格式，避免门禁正则失配）：先 free 旧模型再 init，峰值用于验证没有新旧叠加。
+                Log.i(TAG, "mem switch: before=${rssBefore}MB freed=${rssFreed}MB after=${rss}MB peak=${peak}MB")
                 publish(
                     snapshot.copy(
                         state = State.READY,
@@ -378,6 +383,7 @@ object LlmSession {
                         info = info,
                         error = null,
                         rssMb = rss,
+                        peakRssMb = peak,
                         loadMs = loadMs,
                         loadCount = snapshot.loadCount + 1,
                         generating = false,
@@ -398,9 +404,11 @@ object LlmSession {
                 val rollbackOk = previousPath != null && rollbackErr == null
                 val info = runCatching { LlamaNative.modelInfo() }.getOrDefault("")
                 val rss = runCatching { LlamaNative.rssMb() }.getOrDefault(-1)
+                val peak = peakRssMb()
                 if (rollbackOk) modelFile = File(previousPath!!) else modelFile = null
                 busy.set(false)
                 Log.i(TAG, "switch rollback: ok=$rollbackOk err=$rollbackErr rss=$rss MB")
+                Log.i(TAG, "mem switch rollback: rss=$rss MB peak=$peak MB ok=$rollbackOk")
                 publish(
                     snapshot.copy(
                         state = if (rollbackOk) State.READY else State.FAILED,
@@ -410,6 +418,7 @@ object LlmSession {
                         error = if (rollbackOk) null else "切换失败: $err，恢复失败: $rollbackErr",
                         hint = if (rollbackOk) "新模型加载失败，已恢复原模型：$err" else "",
                         rssMb = rss,
+                        peakRssMb = peak,
                         loadMs = if (rollbackOk) snapshot.loadMs else 0L,
                         generating = false,
                     ),
@@ -523,6 +532,7 @@ object LlmSession {
                     return@execute
                 }
                 Log.i(TAG, "init: ${file.absolutePath} (${file.length()} B)")
+                val rssBefore = runCatching { rssMb() }.getOrDefault(-1)
                 val t0 = System.currentTimeMillis()
                 val err = try {
                     LlamaNative.initModel(file.absolutePath)
@@ -532,6 +542,7 @@ object LlmSession {
                 measured = System.currentTimeMillis() - t0
                 val info = runCatching { LlamaNative.modelInfo() }.getOrDefault("")
                 val rss = runCatching { LlamaNative.rssMb() }.getOrDefault(-1)
+                val peak = peakRssMb()
                 modelFile = if (err == null) file else null
                 busy.set(false)
                 if (generation.get() != myGen) {
@@ -543,6 +554,8 @@ object LlmSession {
                 } else {
                     Log.e(TAG, "load failed in ${measured} ms: $err")
                 }
+                // 新增独立一行：加载前 RSS / 加载后 RSS / 进程历史峰值 VmHWM（判断新旧模型是否叠加、repack 双份是否顶峰）。
+                Log.i(TAG, "mem load: before=${rssBefore}MB after=${rss}MB peak=${peak}MB ok=${err == null}")
                 publish(
                     snapshot.copy(
                         state = if (err == null) State.READY else State.FAILED,
@@ -552,6 +565,7 @@ object LlmSession {
                         info = info,
                         error = err,
                         rssMb = rss,
+                        peakRssMb = peak,
                         loadMs = if (err == null) measured else 0L,
                         loadCount = snapshot.loadCount + if (err == null) 1 else 0,
                         generating = false,
@@ -602,13 +616,17 @@ object LlmSession {
             } finally {
                 modelFile = null
                 busy.set(false)
+                val rss = runCatching { LlamaNative.rssMb() }.getOrDefault(-1)
+                val peak = peakRssMb()
                 Log.i(TAG, "model freed")
+                Log.i(TAG, "mem free: rss=$rss MB peak=$peak MB")
                 publish(
                     snapshot.copy(
                         state = State.NEW,
                         info = "",
                         error = null,
-                        rssMb = runCatching { LlamaNative.rssMb() }.getOrDefault(-1),
+                        rssMb = rss,
+                        peakRssMb = peak,
                         generating = false,
                         hint = "",
                     ),
@@ -652,10 +670,11 @@ object LlmSession {
         publish(snapshot.copy(generating = true))
         val startedAt = System.currentTimeMillis()
         var firstTokenMs = -1L
+        // 本轮专属的「完成标志 + 结果槽」：必须是局部变量，不能是共享字段。
+        // 上一轮的轮询线程最长还会睡 60 ms 才收尾；若新一轮在这段窗口里被受理（busy 已放开），
+        // 共享槽会被清空/覆盖 → 上一轮的 onDone 直接丢失（或 onDone 拿到别的轮次的结果）。
         val finished = AtomicBoolean(false)
-        // 上一轮的结果先清掉：轮询线程收尾时按引用取，绝不能拿到上一轮的旧结果
-        // （实测 bug：第二轮 onDone 收到第一轮的 raw）。
-        pendingDone.set(null)
+        val pendingDone = java.util.concurrent.atomic.AtomicReference<GenerateResult?>(null)
 
         // 生成线程：nativeGenerate 阻塞到结束
         llmWorker.execute {
@@ -680,7 +699,9 @@ object LlmSession {
             pendingDone.set(result)
             finished.set(true)
             busy.set(false)
-            publish(snapshot.copy(generating = false, rssMb = rss))
+            val peak = peakRssMb()
+            Log.i(TAG, "mem gen: rss=$rss MB peak=$peak MB")
+            publish(snapshot.copy(generating = false, rssMb = rss, peakRssMb = peak))
         }
 
         // 轮询线程：首字敏感期 25 ms，之后 60 ms（与鸿蒙版实测粒度一致）
@@ -747,11 +768,9 @@ object LlmSession {
     }
 
     /**
-     * 最近一轮的结果。轮询线程与生成线程之间只传这一个引用
-     * （`AtomicReference` 在 Kotlin 里没有泛型简化版，用 `java.util.concurrent` 的那个）。
+     * 最近一轮的结果（只读快照；每轮的结果槽是 [generate] 里的局部 AtomicReference，
+     * 不再用共享字段——否则上一轮迟到的轮询线程会被下一轮清空/覆盖）。
      */
-    private val pendingDone = java.util.concurrent.atomic.AtomicReference<GenerateResult?>(null)
-
     @Volatile
     var lastResult: GenerateResult? = null
         private set
@@ -760,6 +779,18 @@ object LlmSession {
     fun lastStats(): String = lastResult?.stats.orEmpty()
 
     fun rssMb(): Int = runCatching { LlamaNative.rssMb() }.getOrDefault(-1)
+
+    /** `/proc/self/status` 的 VmHWM（进程历史峰值 RSS，MB）；读不到返回 -1。纯 Kotlin，不需要改 JNI。 */
+    fun peakRssMb(): Int = procStatusMb("VmHWM:")
+
+    private fun procStatusMb(key: String): Int = try {
+        File("/proc/self/status").useLines { lines ->
+            lines.firstOrNull { it.startsWith(key) }
+                ?.trim()?.split(Regex("\\s+"))?.getOrNull(1)?.toIntOrNull()?.div(1024) ?: -1
+        }
+    } catch (t: Throwable) {
+        -1
+    }
 
     /** 调试用：直接把内部状态串成一行。 */
     fun describe(): String {

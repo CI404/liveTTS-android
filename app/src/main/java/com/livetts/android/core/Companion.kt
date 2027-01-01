@@ -72,22 +72,36 @@ internal object Companion {
     @Synchronized fun diary(ctx:Context,id:String?,input:String=""):List<String> {
         val p=prefs(ctx,id)
         val today=java.time.LocalDate.now()
-          val floor=today.minusDays(29).toString()
-          val days=p.getString("journal","").orEmpty().lines().filter { line ->
-              if(line.length<12) return@filter false
-              val key=line.take(10)
-              if(key<floor) return@filter false
-              val parsed=runCatching { java.time.LocalDate.parse(key) }.getOrNull()
-              parsed!=null && parsed.year>=1970 && key<=today.toString()
-          }
+        val todayKey=today.toString()
+        val lines=p.getString("journal","").orEmpty().lines().filter { it.isNotBlank() }
+        fun dayOf(line:String):java.time.LocalDate? =
+            if(line.length<12) null
+            else runCatching { java.time.LocalDate.parse(line.take(10)) }.getOrNull()
+        // 只显示当前时区的最近 30 天（含今天）；与解析后的日期比较（不靠字符串比较），
+        // 1969/+10000 越界或 2026-02-30 这类不存在的日期解析失败/被拒，不显示也不崩溃。
+        val floor=today.minusDays(29)
+        val days=lines.filter { line ->
+            val parsed=dayOf(line) ?: return@filter false
+            parsed.year>=1970 && !parsed.isAfter(today) && !parsed.isBefore(floor)
+        }
         if(input.isBlank()) return days.map { it.take(10)+"   ·   "+it.drop(11).substringBefore("  ")+" 次对话\n"+it.substringAfter("  ","") }
-        val row=days.firstOrNull { it.startsWith(today.toString()) }.orEmpty().drop(11).split("  ")
+        val row=days.firstOrNull { it.startsWith(todayKey) }.orEmpty().drop(11).split("  ")
         val count=(row.first().toIntOrNull() ?: 0)+1
         val point=input.trim().replace(Regex("\\s+")," ").take(40)
             .takeIf { it.length>=4 && Facts.valid(it) && !Facts.privateText(input.take(2048)) && !it.startsWith("记住") && !it.startsWith("記住") } ?: "随口聊了几句"
         val summary=(row.drop(1)+point).distinct().takeLast(3).joinToString("  ")
-        val next=listOf("$today $count  $summary")+days.filterNot { it.startsWith(today.toString()) }
-        p.edit { putString("journal",next.take(30).joinToString("\n")) }
+        // 写回时只按产品规则清理超过 30 天的旧行；以下两类行原样保留、不在界面显示：
+        //  - 未来日期的合法行：向西跨时区时“昨天写的日记”会短暂落到未来日期（如东京 12-29 写给洛杉矶的 12-28），
+        //    绝不能因为一次写入就静默丢弃，等当地日期追上后照常显示；
+        //  - 无法解析/1970 前的损坏行：不静默丢弃（详情页/清空日记仍可处理），也不参与计数与摘要。
+        val keep=lines.filter { line ->
+            val parsed=dayOf(line)
+            if(parsed==null) return@filter true
+            if(parsed.year<1970) return@filter true
+            parsed.isAfter(today)
+        }
+        val next=listOf("$today $count  $summary")+days.filterNot { it.startsWith(todayKey) }+keep
+        p.edit { putString("journal",next.joinToString("\n")) }
         return next
     }
     @Synchronized fun clearDiary(ctx:Context,id:String?) { prefs(ctx,id).edit {remove("journal")} }

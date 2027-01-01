@@ -84,8 +84,20 @@
 
   var lastTraceValue = null;
 
+  // 最近 500ms 窗口的**实际渲染帧率**（诊断用）：info().fps 是「attach 以来平均」，
+  // 暂停/降帧后要过很久才看得出来；fpsNow 每 500ms 更新一次，drain() 每 2s 的 LIPTRACE 日志里能直接读。
+  var fpsNow = { t0: 0, n: 0, fps: 0 };
+  function noteFrame() {
+    var t = now();
+    if (fpsNow.t0 === 0) { fpsNow.t0 = t; fpsNow.n = 0; return; }
+    fpsNow.n++;
+    var dt = t - fpsNow.t0;
+    if (dt >= 500) { fpsNow.fps = round3(fpsNow.n * 1000 / dt); fpsNow.t0 = t; fpsNow.n = 0; }
+  }
+
   function tick(im) {
     P.frames++;
+    noteFrame();
     var cm = im && im.coreModel;
     if (!cm || typeof cm.getParameterValueById !== 'function') { return; }
     var mouth = readParam(cm, 'ParamMouthOpenY');
@@ -164,7 +176,9 @@
   /** 运行时改目标帧率（0 = 无上限；1..240）。 */
   P.setTargetFps = function (n) {
     var v = parseInt(n, 10);
-    if (!(v > 0)) { v = 0; }
+    // NaN（没传/传了非数字）保持当前档位，不要像 Number(null) 那样掉进 0=无上限。
+    if (isNaN(v)) { v = P.targetFps; }
+    else if (!(v > 0)) { v = 0; }
     else { v = Math.max(1, Math.min(240, v)); }
     P.targetFps = v;
     try {
@@ -488,7 +502,8 @@
       elapsedMs: now(),
       attachAtMs: P.attachAtMs,
       startedAtMs: P.startedAtMs,
-      fps: (P.attached && P.frames > 0) ? round3(P.frames * 1000 / Math.max(1, now() - P.attachAtMs)) : 0
+      fps: (P.attached && P.frames > 0) ? round3(P.frames * 1000 / Math.max(1, now() - P.attachAtMs)) : 0,
+      fpsNow: fpsNow.fps
     };
   };
 
@@ -555,6 +570,7 @@
   P.drain = function () {
     var out = {
       frames: P.frames,
+      fpsNow: fpsNow.fps,
       trace: P.trace.slice(0),
       lip: { min: P.lip.min, max: P.lip.max, samples: P.lip.samples, last: P.lip.last },
       params: P.params,

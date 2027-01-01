@@ -41,7 +41,14 @@ import com.livetts.android.core.FollowUpCoordinator
     fun refreshAuths() {
         scope.launch {
             authorizedIds = withContext(Dispatchers.IO) {
-                FollowUpCoordinator.authorizations(ctx).map { it.taskId }.toSet()
+                val cardId = CardStore.activeId(ctx)
+                // 只显示**当前角色**的有效授权：同一 taskId 可能授权给过别的角色
+                // （例如 B 有授权、当前是 A），不能把它显示成当前角色「已授权」。
+                // 已消耗（dismissed/lastTriggeredAt>0）的一次性授权也不算「授权中」。
+                FollowUpCoordinator.authorizations(ctx)
+                    .filter { it.cardId == cardId && !it.dismissed && it.lastTriggeredAt <= 0L }
+                    .map { it.taskId }
+                    .toSet()
             }
         }
     }

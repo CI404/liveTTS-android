@@ -45,9 +45,46 @@ class AudioOut(
     private var audioManager: AudioManager? = null
     private var closed: Boolean = false
 
+    /** 保护 [track] 的创建 / 取消 / 关闭（[cancel] 可从任意线程调用）。 */
+    private val trackLock = Any()
+
+    /**
+     * RC03 DS-05：协作式取消标志。
+     *
+     * [cancel] 置位；[playBlockingPcm16] 在每个写入 / 轮询检查点看到它就立即收尾返回，
+     * 不再出声。**一次性**：置位后该实例的播放调用直接返回 0（Voice 每段都新建
+     * AudioOut，所以不需要 reset）。
+     */
+    @Volatile
+    private var cancelRequested: Boolean = false
+
     /** Set from the audio-focus listener (main thread); read from the TTS worker. */
     @Volatile
     private var focusLost: Boolean = false
+
+    /**
+     * 立即中止本实例正在进行的播放（切卡 / 打断 / 释放）。可从任意线程调用。
+     *
+     * 只置标志不够：playBlocking 可能阻塞在 `AudioTrack.write(WRITE_BLOCKING)` 或
+     * 5 ms 轮询里。这里先 pause + flush 把阻塞的 write 解开，播放循环随后在检查点
+     * 退出；`close()` 由调用方的 finally 负责。track 为 null（尚未开播）时只置标志。
+     */
+    fun cancel() {
+        cancelRequested = true
+        val t = synchronized(trackLock) { track }
+        if (t != null) {
+            try {
+                t.pause()
+            } catch (e: Exception) {
+                Log.w(TtsConfig.TAG, "cancel pause failed: ${e.message}")
+            }
+            try {
+                t.flush()
+            } catch (e: Exception) {
+                Log.w(TtsConfig.TAG, "cancel flush failed: ${e.message}")
+            }
+        }
+    }
 
     /**
      * Plays [pcm] (float32, mono, [sampleRate]) and returns only after the audio
@@ -58,12 +95,16 @@ class AudioOut(
     fun playBlockingPcm16(pcm: ShortArray): Long {
         if (closed) throw TtsSynthesisException("AudioOut is closed")
         if (pcm.isEmpty()) return 0L
+        // 已取消（切卡 / 打断）：不建轨、不出声，直接返回 0（调用方日志里 play=0ms 可见）
+        if (cancelRequested) return 0L
 
         val track = ensureTrack(pcm.size * 2)
         focusLost = false
         val focusGranted = requestFocus()
         val start = SystemClock.elapsedRealtime()
         val totalFrames = pcm.size
+        var written = 0
+        var cancelled = false
 
         try {
             // Reset the playback head so the position read below is per-utterance.
@@ -76,9 +117,17 @@ class AudioOut(
                 Log.w(TtsConfig.TAG, "resetting AudioTrack before playback failed: ${e.message}")
             }
 
-            var written = 0
             while (written < pcm.size) {
+                if (cancelRequested) {
+                    cancelled = true
+                    break
+                }
                 val count = track.write(pcm, written, pcm.size - written, AudioTrack.WRITE_BLOCKING)
+                // cancel() 会 pause + flush，阻塞中的 write 可能返回负数/0；先看取消标志
+                if (cancelRequested) {
+                    cancelled = true
+                    break
+                }
                 if (count < 0) {
                     throw TtsSynthesisException(
                         "AudioTrack.write failed with $count after $written/${pcm.size} samples " +
@@ -92,31 +141,45 @@ class AudioOut(
                 }
                 written += count
             }
+            if (cancelRequested) cancelled = true
 
-            try {
-                track.play()
-            } catch (e: IllegalStateException) {
-                throw TtsSynthesisException("AudioTrack.play() failed: ${e.message}", e)
+            if (!cancelled) {
+                try {
+                    track.play()
+                } catch (e: IllegalStateException) {
+                    throw TtsSynthesisException("AudioTrack.play() failed: ${e.message}", e)
+                }
+
+                val expectedMs = totalFrames * 1000L / sampleRate
+                val deadline = start + expectedMs + PLAYBACK_TIMEOUT_MARGIN_MS
+                while (true) {
+                    if (cancelRequested) {
+                        cancelled = true
+                        break
+                    }
+                    val head = track.playbackHeadPosition
+                    if (head >= totalFrames) break
+                    if (focusLost) {
+                        Log.w(TtsConfig.TAG, "audio focus lost, stopping playback at $head/$totalFrames")
+                        break
+                    }
+                    if (SystemClock.elapsedRealtime() > deadline) {
+                        Log.w(
+                            TtsConfig.TAG,
+                            "playback watchdog fired at $head/$totalFrames frames " +
+                                "($expectedMs ms expected); stopping"
+                        )
+                        break
+                    }
+                    Thread.sleep(POLL_INTERVAL_MS)
+                }
             }
-
-            val expectedMs = totalFrames * 1000L / sampleRate
-            val deadline = start + expectedMs + PLAYBACK_TIMEOUT_MARGIN_MS
-            while (true) {
-                val head = track.playbackHeadPosition
-                if (head >= totalFrames) break
-                if (focusLost) {
-                    Log.w(TtsConfig.TAG, "audio focus lost, stopping playback at $head/$totalFrames")
-                    break
-                }
-                if (SystemClock.elapsedRealtime() > deadline) {
-                    Log.w(
-                        TtsConfig.TAG,
-                        "playback watchdog fired at $head/$totalFrames frames " +
-                            "($expectedMs ms expected); stopping"
-                    )
-                    break
-                }
-                Thread.sleep(POLL_INTERVAL_MS)
+            if (cancelled) {
+                Log.w(
+                    TtsConfig.TAG,
+                    "playback cancelled at $written/$totalFrames samples " +
+                        "(${SystemClock.elapsedRealtime() - start} ms)"
+                )
             }
         } finally {
             try {
@@ -146,7 +209,7 @@ class AudioOut(
 
     // ----------------------------------------------------------------- track
 
-    private fun ensureTrack(bytes: Int): AudioTrack {
+    private fun ensureTrack(bytes: Int): AudioTrack = synchronized(trackLock) {
         val existing = track
         if (existing != null && existing.state == AudioTrack.STATE_INITIALIZED) return existing
         existing?.release()
@@ -194,7 +257,7 @@ class AudioOut(
             TtsConfig.TAG,
             "AudioTrack ready: ${sampleRate} Hz mono 16-bit, buffer=$bufferBytes B"
         )
-        return created
+        created
     }
 
     // ----------------------------------------------------------------- focus
@@ -242,15 +305,20 @@ class AudioOut(
     override fun close() {
         if (closed) return
         closed = true
+        cancelRequested = true
+        val t = synchronized(trackLock) {
+            val cur = track
+            track = null
+            cur
+        }
         try {
-            track?.stop()
+            t?.stop()
         } catch (ignored: Exception) {
         }
         try {
-            track?.release()
+            t?.release()
         } catch (ignored: Exception) {
         }
-        track = null
         if (focusRequest != null) abandonFocus(true)
         focusRequest = null
         audioManager = null

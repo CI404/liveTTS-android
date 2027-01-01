@@ -1401,21 +1401,31 @@
   // 0 = 无上限（跟随屏幕刷新率），未传 ?fps= 时默认 30。
   if (typeof window.__probe === 'undefined' || !window.__probe.setTargetFps) {
     window.__probe = window.__probe || {};
-    window.__probe.setTargetFps = function (n) { n = n|0; window.androidFps = (n > 0) ? n : 0; };
+    window.__probe.setTargetFps = function (n) { n = n|0; window.androidFps = (n > 0) ? Math.min(240, n) : 0; };
   }
 
   function startLoop() {
     var loop = function (now) {
       if (!booted) { return; }
       // 帧率：?fps=0 = 无上限（跟随屏幕刷新率）；未传 = 30。运行时经 __probe.setTargetFps 切换。
+      // 注意 Number(null) === 0：未传 fps 参数时绝不能落入「无上限」，必须走默认 30（与 scene.js 一致）。
       if (typeof window.androidFps !== 'number' || isNaN(window.androidFps)) {
         var qf = NaN;
-        try { qf = Number(new URLSearchParams(location.search).get('fps')); } catch (e2) {}
-        window.androidFps = isNaN(qf) ? 30 : qf;
+        try {
+          var qraw = new URLSearchParams(location.search).get('fps');
+          qf = (qraw === null || qraw === '') ? NaN : Number(qraw);
+        } catch (e2) {}
+        window.androidFps = isNaN(qf) ? 30 : (qf > 0 ? Math.min(240, qf) : 0);
       }
-      if (window.androidPaused || (window.androidFps > 0 && now-lastNow < 1000/window.androidFps-1)) { requestAnimationFrame(loop); return; }
-      var dt = lastNow ? (now - lastNow) : 16;
-      lastNow = now;
+      if (window.androidPaused) { requestAnimationFrame(loop); return; }
+      var capFps = window.androidFps;
+      var periodMs = capFps > 0 ? 1000 / capFps : 0;
+      var gapMs = now - lastNow;
+      if (periodMs && gapMs < periodMs - 1) { requestAnimationFrame(loop); return; }
+      var dt = lastNow ? gapMs : 16;
+      // 相位累加（与 PIXI Ticker 的 _lastFrame 同法）：90fps@120Hz 才能到 90 而不是 60；
+      // 无上限时 lastNow=now。dt 仍取真实间隔（已按 100ms 钳制），不随相位调整而变。
+      lastNow = periodMs ? (gapMs >= periodMs ? now - (gapMs % periodMs) : lastNow + periodMs) : now;
       if (!(dt >= 0)) { dt = 0; }
       if (dt > 100) { dt = 100; }      // 后台切回：钳制，避免动作瞬移
       var t0 = performance.now();

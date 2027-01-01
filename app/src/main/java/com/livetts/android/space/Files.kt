@@ -88,8 +88,11 @@ import java.io.*
         } else {
             val next=Book.decode(raw)
             preview="将用文件中的 ${next.size} 条记录替换计划和笔记，保留计时与照片。"
-            commit={store.save(next,!undo,undo);
-                com.livetts.android.core.FollowUpCoordinator.syncWithRows(ctx,next);refresh()}
+            commit={
+                // 导入与「回退一次」都是整本替换：即使任务 id/标题/到期完全相同，
+                // 也不继承任何旧跟进授权（撤销全部，再落盘新书）。
+                com.livetts.android.core.FollowUpCoordinator.onBookReplaced(ctx)
+                store.save(next,!undo,undo);refresh()}
         }
     }
     val load=rememberLauncherForActivityResult(OpenDocument()) {uri->

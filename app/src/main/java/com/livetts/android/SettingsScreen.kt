@@ -43,8 +43,10 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextButtonColors
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.basic.ArrowRight
+import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 import androidx.compose.foundation.layout.*
@@ -207,9 +209,12 @@ internal fun SettingsScreen(
         },
         containerColor = colors.surface,
     ) { innerPadding ->
+        // 宽屏/横屏下内容最宽 760dp 并居中，与陪伴空间、提醒页同一版心。
+        Box(Modifier.padding(innerPadding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
-                .padding(innerPadding).fillMaxSize()
+                .widthIn(max = 760.dp)
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -239,9 +244,11 @@ internal fun SettingsScreen(
 
             SmallTitle("角色形象")
             Card {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // 整张卡统一 16dp 左右内边距：标题、说明、按钮与其它卡片里的 BasicComponent 对齐。
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     // A10 的"动画流畅度"（60/45/30fps，写 SharedPreferences，立刻生效不重建页面）
-                    Live2DSmoothnessRow()
+                    Live2DSmoothnessRow(horizontalPadding = 0.dp)
                     val genPrefs = remember(context) {
                         context.getSharedPreferences("live2d_render", android.content.Context.MODE_PRIVATE)
                     }
@@ -249,9 +256,15 @@ internal fun SettingsScreen(
                         mutableStateOf(genPrefs.getBoolean("gen_keep_anim", true))
                     }
                     Text("生成回复时", fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 以前两个按钮外观完全一样、看不出当前选中项；现在选中项用主色高亮，
+                    // 且用 FlowRow 让 320dp / 大字号下自动换行而不是溢出。
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         TextButton(
                             text = "保持动画（20fps）",
+                            colors = choiceColors(keepGenAnim, colors),
                             onClick = {
                                 keepGenAnim = true
                                 genPrefs.edit().putBoolean("gen_keep_anim", true).apply()
@@ -260,6 +273,7 @@ internal fun SettingsScreen(
                         )
                         TextButton(
                             text = "暂停动画（最快）",
+                            colors = choiceColors(!keepGenAnim, colors),
                             onClick = {
                                 keepGenAnim = false
                                 genPrefs.edit().putBoolean("gen_keep_anim", false).apply()
@@ -303,9 +317,13 @@ internal fun SettingsScreen(
                         },
                         fontSize = 13.sp,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         TextButton(
                             text = "中文（简体）",
+                            colors = choiceColors(asrLang == "zh", colors),
                             onClick = {
                                 asrLang = "zh"
                                 SpeechInput.setLanguageMode(context, "zh")
@@ -313,6 +331,7 @@ internal fun SettingsScreen(
                         )
                         TextButton(
                             text = "日本語",
+                            colors = choiceColors(asrLang == "ja", colors),
                             onClick = {
                                 asrLang = "ja"
                                 SpeechInput.setLanguageMode(context, "ja")
@@ -320,6 +339,7 @@ internal fun SettingsScreen(
                         )
                         TextButton(
                             text = "自动",
+                            colors = choiceColors(asrLang == "auto", colors),
                             onClick = {
                                 asrLang = "auto"
                                 SpeechInput.setLanguageMode(context, "auto")
@@ -334,9 +354,13 @@ internal fun SettingsScreen(
                         },
                         fontSize = 13.sp,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         TextButton(
                             text = "自动",
+                            colors = choiceColors(!offlineOnly, colors),
                             onClick = {
                                 offlineOnly = false
                                 SpeechInput.setOfflineOnly(context, false)
@@ -344,6 +368,7 @@ internal fun SettingsScreen(
                         )
                         TextButton(
                             text = "仅离线",
+                            colors = choiceColors(offlineOnly, colors),
                             onClick = {
                                 offlineOnly = true
                                 SpeechInput.setOfflineOnly(context, true)
@@ -535,9 +560,17 @@ internal fun SettingsScreen(
             }
             }
         }
+        }
     }
 }
 private const val TAG = "LiveSettings"
+/** 二选一/多选一按钮的选中态配色：选中 = 主色底 + onPrimary，未选中 = pill 底 + 正文色。 */
+@Composable
+private fun choiceColors(selected: Boolean, colors: Colors): TextButtonColors =
+    ButtonDefaults.textButtonColors(
+        color = if (selected) colors.primary else colors.secondaryVariant,
+        textColor = if (selected) colors.onPrimary else colors.onSecondaryVariant,
+    )
 private fun modelLine(status: LlmSession.Status): String = when (status.state) {
     LlmSession.State.NEW -> "模型：还没检查"
     LlmSession.State.NO_MODEL -> "模型：尚未导入 GGUF"

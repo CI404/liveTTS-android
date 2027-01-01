@@ -84,7 +84,7 @@ object TimeParser {
                     unit.contains("小时") || unit.contains("時間") || unit.contains("钟头") -> 30 * 60_000L
                     else -> 30_000L
                 }
-                val at = nowMillis + millis
+                val at = addExact(nowMillis, millis) ?: return null
                 val atZ = ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(at), zone)
                 return ParsedTime(
                     triggerAtMillis = at,
@@ -93,13 +93,15 @@ object TimeParser {
                 )
             }
             val amount = parseNumber(numText) ?: return null
-            val millis = when {
-                unit.contains("秒") -> amount * 1000L
-                unit.contains("小时") || unit.contains("時間") || unit.contains("钟头") -> amount * 3_600_000L
-                else -> amount * 60_000L
-            }
+            // 溢出的离谱时长（如「999999999999999999分钟后」）返回 null 让调用方如实问「几点？」，
+            // 而不是算出一个回绕的触发时刻或抛 ArithmeticException 崩掉对话。
+            val millis = mulExact(amount, when {
+                unit.contains("秒") -> 1000L
+                unit.contains("小时") || unit.contains("時間") || unit.contains("钟头") -> 3_600_000L
+                else -> 60_000L
+            }) ?: return null
             if (millis <= 0) return null
-            val at = nowMillis + millis
+            val at = addExact(nowMillis, millis) ?: return null
             val zhUnit = when {
                 unit.contains("秒") -> "秒"
                 unit.contains("小时") || unit.contains("時間") || unit.contains("钟头") -> "小时"
@@ -132,10 +134,15 @@ object TimeParser {
             minute = colon.groupValues[2].toInt()
             if (hour !in 0..23 || minute !in 0..59) return null
         } else {
-            hour = (parseNumber(hourMatch!!.groupValues[1]) ?: return null).toInt()
-            if (hour !in 0..24) return null
+            // 先按 Long 校验再转 Int：避免超大数字 toInt() 回绕后伪装成合法小时（如 2^32+8 → 8 点）。
+            val hourLong = parseNumber(hourMatch!!.groupValues[1]) ?: return null
+            if (hourLong !in 0L..24L) return null
+            hour = hourLong.toInt()
             val rest = s.substring(hourMatch.range.last + 1)
-            MINUTE_RE.find(rest)?.let { minute = (parseNumber(it.groupValues[1]) ?: 0L).toInt() }
+            MINUTE_RE.find(rest)?.let { m ->
+                val minuteLong = parseNumber(m.groupValues[1]) ?: 0L
+                minute = if (minuteLong in 0L..59L) minuteLong.toInt() else 0
+            }
             if (MINUTE_RE.containsMatchIn(rest).not()) {
                 when {
                     rest.startsWith("半") -> minute = 30
@@ -283,6 +290,12 @@ object TimeParser {
 
     private fun hhmm(t: ZonedDateTime): String =
         String.format("%02d:%02d", t.hour, t.minute)
+
+    /** 精确加法：溢出返回 null（交给调用方如实返回“无法解析”，不崩溃、不产出回绕时刻）。 */
+    private fun addExact(a: Long, b: Long): Long? = try { Math.addExact(a, b) } catch (_: ArithmeticException) { null }
+
+    /** 精确乘法：溢出返回 null。 */
+    private fun mulExact(a: Long, b: Long): Long? = try { Math.multiplyExact(a, b) } catch (_: ArithmeticException) { null }
 
     private fun dayZh(offset: Int, now: ZonedDateTime, date: LocalDate): String = when (offset) {
         2 -> "后天"

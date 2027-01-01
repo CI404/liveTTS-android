@@ -21,6 +21,7 @@ import com.livetts.android.tts.SynthesisResult
 import com.livetts.android.tts.TtsConfig
 import com.livetts.android.tts.TtsEngine
 import com.livetts.android.tts.TtsRuntimeConfig
+import com.livetts.android.tts.VoiceCapability
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
@@ -116,6 +117,14 @@ object ConversationController {
 
         /** 设置目标帧率；0 = 跟随设置里的「动画流畅度」。生成期间降帧用。 */
         fun setTargetFps(fps: Int)
+
+        /**
+         * RC03 DS-05：清掉上一轮"角色表现"——停口型 + 清气泡 + 表情回 neutral。
+         *
+         * 切卡 / 打断时由编排层调用，防止旧角色的口型包络、气泡、表情残留到新角色上。
+         * 唯一实现：[Live2DSink]（角色页）；切页/测试里没有别的 Sink 实现。
+         */
+        fun clearPresentation()
     }
     /** 绑定界面。传 null 解绑（切页时必须解，避免把气泡打到已经销毁的 WebView 上）。 */
     @Volatile
@@ -370,9 +379,7 @@ object ConversationController {
         else -> "夜"
     }
 
-    /** 渲染当前是否处于"暂停"状态（供日志/设置页对账）。 */
-    /** 渲染模式（生成期间"降帧"还是"暂停"由这里的单一状态决定）。 */
-    private enum class RenderMode { IDLE, GEN_FPS, PAUSED }
+    /** 渲染模式（生成期间"降帧"还是"暂停"由单一决策决定）；枚举与纯决策见文件末尾 [renderModeFor]。 */
 
     /** 已下发给页面的渲染模式（避免重复过桥）。 */
     private val appliedMode = java.util.concurrent.atomic.AtomicReference(RenderMode.IDLE)
@@ -432,15 +439,14 @@ object ConversationController {
         applyRenderMode()
     }
 
-    /** 当前应该下发的渲染模式。 */
-    private fun computeRenderMode(): RenderMode = when {
-        pausedByUi.get() -> RenderMode.PAUSED
-        speaking.get() -> RenderMode.IDLE
-        generating.get() && !renderPauseEnabled -> RenderMode.IDLE
-        generating.get() && keepAnimatingDuringGeneration -> RenderMode.GEN_FPS
-        generating.get() -> RenderMode.PAUSED
-        else -> RenderMode.IDLE
-    }
+    /** 当前应该下发的渲染模式（纯决策见文件末尾 [renderModeFor]，有 JVM 回归）。 */
+    private fun computeRenderMode(): RenderMode = renderModeFor(
+        pausedByUi = pausedByUi.get(),
+        speaking = speaking.get(),
+        generating = generating.get(),
+        renderPauseEnabled = renderPauseEnabled,
+        keepAnimatingDuringGeneration = keepAnimatingDuringGeneration,
+    )
 
 
     /**
@@ -475,6 +481,18 @@ object ConversationController {
     @Volatile
     private var activeMoodToken: Any = TurnMoodController.DISABLED
 
+    /**
+     * RC03 DS-05：轮次代次（打断 / 切卡时自增）。
+     *
+     * 每轮 [runTurn] 开始时记下当前 epoch；流式回调（onPartial / onDone / 格式兜底）
+     * 只认本轮 epoch。`stop()` / [onCardChanged] 自增后，在途生成的迟到回调全部丢弃：
+     * 不会把旧角色的半截回复上屏或念出来，也不会在新角色上残留旧语音。
+     */
+    private val turnEpoch = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** 本轮是否已被打断 / 切卡作废（Voice 层与流式回调共用）。 */
+    private fun stale(epoch: Int): Boolean = turnEpoch.get() != epoch
+
     val turnMoodEnabled: Boolean get() = turnMood.enabled
 
     /** 启动时从本机偏好恢复开关（默认 false）。 */
@@ -495,9 +513,32 @@ object ConversationController {
         Log.i(TAG, "turn mood enabled=$enabled")
     }
 
-    /** 切卡：立即丢弃上一轮情绪/待恢复任务，防止跨角色污染。 */
+    /**
+     * 切卡：立即丢弃上一轮情绪/待恢复任务，并**真正停掉旧角色的语音与在途生成**。
+     *
+     * RC03 DS-05：旧实现只 `turnMood.clear()`：
+     *  - 正在播的 AudioTrack 会把旧角色的话继续念完（新角色 Live2D 的口型还会跟着旧音频动）；
+     *  - `greet` / [sayProactive] / 长按语气词都不占 busyFlag，切卡不被拦；
+     *  - 在途生成的 onDone 迟到时会把旧角色的回复气泡/语音打到新角色上。
+     *
+     * 现在：作废本轮（epoch++）→ 停生成 → 停语音（排队段丢弃 + 当前段 AudioOut.cancel）→
+     * 清情绪 / 渲染态 / 状态行。可重复调用（幂等）。
+     */
     fun onCardChanged() {
+        turnEpoch.incrementAndGet()
         turnMood.clear()
+        activeMoodToken = TurnMoodController.DISABLED
+        // 停掉在途生成：随后迟到的 onPartial/onDone 因 epoch 不匹配被丢弃（doneLatch 仍会 countDown）
+        if (CloudChat.generating) runCatching { CloudChat.stop() }
+        if (LlmSession.generating) runCatching { LlmSession.stop() }
+        // 停掉旧语音：排队段由 speechGen 代际丢弃，正在播的那一段由 AudioOut.cancel() 立刻中止
+        Voice.stopAll()
+        // 清掉旧角色的口型 / 气泡 / 表情（同页 reload 或调试切卡时 WebView 不重建也能清干净）
+        runCatching { sink?.clearPresentation() }
+        setSpeaking(false)
+        setGenerating(false)
+        setStage("")
+        Log.i(TAG, "card changed: voice/generation stopped (epoch=${turnEpoch.get()})")
     }
 
     /** 输入框有未发送草稿（B3 canOffer 门：用户正在输入时不插话）。 */
@@ -506,14 +547,38 @@ object ConversationController {
     @Volatile var switchingCard: Boolean = false
 
     /**
+     * B3（RC03 DS-01）：角色页此刻是否在前台可见（[pausedByUi] 的只读视图）。
+     *
+     * 仅给主动跟进的投递回调复核「现在还能不能算展示」用：ON_PAUSE / 切到非角色页时
+     * [setUiHidden] 会把它置为隐藏。只读，不改变任何渲染/语音逻辑。
+     */
+    fun proactiveVisible(): Boolean = !pausedByUi.get()
+
+    /**
      * B3 角色主动跟进任务的真实发声入口：不进 LLM、不生成，直接气泡 + 朗读，
      * 并在中文气泡/状态行明确标识「来自任务跟进」。
      *
-     * AND-V3-004：朗读文本按角色语种选择——中文卡（CardVoice zh 链路可读）读中文，
-     * 日语声线读日语；日语内容为空且声线是日语时只上屏气泡、跳过朗读（日语 G2P
-     * 无对应中文音素，硬读等于无声），绝不把空串送进合成链。
+     * AND-V3-004 / RC03 DS-05：朗读文本按「角色语种 + 本机声线实际能合成什么」选择
+     * （[TurnMood.speechTextForVoice] + [VoiceCapability]）：
+     *  - 本机 Android TTS 只移植了日语 kana G2P（`ja-kana-dict`），zh 卡的中文文本读不出来
+     *    （G2P 丢掉全部汉字 → 只剩标点 → 无声 / 噪音）；所以 zh 卡在中文声线不可用时
+     *    退回读日语台词 [jp]，与所有回复「气泡中文 + 声音日语」的既有形态一致；
+     *  - ja 卡 / 内置声线读 [jp]；[jp] 为空（例如调用方只给了中文）→ 跳过朗读、只上屏气泡，
+     *    绝不把读不出的文本送进合成链（避免"文本对了但无声"）。
      *
-     * @return 气泡是否真正上屏（sink 缺席 = false，调用方保留一次性授权下次再试）。
+     * RC03 DS-01 投递语义：
+     *  - 返回值 = 气泡是否**真正上屏**：只有 [sink] 存在、且 `bubble` 在主线程成功执行/入队
+     *    才返回 true；sink 缺失、当前不在角色页前台（[proactiveVisible]=false）或 bubble
+     *    抛异常返回 false（不设 stage、不朗读、不回调），调用方**不得消耗**一次性授权，
+     *    应释放预占后下次再试。
+     *  - [onDelivered]：气泡上屏 **且** 朗读结束（含被用户打断、20 s 等待超时）后于主线程回调，
+     *    且仅当此时仍前台可见（[proactiveVisible]）才回调；调用方在回调内用本次
+     *    `grantId + taskId + cardId` 凭据并复核当前状态后再消耗授权。
+     *  - [onAborted]：与 [onDelivered] 二选一互斥。朗读/状态更新抛异常，或结束时已切页/进后台
+     *    时回调；调用方据此释放进程内预占、**不**消耗授权（授权保留供下次触发）。
+     *  - 两个回调都被 runCatching 包住，异常不外抛、不打断语音队列。
+     *
+     * @return 气泡是否真正上屏（false = 调用方不得消耗授权，应释放预占并稍后重试）
      */
     fun sayProactive(
         context: Context,
@@ -521,26 +586,56 @@ object ConversationController {
         jp: String = "",
         source: String = "来自任务跟进",
         onDelivered: (() -> Unit)? = null,
+        onAborted: (() -> Unit)? = null,
     ): Boolean {
         if (zh.isBlank() && jp.isBlank()) return false
+        if (!proactiveVisible()) return false // 后台/非角色页：不算展示，不消耗
+        val s = sink ?: return false
         val body = if (zh.isBlank()) jp else zh
         val appCtx = context.applicationContext
+        val bubbleText = "$source · $body"
+        // 真正上屏才算展示：主线程直接同步确认；其它线程 post 到主线程（post 失败 = false）。
+        val shown = if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { s.bubble(jp, bubbleText) }.isSuccess
+        } else {
+            main.post {
+                runCatching { s.bubble(jp, bubbleText) }
+                    .onFailure { Log.w(TAG, "proactive bubble failed", it) }
+            }
+        }
+        if (!shown) return false
         // 气泡与状态立刻上屏；朗读/等待必须在 convo 线程，避免阻塞主线程（ANR）
-        bubble(jp, "$source · $body")
         setStage(source)
         convo.execute {
-            val token = turnMood.beginTurn()
-            activeMoodToken = token
-            turnMood.onFinalMood(token, TurnMood.moodFor(body), TurnMood.motionFor(body))
-            val speech = TurnMood.speechTextFor(CardStore.active(context)?.language, zh, jp)
-            if (speech.isNotBlank()) {
-                Voice.speak(appCtx, speech)
-                Voice.awaitIdle(20_000)
-            }
-            turnMood.finishTurn(token)
-            main.post {
-                setStage("")
-                onDelivered?.let { cb -> runCatching { cb() } }
+            var delivered = true
+            var token: Any? = null
+            try {
+                val t = turnMood.beginTurn()
+                token = t
+                activeMoodToken = t
+                turnMood.onFinalMood(t, TurnMood.moodFor(body), TurnMood.motionFor(body))
+                val card = CardStore.active(context)
+                val speech = TurnMood.speechTextForVoice(
+                    card?.language,
+                    zh,
+                    jp,
+                    VoiceCapability.supportsLanguage(card?.voice, "zh"),
+                )
+                if (speech.isNotBlank()) {
+                    Voice.speak(appCtx, speech)
+                    Voice.awaitIdle(20_000)
+                }
+            } catch (t: Throwable) {
+                // 朗读链路异常：气泡已上屏但朗读未正常结束 -> 按未投递处理（释放预占，可重试）。
+                delivered = false
+                Log.w(TAG, "proactive speech failed", t)
+            } finally {
+                token?.let { t -> runCatching { turnMood.finishTurn(t) } }
+                main.post {
+                    setStage("")
+                    val cb = if (delivered && proactiveVisible()) onDelivered else onAborted
+                    cb?.let { runCatching { it() } }
+                }
             }
         }
         return true
@@ -588,9 +683,17 @@ object ConversationController {
         }
     }
 
-    /** 出声前必须恢复完整帧率（口型要动）。 */
+    /**
+     * 出声前重算渲染模式（口型要动、帧率要跟随「动画流畅度」）。
+     *
+     * RC03 DS-06/DS-05：不能 `setGenerating(false)` —— 那会把整轮"生成中"标记清掉，
+     * 首句出声后剩余 decode 不再回 20fps（生成期降帧失效）。
+     * 只 `applyRenderMode()`：调用方已先 `setSpeaking(true)` → speaking 优先于 generating →
+     * IDLE（跟随设置）；朗读结束 `setSpeaking(false)` 时若仍在生成 → GEN_FPS(20)/PAUSED；
+     * 整轮结束 `setGenerating(false)` → IDLE。
+     */
     private fun resumeRenderingForSpeech() {
-        setGenerating(false)
+        applyRenderMode()
     }
 
     private fun bubble(jp: String, zh: String) {
@@ -658,12 +761,15 @@ object ConversationController {
     }
 
     private fun runTurn(ctx: Context, input: String) {
+        // RC03 DS-05：本轮代次。stop()/onCardChanged() 自增后，本轮迟到的流式回调/播放全部作废。
+        val epoch = turnEpoch.get()
         val id = CardStore.activeId(ctx)
         val dialogue = Dialogue.forCard(id)
         val moodToken = turnMood.beginTurn()
         activeMoodToken = moodToken
 
         Companion.local(ctx,id,input)?.let {
+            if (stale(epoch)) return
             Companion.diary(ctx,id,input)
             dialogue.record(input,"",it)
             bubble("",it)
@@ -705,6 +811,11 @@ object ConversationController {
                 }
                 else -> Unit
             }
+            // 切卡/打断发生在技能执行之后：不再把旧角色的台词上屏/念出来
+            if (stale(epoch)) {
+                Log.i(TAG, "turn superseded (epoch=$epoch != ${turnEpoch.get()}) before intent delivery")
+                return
+            }
             Companion.diary(ctx,id,input)
             dialogue.record(input, ja, zh)
             bubble(ja, zh)
@@ -734,6 +845,7 @@ object ConversationController {
         // 旧行为是 `generate refused` 只写进日志，界面什么都不发生 —— 最糟的失败方式。
         // 现在：角色口吻说一句 + 状态行给出可操作提示，然后直接返回，不进 LLM 流程。
         if (!cloud && LlmSession.status.state == LlmSession.State.NO_MODEL) {
+            if (stale(epoch)) return
             Log.w(TAG, "turn refused: NO_MODEL，给用户明确提示（不再静默）")
             bubble("まだ準備ができてないの。", "人家还没准备好呢。需要先放一个本地模型。")
             turnMood.onFinalMood(moodToken, TurnMood.moodFor("人家还没准备好呢。需要先放一个本地模型。"))
@@ -780,6 +892,8 @@ object ConversationController {
             resultRef.set(null)
             val listener = object : LlmSession.GenerateListener {
                 override fun onPartial(text: String) {
+                    // 已被打断/切卡：迟到的流式片段一律丢弃（不上气泡、不念）
+                    if (stale(epoch)) return
                     // ---- 格式兜底：两个检查点，早停 ----
                     if (!cloud && guard && !text.contains(ReplyParser.SEPARATOR)) {
                         val kana = ReplyParser.hasKana(text)
@@ -827,6 +941,14 @@ object ConversationController {
                 override fun onDone(result: LlmSession.GenerateResult) {
                     try {
                         resultRef.set(result)
+                        if (stale(epoch)) {
+                            Log.i(
+                                TAG,
+                                "stale turn (epoch=$epoch != ${turnEpoch.get()}): " +
+                                    "drop onDone bubble/speech/mood",
+                            )
+                            return
+                        }
                         val parsed = ReplyParser.parse(result.raw, done = true)
                         if (parsed.isEmpty) {
                             Log.w(TAG, "empty reply: raw=<<<${result.raw}>>> err=${result.error}")
@@ -835,7 +957,8 @@ object ConversationController {
                         }
                         val (jp, zh) = normalizeBilingual(parsed.jp, parsed.zh)
                         // 收尾：还没念过的最后一句也要念（模型可能一直没吐句号）
-                        if (jp.isNotEmpty() && jp != spoken.get()) {
+                        val willSpeak = jp.isNotEmpty() && jp != spoken.get()
+                        if (willSpeak) {
                             spoken.set(jp)
                             if (firstSentenceMs < 0) {
                                 firstSentenceMs = SystemClock.elapsedRealtime() - llmStart
@@ -847,6 +970,15 @@ object ConversationController {
                         // B2：整轮最终回复确定后才求目标情绪（绝不在 partial 首句切表情）
                         val fullText = zh.ifBlank { jp }
                         turnMood.onFinalMood(moodToken, TurnMood.moodFor(fullText), TurnMood.motionFor(fullText))
+                        // B2：本轮不会再有新的朗读段、且音频已经播完（pending==0）→ final 情绪
+                        // 晚于全部音频到达，已经不可能和声音同步；立刻收尾（end == final 时刻，
+                        // Timeline 判定 end<=start，不会在静音时闪一下表情）。若音频还在播，
+                        // 由 submit 的 finally（awaitIdle 之后）finishTurn 收尾，情绪照常跟着声音走。
+                        // 本地格式兜底还会重试下一轮（attemptNo < MAX）：不能在这里提前收尾，
+                        // 否则重试轮的 audio/final 会被当成迟到事件丢弃。
+                        val lastAttempt = cloud || attemptNo >= MAX_LLM_ATTEMPTS ||
+                            !isBadBilingualFormat(result.raw)
+                        if (!willSpeak && !Voice.playing && lastAttempt) turnMood.finishTurn(moodToken)
                         Log.i(
                             TAG,
                             "reply parsed: jp=\"$jp\" zh=\"$zh\" err=${result.error} " +
@@ -872,12 +1004,17 @@ object ConversationController {
 
         // 生成期间暂停 Live2D 渲染：把 CPU 让给 llama / 音频线程。
         // 出声那一刻由 Voice.speakSegment 恢复（口型要动）；这里 finally 再兜一次。
+        if (stale(epoch)) return
         setGenerating(true)
         try {
             var finalRaw = ""
             for (attempt in 1..MAX_LLM_ATTEMPTS) {
                 val attemptUser = if (attempt == 1) user else user + RETRY_HINT
                 val result = attemptLlm(attempt, guard = attempt < MAX_LLM_ATTEMPTS, userText = attemptUser)
+                if (stale(epoch)) {
+                    Log.i(TAG, "turn superseded (epoch=$epoch != ${turnEpoch.get()}) after attempt #$attempt")
+                    return
+                }
                 if (result == null) {
                     if (cloud) { bubble("", "云端会话已关闭或仍在回复"); return }
                     setStage("本地模型未就绪：设置 → 本地模型")
@@ -898,6 +1035,8 @@ object ConversationController {
                 Log.i(TAG, "format retry: attempt #${attempt + 1} (previous raw=<<<${result.raw}>>>)")
                 spoken.set("")
             }
+            // 切卡/打断：不再用旧回复上屏、不记对话、不念兜底台词
+            if (stale(epoch)) return
             if (finalRaw.isNotEmpty()) Log.i(TAG, "llm final raw=<<<$finalRaw>>>")
             // 两次都不合格 → 用台词库兜底：日语台词保证"她一定会说话"，
             // 气泡副行用模型给出的中文（有就留着，没有才用台词库自带的）。
@@ -960,9 +1099,14 @@ object ConversationController {
             return
         }
         val ctx = context.applicationContext
+        val epoch = turnEpoch.get()
         convo.execute {
             try {
                 val line: PersonaLine = if (head) LineBank.tapHead() else LineBank.tapBody()
+                if (stale(epoch)) {
+                    Log.i(TAG, "tap superseded (epoch=$epoch != ${turnEpoch.get()})")
+                    return@execute
+                }
                 val group = if (head) "TapHead" else "TapBody"
                 val t0 = SystemClock.elapsedRealtime()
                 Log.i(
@@ -989,10 +1133,27 @@ object ConversationController {
         }
     }
 
-    /** 停掉生成（不打断正在播的音频：TTS 队列会把这一句播完）。 */
+    /**
+     * 打断当前轮（对话页「停止」按钮）：
+     *  - 作废本轮（epoch++）：在途生成的 onPartial/onDone 迟到回调全部丢弃，
+     *    不会再念出 / 上屏半截回复；
+     *  - 停掉生成（本地 / 云端）；
+     *  - **真正停掉语音**：排队段丢弃（speechGen 代际）+ 正在播的那段 AudioOut.cancel()；
+     *  - 清情绪（600ms 渐退任务一并撤销）。
+     *
+     * 旧实现只停生成、不停音频，而且 onDone 仍会把半截回复 speak 出来（"打断后还在念"）。
+     */
     fun stop() {
+        turnEpoch.incrementAndGet()
         turnMood.clear()
-        if (CloudChat.generating) CloudChat.stop() else LlmSession.stop()
+        activeMoodToken = TurnMoodController.DISABLED
+        if (CloudChat.generating) runCatching { CloudChat.stop() }
+        if (LlmSession.generating) runCatching { LlmSession.stop() }
+        Voice.stopAll()
+        runCatching { sink?.clearPresentation() }
+        setSpeaking(false)
+        setGenerating(false)
+        Log.i(TAG, "interrupt: generation+voice stopped (epoch=${turnEpoch.get()})")
     }
 
 
@@ -1327,7 +1488,13 @@ object ConversationController {
             val phrase = fillerPcm.keys.randomOrNull() ?: return null
             val pcm = fillerPcm[phrase] ?: return null
             val queuedAt = SystemClock.elapsedRealtime()
+            val gen = speechGen
             worker.execute {
+                // 排队期间被切卡 / 打断 / 新一轮顶掉 → 不再播这个语气词（避免旧角色语气词落在新角色上）
+                if (gen != speechGen) {
+                    Log.i(TAG, "filler superseded (gen $gen != $speechGen), drop \"$phrase\"")
+                    return@execute
+                }
                 // 语气词也是真实朗读：播放期间渲染跟随「动画流畅度」设置，不锁生成帧率。
                 try {
                     setSpeaking(true)
@@ -1335,9 +1502,11 @@ object ConversationController {
                     val env = envelopeOf(pcm)
                     main.post { sink?.startLipSync(env, ENVELOPE_STEP_MS) }
                     val out = AudioOut(context.applicationContext)
+                    currentOut = out
                     val playMs = try {
                         out.playBlocking(pcm)
                     } finally {
+                        if (currentOut === out) currentOut = null
                         runCatching { out.close() }
                     }
                     Log.i(
@@ -1429,6 +1598,27 @@ object ConversationController {
         @Volatile
         private var speechGen = 0
 
+        /**
+         * RC03 DS-05：正在播放的那一段的 AudioOut（切卡 / 打断时由 [stopAll] 协作式取消）。
+         * 每段都新建 AudioOut（见 speakSegment 注释），在 speakSegment / playFiller 里设置与清空；
+         * 只由 voice worker 线程写，[stopAll] 可从任意线程读。
+         */
+        @Volatile
+        private var currentOut: AudioOut? = null
+
+        /**
+         * RC03 DS-05：立即停掉全部朗读（切卡 / 打断）。可从任意线程调用。
+         *
+         *  - `speechGen++`：队列里还没开始念的段在下一个检查点被丢弃；
+         *  - 正在播的那一段：`currentOut.cancel()` → AudioOut pause()+flush()，
+         *    playBlocking 在数毫秒内从 write / 轮询退出（不再等整句念完）；
+         *  - `pending` 由各 speak 任务的 finally 自然递减并 notifyAll → [awaitIdle] 随后返回。
+         */
+        fun stopAll() {
+            speechGen++
+            currentOut?.let { runCatching { it.cancel() } }
+        }
+
         fun speak(context: Context, jp: String) {
             val text = TtsText.normalize(jp)
             if (text.isEmpty()) return
@@ -1453,7 +1643,7 @@ object ConversationController {
                         }
                         // 单段失败不能拖垮整轮：记下来、继续下一段
                         try {
-                            speakSegment(context, tts, segment)
+                            speakSegment(context, tts, segment, myGen)
                         } catch (t: Throwable) {
                             Log.e(TAG, "segment failed: \"$segment\" (${segments.size} segs)", t)
                             main.post { sink?.status("语音失败：${t.message}") }
@@ -1473,7 +1663,11 @@ object ConversationController {
             }
         }
 
-        private fun speakSegment(context: Context, tts: TtsEngine, segment: String) {
+        private fun speakSegment(context: Context, tts: TtsEngine, segment: String, myGen: Int) {
+            if (myGen != speechGen) {
+                Log.i(TAG, "speak superseded before synth (gen $myGen != $speechGen), drop \"$segment\"")
+                return
+            }
             val t0 = SystemClock.elapsedRealtime()
             val result: SynthesisResult = try {
                 (engine ?: tts).synthesize(segment)
@@ -1482,10 +1676,17 @@ object ConversationController {
                 fallback()
                 ensureLocked(context).synthesize(segment)
             }
+            // 合成期间被切卡 / 打断 / 新一轮顶掉：不建包络、不建 AudioOut、不出声
+            if (myGen != speechGen) {
+                Log.i(TAG, "speak superseded after synth (gen $myGen != $speechGen), drop \"$segment\"")
+                return
+            }
             val synthMs = SystemClock.elapsedRealtime() - t0
             if (result.pcm.isEmpty()) {
                 Log.w(TAG, "synth empty (${result.note}): \"$segment\"")
-                turnMood.onAudioEnd(activeMoodToken)
+                // B2：这里**不**调 turnMood.onAudioEnd —— 整轮朗读结束由 submit / sayProactive 的
+                // finally → turnMood.finishTurn → onAudioEnd 统一触发。按段结束会让第一段播完
+                // 600ms 就恢复 neutral（后段还在念），final 情绪晚到也会被当成迟到事件丢弃。
                 // 静默失败检查（lead）：合成空结果时给用户一行提示，别让人以为"她没说话"
                 main.post { sink?.status("没合成出声音（${result.note}）") }
                 return
@@ -1495,11 +1696,11 @@ object ConversationController {
             for (v in env) if (v > envMax) envMax = v
             val s = sink
             val envCopy = env
-            // 出声前恢复 Live2D 渲染：生成期间它是暂停的（让 CPU 给 llama），
-            // 但播口型那一刻必须恢复，否则画面停在最后一帧、嘴不动。
-            resumeRenderingForSpeech()
             // 说话期间渲染跟随「动画流畅度」设置（可无上限），不锁 20fps。
+            // 必须先 setSpeaking(true) 再 resumeRenderingForSpeech()：computeRenderMode 里
+            // speaking 优先于 generating，才会得到 IDLE（跟随设置）；反过来会先落到 GEN_FPS/PAUSED。
             setSpeaking(true)
+            resumeRenderingForSpeech()
             val startedAt = SystemClock.elapsedRealtime()
             if (s != null) {
                 // startLipSync 立即推给页面；页面按 20 ms 自推进（与音频同一份 PCM 算出来）
@@ -1513,14 +1714,18 @@ object ConversationController {
             // 第二次起播放头推进明显变慢。每条换新 track 后稳定回到 ≈音频时长；
             // 建轨开销 ~10 ms，可以忽略。PCM 仍来自 TtsEngine.synthesize（数值不变）。
             val out = AudioOut(context.applicationContext)
+            currentOut = out
             val playMs = try {
+                // 真正开始播放才触发情绪（B2）：整轮的 audio-end 不按段发，由 finishTurn 收尾
                 turnMood.onAudio(activeMoodToken)
                 out.playBlocking(result.pcm)
             } finally {
+                if (currentOut === out) currentOut = null
                 setSpeaking(false)
                 runCatching { out.close() }
-                // 朗读真正结束（含播放异常）；随后由 TurnMoodController 延时平滑恢复 neutral
-                turnMood.onAudioEnd(activeMoodToken)
+                // B2：朗读结束（含播放异常/被取消）不在这里发 onAudioEnd；
+                // 整轮结束由 submit / sayProactive 的 finally → turnMood.finishTurn 统一触发，
+                // 之后 TurnMoodController 延时 600ms 平滑恢复 neutral。
             }
             val playWall = SystemClock.elapsedRealtime() - startedAt
             val speechSec = result.durationSeconds
@@ -1685,6 +1890,11 @@ class Live2DSink(
         controller()?.startLipSync(envelope, stepMs)
     }
 
+    /** RC03 DS-05：停口型 + 清气泡 + 表情回 neutral（切卡 / 打断清场）。 */
+    override fun clearPresentation() {
+        controller()?.resetSpeechPresentation()
+    }
+
     /**
      * 生成期间暂停渲染 / 出声前恢复。
      *
@@ -1728,4 +1938,42 @@ class Live2DSink(
             "})()"
         c.evalRaw(js) { raw -> Log.i(ConversationController.TAG, "render paused=$paused -> $raw") }
     }
+}
+
+/**
+ * 渲染模式：
+ *  - [IDLE]：跟随设置里的「动画流畅度」（30/45/60/90/120/无上限）；
+ *  - [GEN_FPS]：LLM decode 期间降到 20fps（保持角色仍在呼吸/眨眼，不冻结画面）；
+ *  - [PAUSED]：非角色页/后台，或关闭了"生成期间保持动画"时的省电模式。
+ */
+internal enum class RenderMode { IDLE, GEN_FPS, PAUSED }
+
+/**
+ * RC03 DS-05/DS-06：渲染模式的**纯决策**（无 Android 依赖，JVM 单测可驱动）。
+ *
+ * 优先级（从上到下，先命中先返回）：
+ *  1. `pausedByUi`（不在角色页/后台）→ PAUSED（看不见就不渲染，即使正在说话/生成）；
+ *  2. `speaking`（音频真正在播）→ IDLE（跟随「动画流畅度」设置，可无上限，**不锁 20fps**）；
+ *  3. `generating && !renderPauseEnabled` → IDLE（调试 A/B：生成期间不降帧）；
+ *  4. `generating && keepAnimatingDuringGeneration` → GEN_FPS(20)（decode 期间保动画）；
+ *  5. `generating`（关闭了"生成期间保持动画"）→ PAUSED（老行为：把 CPU 全给 decode）；
+ *  6. 其余 → IDLE。
+ *
+ * 时序：生成开始 `setGenerating(true)` → 20fps；首句真正开播 `setSpeaking(true)` →
+ * IDLE（跟随设置）；一句播完 `setSpeaking(false)` 但仍在 decode → 回 20fps；
+ * 整轮结束 `setGenerating(false)` → IDLE。
+ */
+internal fun renderModeFor(
+    pausedByUi: Boolean,
+    speaking: Boolean,
+    generating: Boolean,
+    renderPauseEnabled: Boolean,
+    keepAnimatingDuringGeneration: Boolean,
+): RenderMode = when {
+    pausedByUi -> RenderMode.PAUSED
+    speaking -> RenderMode.IDLE
+    generating && !renderPauseEnabled -> RenderMode.IDLE
+    generating && keepAnimatingDuringGeneration -> RenderMode.GEN_FPS
+    generating -> RenderMode.PAUSED
+    else -> RenderMode.IDLE
 }

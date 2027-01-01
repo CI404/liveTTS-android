@@ -496,23 +496,23 @@ fun Live2DView(
                     if (phase.value == Live2DPhase.ERROR) {
                         Text(
                             text = hint.value,
-                            color = ComposeColor(0xFFFF8A8A),
+                            color = LivettsPalette.error,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 28.dp),
                         )
                         TextButton(onClick = { retry() }) {
-                            Text("重试", color = ComposeColor(0xFF5FD3A0))
+                            Text("重试", color = LivettsPalette.primary)
                         }
                     } else {
                         CircularProgressIndicator(
                             modifier = Modifier.size(34.dp),
-                            color = ComposeColor(0xFF5FD3A0),
+                            color = LivettsPalette.primary,
                             strokeWidth = 3.dp,
                         )
                         Text(
                             text = hint.value,
-                            color = ComposeColor(0xFFC3CAD6),
+                            color = LivettsPalette.textSecondary,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 28.dp),

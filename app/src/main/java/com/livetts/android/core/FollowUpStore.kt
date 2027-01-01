@@ -18,11 +18,15 @@ import java.time.ZoneId
  */
 internal object FollowUpCodec {
     private const val KEY_AUTH = "authorizations"
+    private const val KEY_GRANT = "grantId"
+    /** v2：每条授权新增不可复用的 `grantId`；v1 文件仍可读取（见 [legacyGrantId]）。 */
+    const val VERSION = 2
 
     fun encode(list: List<FollowUp.Authorization>): String {
         val arr = JSONArray()
         for (a in list) {
             arr.put(JSONObject()
+                .put(KEY_GRANT, a.grantId)
                 .put("taskId", a.taskId)
                 .put("cardId", a.cardId)
                 .put("title", a.title)
@@ -32,9 +36,16 @@ internal object FollowUpCodec {
                 .put("lastTriggeredAt", a.lastTriggeredAt)
             )
         }
-        return JSONObject().put("version", 1).put(KEY_AUTH, arr).toString()
+        return JSONObject().put("version", VERSION).put(KEY_AUTH, arr).toString()
     }
 
+    /**
+     * 读取 v1 / v2 文件：
+     *  - v2：直接使用记录里的 `grantId`（缺失/空串则按 v1 规则派生）；
+     *  - v1（无 `grantId`）：按记录内容 + 出现序号确定性派生（`v1-` 前缀，SHA-256），
+     *    同一文件任意次 load 得到同一个 id（不会让已触发授权复活），
+     *    下一次 save 以 v2 把该 id 落盘。旧数据一条不丢。
+     */
     fun decode(raw: String): List<FollowUp.Authorization> {
         val root = JSONObject(raw)
         val arr = root.optJSONArray(KEY_AUTH) ?: return emptyList()
@@ -45,14 +56,19 @@ internal object FollowUpCodec {
             val card = o.optString("cardId")
             val title = o.optString("title")
             if (id.isEmpty() || card.isEmpty() || title.isEmpty()) continue
+            val due = o.optLong("due", 0L)
+            val grantedAt = o.optLong("grantedAt", 0L)
+            val stored = o.optString(KEY_GRANT, "").let { if (it == "null") "" else it }
+            val grantId = if (stored.isNotBlank()) stored else legacyGrantId(id, card, title, due, grantedAt, i)
             out += FollowUp.Authorization(
                 taskId = id,
                 cardId = card,
                 title = title,
-                due = o.optLong("due", 0L),
-                grantedAt = o.optLong("grantedAt", 0L),
+                due = due,
+                grantedAt = grantedAt,
                 dismissed = o.optBoolean("dismissed", false),
                 lastTriggeredAt = o.optLong("lastTriggeredAt", 0L),
+                grantId = grantId,
             )
         }
         return out
@@ -137,6 +153,13 @@ internal object FollowUpCoordinator {
     fun revokeAll(ctx: Context) = engine(ctx).revokeAll()
     fun invalidate(ctx: Context, taskId: String) = engine(ctx).invalidate(taskId)
 
+    /**
+     * 整本计划/笔记被「文件导入」或「回退一次」整体替换时调用（Files.Transfer）。
+     * 即使任务 id、标题、到期时间与原来完全相同，也**不继承**任何旧跟进授权；
+     * 与 Plans 普通保存的 [syncWithRows]（仅变化的任务失效）刻意区分。
+     */
+    fun onBookReplaced(ctx: Context) = engine(ctx).revokeAll()
+
     /** Plans 保存任务列表后调用：编辑/延期/完成/删除后原授权自动失效。 */
     fun syncWithRows(ctx: Context, rows: List<com.livetts.android.space.Item>) {
         val tasks = rows.map {
@@ -155,19 +178,37 @@ internal object FollowUpCoordinator {
      * 通过全部拦截后才标记已触发并发起气泡提醒；异常绝不打断对话。
      */
     fun check(ctx: Context, state: FollowUp.State, tasks: List<FollowUp.Task>) {
-        val engine = engine(ctx)
+        val appCtx = ctx.applicationContext
+        val engine = engine(appCtx)
         when (val decision = engine.evaluate(tasks, state)) {
             is FollowUp.Decision.Trigger -> {
-                main.post {
-                    ConversationController.sayProactive(
-                        ctx.applicationContext,
+                val auth = decision.auth
+                // 只带本次 Trigger 的 grantId/taskId/cardId 凭据；旧回调不再可能按 taskId 误消耗。
+                val posted = main.post {
+                    // 气泡真正上屏才返回 true；sink 缺失/展示失败 -> 释放预占、不消耗、稍后重试。
+                    val shown = ConversationController.sayProactive(
+                        appCtx,
                         decision.text,
+                        // 日语台词：内置/ja 声线读 jp，jp 为空会跳过朗读（RC03 DS-05 核查 B3 必然无声）。
+                        jp = FollowUp.jaLine(decision.auth),
                         source = FollowUp.SOURCE,
-                        // 一次性授权在提醒真正上屏并朗读完成后才消耗；未上屏则保留，
-                        // 下次前台检查再试（audit 缺陷 #5）。
-                        onDelivered = { engine.markShown(decision.auth.taskId) },
+                        // 一次性授权只在气泡上屏且朗读结束（或被用户打断）后消耗；
+                        // 消耗前按**当前真实状态**复核：切卡/进后台 -> 不消耗、释放预占，
+                        // 授权保留供下次前台检查再触发（audit 缺陷 #4/#5）。
+                        onDelivered = {
+                            val current = FollowUp.State(
+                                activeCardId = CardStore.activeId(appCtx),
+                                foreground = ConversationController.proactiveVisible(),
+                            )
+                            val consumed = engine.markShown(auth.grantId, auth.taskId, auth.cardId, current)
+                            if (!consumed) engine.releasePending(auth.grantId, auth.taskId, auth.cardId)
+                        },
+                        // 朗读异常/结束时已切页或进后台：不消耗，释放预占供下次再试。
+                        onAborted = { engine.releasePending(auth.grantId, auth.taskId, auth.cardId) },
                     )
+                    if (!shown) engine.releasePending(auth.grantId, auth.taskId, auth.cardId)
                 }
+                if (!posted) engine.releasePending(auth.grantId, auth.taskId, auth.cardId)
             }
             is FollowUp.Decision.Skip -> Unit
         }

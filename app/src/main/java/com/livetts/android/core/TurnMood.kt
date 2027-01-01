@@ -16,10 +16,42 @@ package com.livetts.android.core
  * 时会安全降级为 no-op。
  */
 object TurnMood {
-    /** 按角色语种选择朗读文本（纯函数）：zh 卡读中文，其余读日语，日语为空则不朗读。 */
+    /**
+     * 按角色语种选择朗读文本（纯函数）：zh 卡读中文，其余读日语，日语为空则不朗读。
+     *
+     * ⚠ 这个函数只看 `manifest.language`，**不看本机声线是否真的能合成中文**。
+     * Android 版只移植了日语 kana G2P（见 `tts/VoiceCapability`），zh 卡的声线目前读不出中文
+     * → 直接把中文送进合成链只会得到"文本对了但无声"。需要真实出声的调用方（B3 跟进 /
+     * 任何主动发声）请用 [speechTextForVoice] 并传入声线能力。保留本函数是为了兼容旧调用与
+     * 既有回归断言（`V3AuditFixTest.speechTextFollowsCardLanguage`）。
+     */
     fun speechTextFor(language: String?, zh: String, jp: String): String = when (language ?: "ja") {
         "zh" -> zh.ifBlank { jp }
         else -> jp
+    }
+
+    /**
+     * RC03 B3：**结合「本机声线实际能合成什么」**的朗读文本选择（纯函数）。
+     *
+     * 规则（宁可不读，也不把读不出的文本送进合成链）：
+     *  - `zh` 卡且 [zhVoiceUsable]（`VoiceCapability.supportsLanguage(voiceDir, "zh")`）→ 读中文；
+     *    中文为空退回日语；
+     *  - 其余情况（ja 卡 / 内置声线 / zh 卡但本机中文声线不可用）→ 读日语台词 [jp]；
+     *    [jp] 为空返回空串 = 跳过朗读（气泡照常显示）。
+     *
+     * 为什么 zh 卡读不出中文时要退回日语：Android 的 TTS 只有内置 HK416 日语声线
+     * （zh 卡内声线不兼容会回退到它），气泡用中文、声音用日语是本 App 所有回复的既有形态；
+     * 跟进消息也照此办理才能"真实出声"，而不是只弹一个中文气泡。
+     */
+    fun speechTextForVoice(
+        language: String?,
+        zh: String,
+        jp: String,
+        zhVoiceUsable: Boolean,
+    ): String {
+        val lang = language?.trim()?.lowercase()
+        if (lang == "zh" && zhVoiceUsable) return zh.ifBlank { jp }
+        return jp
     }
     const val DEFAULT_MOOD = "neutral"
     const val FADE_IN_MS = 200L

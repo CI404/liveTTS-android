@@ -13,13 +13,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.core.CardStore
 import com.livetts.android.reminder.ReminderStore
 import com.livetts.android.ui.LivettsPalette as P
+import com.livetts.android.ui.livettsMaterialColors
 import kotlinx.coroutines.*
 import java.time.*
 
@@ -29,10 +33,10 @@ internal val mint=P.primary
 internal fun Context.tip(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
 internal val tabs=listOf("计划","专注","记忆","相册","角色","迁移")
 internal fun sceneColor(n:Int)=when(n) {
-    1 -> Color(0xff20334b)
-    2 -> Color(0xff352a47)
-    3 -> Color(0xff193835)
-    else -> if(LocalTime.now().hour in 6..17) Color(0xff20334b) else Color(0xff352a47)
+    1 -> P.sceneDay
+    2 -> P.sceneDusk
+    3 -> P.sceneNight
+    else -> if(LocalTime.now().hour in 6..17) P.sceneDay else P.sceneDusk
 }
 @Composable internal fun Label(s:String,strong:Boolean=false,color:Color=if(strong) ink else muted) {
     Text(s,color=color,fontSize=if(strong) 17.sp else 14.sp,lineHeight=if(strong) 25.sp else 21.sp,
@@ -43,6 +47,15 @@ internal fun sceneColor(n:Int)=when(n) {
         modifier=Modifier.heightIn(min=48.dp)) {
         Box(Modifier.padding(horizontal=15.dp,vertical=10.dp),contentAlignment=Alignment.Center) {
             Text(s,color=if(selected) P.onPrimary else ink,fontWeight=FontWeight.Medium,fontSize=15.sp)
+        }
+    }
+}
+/** 顶部页签：比 Pill 紧凑，6 个页签在 393dp 以上一行排完，窄屏/大字号自动换行不裁切。 */
+@Composable private fun TabPill(s:String,selected:Boolean,action:()->Unit) {
+    Surface(onClick=action,shape=RoundedCornerShape(16.dp),color=if(selected) mint else P.cardHighest,
+        modifier=Modifier.heightIn(min=48.dp)) {
+        Box(Modifier.padding(horizontal=11.dp,vertical=10.dp),contentAlignment=Alignment.Center) {
+            Text(s,color=if(selected) P.onPrimary else ink,fontWeight=FontWeight.Medium,fontSize=14.sp,maxLines=1)
         }
     }
 }
@@ -74,12 +87,10 @@ internal data class Entry(val tab:Int=0,val text:String="",val image:Uri?=null)
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var image by rememberSaveable { mutableStateOf(entry.image) }
     var draft by rememberSaveable { mutableStateOf(entry.text) }
-    val nav=rememberLazyListState()
     var pending by remember { mutableStateOf(emptyList<String>()) }
     var yesterday by remember {mutableStateOf("")}
     var digest by remember { mutableStateOf(store.digest) }
     val date=now.day()
-    LaunchedEffect(tab) { nav.animateScrollToItem((tab-1).coerceAtLeast(0)) }
     LaunchedEffect(date,digest,tab,now/60000) {
         if(digest && tab==0) {
             val snapshot=now
@@ -109,17 +120,26 @@ internal data class Entry(val tab:Int=0,val text:String="",val image:Uri?=null)
     }
     val count=remember(rows,date) { rows.count { !it.note && !it.done && it.due.day()<=date } }
     val name=active?.name ?: "HK416"
-    MaterialTheme(colorScheme=darkColorScheme(primary=mint,onPrimary=P.onPrimary,background=P.background,
-        surface=P.card,onSurface=ink,onSurfaceVariant=muted,surfaceContainerHigh=P.cardHigh)) {
+    // 窄屏 / 大字号时把「专注」入口挪到标题下方一行，避免挤压「陪伴空间」标题导致截断。
+    val narrowHeader=LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale > 1.3f
+    // 与 LivettsTheme 共用同一套 Material3 色板（primary/onSurface/onSurfaceVariant/outline… 全部对齐）。
+    MaterialTheme(colorScheme=livettsMaterialColors) {
         Box(Modifier.fillMaxSize().background(P.background).safeDrawingPadding().imePadding(),contentAlignment=Alignment.TopCenter) {
             Column(Modifier.widthIn(max=760.dp).fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth().padding(top=6.dp),verticalAlignment=Alignment.CenterVertically) {
-                    TextButton(onClick=back) { Text("‹ 返回",fontSize=16.sp) }
-                    Text("陪伴空间",Modifier.weight(1f),fontSize=21.sp,fontWeight=FontWeight.Bold,color=ink)
-                    if(focus.active && tab!=1) Pill(if(focus.end==0L) "已暂停" else "专注 ${(focus.left(now)+59999)/60000} 分",true) {tab=1}
+                    TextButton(onClick=back) { Text("‹ 返回",fontSize=16.sp,maxLines=1) }
+                    Text("陪伴空间",Modifier.weight(1f),fontSize=21.sp,fontWeight=FontWeight.Bold,color=ink,
+                        maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if(!narrowHeader && focus.active && tab!=1) Pill(if(focus.end==0L) "已暂停" else "专注 ${(focus.left(now)+59999)/60000} 分",true) {tab=1}
                 }
-                LazyRow(state=nav,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(tabs) { i,t -> Pill(t,i==tab) {tab=i} }
+                if(narrowHeader && focus.active && tab!=1) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+                    Pill(if(focus.end==0L) "已暂停" else "专注 ${(focus.left(now)+59999)/60000} 分",true) {tab=1}
+                }
+                // 计划/笔记数据损坏时的恢复入口（数据健康时零占位）
+                DataRecoveryBanner(store) { rows = it }
+                // 页签改为自动换行的 FlowRow：以前 LazyRow 在 360dp 下把第 6 个「迁移」裁在屏幕外，用户看不到。
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    tabs.forEachIndexed { i,t -> TabPill(t,i==tab) {tab=i} }
                 }
                 val holder=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 holder.SaveableStateProvider(tab) {

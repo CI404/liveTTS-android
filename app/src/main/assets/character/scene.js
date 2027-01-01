@@ -23,8 +23,9 @@
   // Number(null) === 0：未传 fps 参数时绝不能落入「无上限」，必须走默认 30。
   var fpsRaw = params.get('fps');
   var fpsParam = (fpsRaw === null || fpsRaw === '') ? NaN : Number(fpsRaw);
-  window.androidFps = isNaN(fpsParam) ? 30 : fpsParam;
-  window.__probe = {setTargetFps(n) { n = n|0; window.androidFps = (n > 0) ? n : 0; }};
+  // 合法档位 0（无上限）/1..240，与 Live2DController.setTargetFps / probe.js 的钳制一致。
+  window.androidFps = isNaN(fpsParam) ? 30 : (fpsParam > 0 ? Math.min(240, fpsParam) : 0);
+  window.__probe = {setTargetFps(n) { n = n|0; window.androidFps = (n > 0) ? Math.min(240, n) : 0; }};
   const pause = b => {window.androidPaused = b;};
   if (a.type.toLowerCase() === 'pmx') {
     const b64 = async path => {
@@ -93,11 +94,21 @@
   };
   canvas.onpointercancel=()=>{clearTimeout(hold);hold=null;};
   function frame(now) {
-    if (!window.androidPaused && (!window.androidFps || now-last>=1000/window.androidFps-1)) {
-      const mouthOpen=lip[Math.floor((now-start)/step)]||0;
-      adapter.update(Math.min(100,now-last),{mouthOpen,speaking:mouthOpen>0});
-      adapter.render();
-      last=now;
+    if (!window.androidPaused) {
+      const cap = window.androidFps;
+      const period = cap > 0 ? 1000 / cap : 0;
+      const gap = now - last;
+      if (!period || gap >= period - 1) {
+        const mouthOpen=lip[Math.floor((now-start)/step)]||0;
+        adapter.update(Math.min(100,gap),{mouthOpen,speaking:mouthOpen>0});
+        adapter.render();
+        // 相位累加（与 PIXI Ticker 的 _lastFrame 同法）：把这一帧多等的时间留给下一帧。
+        // 只看「距上次渲染 >= period-1」时，90fps 在 120Hz 屏上每帧 8.33ms < 10.11ms 被整帧跳过
+        // → 实际只有 60fps（45fps@120Hz 同理掉到 40fps）。0 = 无上限，不节流、last=now。
+        // gap 落在 [period-1, period) 的容差带里时按「整一个周期」推进相位，
+        // 否则 gap % period == gap 会把 last 留在原地，下一帧就会提前渲染（帧率翻倍）。
+        last = period ? (gap >= period ? now - (gap % period) : last + period) : now;
+      }
     }
     requestAnimationFrame(frame);
   }

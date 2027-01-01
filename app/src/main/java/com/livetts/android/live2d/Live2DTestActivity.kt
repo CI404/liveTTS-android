@@ -161,13 +161,13 @@ class Live2DTestActivity : ComponentActivity() {
                 ) {
                     Text(
                         text = "Live2D 自测 · ${phase.value}",
-                        color = Color(0xFF5FD3A0),
+                        color = LivettsPalette.primary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         text = status.value,
-                        color = Color(0xFFC3CAD6),
+                        color = LivettsPalette.textSecondary,
                         fontSize = 11.sp,
                     )
                     Text(
@@ -216,7 +216,7 @@ class Live2DTestActivity : ComponentActivity() {
                     lines.value.forEach { line ->
                         Text(
                             text = line,
-                            color = Color(0xFF9AA4B8),
+                            color = LivettsPalette.textFaint,
                             fontSize = 9.sp,
                         )
                     }
@@ -228,7 +228,7 @@ class Live2DTestActivity : ComponentActivity() {
     @Composable
     private fun Btn(label: String, onClick: () -> Unit) {
         TextButton(onClick = onClick) {
-            Text(label, fontSize = 12.sp, color = Color(0xFF5FD3A0))
+            Text(label, fontSize = 12.sp, color = LivettsPalette.primary)
         }
     }
 

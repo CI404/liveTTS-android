@@ -63,7 +63,11 @@ object SpeechInput {
     /** 探测到的语言 → 实际要传给 RecognizerIntent 的 tag。 */
     private val probedTags = HashMap<String, String>()
 
-    private val main = Handler(Looper.getMainLooper())
+    /**
+     * 主线程 Handler。**lazy**：纯函数（错误文案 / 候选 tag / 偏好读写）与 JVM 单元测试
+     * 不触碰 Looper（`SpeechInput` 作为 object 初始化时不能依赖 Android 运行时）。
+     */
+    private val main: Handler by lazy { Handler(Looper.getMainLooper()) }
 
     private var recognizer: SpeechRecognizer? = null
     private var cb: Callbacks? = null
@@ -451,6 +455,20 @@ object SpeechInput {
                         return
                     }
                 }
+                // ①.5 端侧语言包不可用（12/13）但设备有系统识别服务、用户还没同意在线识别：
+                //    先弹同意框，绝不把"端侧不支持该语言"当成"整机语音识别不可用"。
+                //    （overlay 会把 12/13/11 当作 markUnusable 的依据；不弹框就会永久置灰，
+                //     连"用户同意后用在线识别"这条路都走不到。）
+                if (path == "onDevice" && !alreadyFellBack &&
+                    (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                        error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) &&
+                    !offlineOnly(context) && !allowOnline(context) && isCloudAvailable(context)
+                ) {
+                    Log.i(TAG, "[fallback] onDevice->needConsent (code=$error: $human)")
+                    done()
+                    callbacks.onNeedConsent()
+                    return
+                }
                 // ② 端侧全试完仍失败 → 已同意在线就回退云端重试一次
                 if (path == "onDevice" && !alreadyFellBack && error in fallbackCodes &&
                     !offlineOnly(context) && allowOnline(context)
@@ -516,23 +534,30 @@ object SpeechInput {
         Log.i(TAG, "stopListening")
         val owner = cb
         runCatching { r.stopListening() }.onFailure {
-            if (recognizer === r) { destroy(); owner?.onState(false); owner?.onError("停止识别失败，请重试", -1) }
+            if (recognizer === r) { destroy(); owner?.onError("停止识别失败，请重试", -1) }
         }
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (recognizer === r) { destroy(); owner?.onState(false); owner?.onError("识别超时，请重试", -1) }
+        main.postDelayed({
+            if (recognizer === r) { destroy(); owner?.onError("识别超时，请重试", -1) }
         }, 8000)
     }
 
-    /** 取消并释放（页面销毁 / 切页）。 */
+    /**
+     * 取消并释放（页面销毁 / 切页 / 进后台）。
+     *
+     * RC03：正在听时会通知调用方 `onState(false)` —— 否则页面销毁 / 进后台（MainActivity
+     * ON_PAUSE 直接调 destroy）后 UI 的 listening 状态可能停在 true，再点麦克风会走
+     * `SpeechInput.stop()` 而 stop() 因 listening=false 直接返回，用户卡在"正在听"。
+     */
     fun destroy() {
         val r = recognizer
+        val owner = cb
+        val wasListening = listening
         recognizer = null
         cb = null
-        if (listening) {
-            listening = false
-        }
+        listening = false
         runCatching { r?.cancel() }
         runCatching { r?.destroy() }
+        if (wasListening) runCatching { owner?.onState(false) }
     }
 
     // ------------------------------------------------------------------
@@ -563,6 +588,10 @@ object SpeechInput {
             SpeechRecognizer.ERROR_NETWORK,
             SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "在线识别需要网络（code=$code）"
             SpeechRecognizer.ERROR_SERVER -> "在线识别服务异常（code=$code）"
+            SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
+                "在线识别连接中断，请检查网络后重试（code=$code）"
+            SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
+                "在线识别请求过于频繁，请稍后再试（code=$code）"
             else -> humanError(code)
         }
     } else {
@@ -585,6 +614,8 @@ object SpeechInput {
         SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "端侧识别不可用" // 不提示联网：本应用没有网络权限
         SpeechRecognizer.ERROR_CLIENT,
         SpeechRecognizer.ERROR_SERVER -> "识别服务异常"
+        SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "识别服务连接中断，请稍后重试"
+        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "识别请求过于频繁，请稍后再试"
         SpeechRecognizer.ERROR_AUDIO -> "录音设备异常"
         else -> "识别失败（错误码 $code）"
     }

@@ -6,6 +6,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import android.Manifest
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -138,11 +141,32 @@ internal fun CharacterOverlay(
                     code == android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
                     code == 11
                 ) {
-                    // 端侧与云端都拒绝这台机器 → 记住并改走键盘麦克风引导
-                    SpeechInput.markUnusable(context)
-                    asrUnusable = true
-                    speechHint = KEYBOARD_MIC_HINT
-                    Log.w(TAG, "mic: system ASR unusable (code=$code: $human) -> keyboard guidance")
+                    // RC03 DS-05：不能一收到 11/12/13 就把整机语音输入永久置灰。
+                    // 这些错误可能只来自「端侧不支持当前语言」或「云端偶发断连」；一旦
+                    // markUnusable，用户连「同意在线识别」或「换识别语言」都走不到。
+                    // 只有端侧与云端识别服务都不存在（没有任何回退路径）时才记为整机不可用。
+                    val cloudService = SpeechInput.isCloudAvailable(context)
+                    val offlineOnly = SpeechInput.offlineOnly(context)
+                    when {
+                        !SpeechInput.isOnDeviceAvailable(context) && !cloudService -> {
+                            SpeechInput.markUnusable(context)
+                            asrUnusable = true
+                            speechHint = KEYBOARD_MIC_HINT
+                            Log.w(TAG, "mic: no on-device/cloud recognizer (code=$code: $human) -> keyboard guidance")
+                        }
+                        offlineOnly && cloudService -> {
+                            speechHint = "当前为「仅离线」，离线识别不支持该语言；可在设置里切回「自动」或换识别语言"
+                            Log.w(TAG, "mic: offlineOnly language unsupported (code=$code: $human)")
+                        }
+                        cloudService && !SpeechInput.allowOnline(context) -> {
+                            speechHint = "离线识别不支持该语言；再点麦克风可同意使用在线识别，或用键盘麦克风输入"
+                            Log.w(TAG, "mic: on-device language unsupported, cloud consent pending (code=$code: $human)")
+                        }
+                        else -> {
+                            speechHint = "当前语言识别不可用（$human）；可换一种识别语言，或用键盘麦克风输入"
+                            Log.w(TAG, "mic: recognition error (code=$code: $human) -> language/cloud guidance")
+                        }
+                    }
                 } else {
                     speechHint = human
                 }
@@ -178,6 +202,16 @@ internal fun CharacterOverlay(
     }
 
     fun onMicTap() {
+        // RC03 DS-05：朗读/生成中先打断，再谈听写。否则麦克风会把角色正在播放的声音
+        // 识别进去（回声），而且用户没有办法让角色停下来。
+        if (ConversationController.voiceBusy) {
+            ConversationController.stop()
+            listening = false
+            continuous = false
+            speechHint = "已停止朗读"
+            Log.i(TAG, "mic: voiceBusy -> stop current speech/generation")
+            return
+        }
         // 本机系统语音识别已确认不可用（真机 code=11/12/13）→ 不再尝试、不弹同意框，直接引导
         if (SpeechInput.markedUnusable(context) || !speechAvailable) {
             listening = false
@@ -241,7 +275,8 @@ internal fun CharacterOverlay(
             } else endLoop()
         }
     }
-    if(askContinuous) androidx.compose.material3.MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme()) {
+    if(askContinuous) {
+        // 色板由 LivettsTheme 里的 MaterialTheme 提供，这里不再包一层默认 darkColorScheme()。
         com.livetts.android.space.Confirm("开启连续对话？","每次识别成功后自动发送，回复结束后重新收听。沿用当前语音与对话服务，切页或离开应用即停止。",{askContinuous=false}) {
             askContinuous=false
             if(draft.isNotBlank() || listening || ConversationController.voiceBusy) speechHint="请先结束当前输入或回复"
@@ -264,6 +299,8 @@ internal fun CharacterOverlay(
             Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxWidth()
                 .padding(top = 8.dp).clip(RoundedCornerShape(26.dp))
                 .background(Color(0xED191E2A)).border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(26.dp))
+                // 顶栏是「坞」：空白/间距处的点击也不能穿透到下层 WebView 触发角色点击。
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -271,8 +308,8 @@ internal fun CharacterOverlay(
                 .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(9.dp).background(colors.primary, CircleShape))
                 Spacer(Modifier.width(8.dp))
-                Text(name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(name, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(" ▾", color = colors.primary)
             }
             StageAction("模型", R.drawable.icon_model, onOpenModels)
@@ -282,6 +319,8 @@ internal fun CharacterOverlay(
         val space=remember {com.livetts.android.space.SpaceStore(context)}
         var timer by remember { mutableStateOf(space.focus()) }
         var clock by remember { mutableStateOf(System.currentTimeMillis()) }
+        // 朗读/生成状态不是 Compose State，这里 200ms 轮询一次，用来显示「停止朗读」入口。
+        var voiceActive by remember { mutableStateOf(ConversationController.voiceBusy) }
         LaunchedEffect(resumed) {
             while(resumed) {
                 clock=System.currentTimeMillis()
@@ -290,23 +329,30 @@ internal fun CharacterOverlay(
                 delay(15000)
             }
         }
+        LaunchedEffect(resumed) {
+            while(resumed) {
+                voiceActive=ConversationController.voiceBusy
+                delay(200)
+            }
+            voiceActive=false
+        }
         Row(Modifier.align(Alignment.TopCenter).padding(top=70.dp).widthIn(max=760.dp).fillMaxWidth(),
             horizontalArrangement=Arrangement.SpaceBetween) {
-            androidx.compose.material3.MaterialTheme(colorScheme=androidx.compose.material3.darkColorScheme()) {
-                com.livetts.android.space.Pill(when {
-                    timer.end>0 -> "专注 "+((timer.left(clock)+59999)/60000)+" 分"
-                    timer.active -> "专注已暂停"
-                    else -> "今日  ›"
-                },timer.active,onToday)
-                com.livetts.android.space.Pill(if(continuous)"停止连聊" else "连续对话",continuous) {
-                    if(continuous) endLoop() else askContinuous=true
-                }
+            com.livetts.android.space.Pill(when {
+                timer.end>0 -> "专注 "+((timer.left(clock)+59999)/60000)+" 分"
+                timer.active -> "专注已暂停"
+                else -> "今日  ›"
+            },timer.active,onToday)
+            com.livetts.android.space.Pill(if(continuous)"停止连聊" else "连续对话",continuous) {
+                if(continuous) endLoop() else askContinuous=true
             }
         }
         Column(
             Modifier.align(Alignment.BottomCenter).widthIn(max = 660.dp).fillMaxWidth()
                 // 键盘弹出时让底部输入栏整体上移，不被软键盘遮挡
                 .imePadding()
+                // 输入栏是一整块可点区域：空白/内边距处的触摸必须被消费掉，不能穿透到下层 Live2D WebView。
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(bottom = 10.dp).background(Color(0xF2191E2A), RoundedCornerShape(28.dp))
                 .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(28.dp)).padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -345,8 +391,19 @@ internal fun CharacterOverlay(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            // RC03 DS-05：角色页显式「停止朗读」入口（48dp 触摸目标，位于输入区上方，
+            // 不遮挡输入框/发送键）。只在朗读或生成进行中出现。
+            if (voiceActive) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    // 主色实心：和普通说明文字区分开，一眼能看出是可点的停止操作。
+                    com.livetts.android.space.Pill("■ 停止朗读", true) {
+                        ConversationController.stop()
+                        speechHint = "已停止朗读"
+                    }
+                }
+            }
             Row(
-                modifier = Modifier.fillMaxWidth().height(INPUT_HEIGHT),
+                modifier = Modifier.fillMaxWidth().heightIn(min = INPUT_HEIGHT),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // 语音输入：三态 —— 空闲 / 正在听（高亮 + 文字提示）/ 不可用（置灰）
@@ -382,7 +439,7 @@ internal fun CharacterOverlay(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(INPUT_HEIGHT)
+                        .heightIn(min = INPUT_HEIGHT)
                         .background(colors.surfaceVariant, RoundedCornerShape(22.dp))
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -391,6 +448,8 @@ internal fun CharacterOverlay(
                         value = draft,
                         readOnly = listening,
                         onValueChange = { draft = it; com.livetts.android.core.ConversationController.composerDrafting = it.isNotBlank() },
+                        // 必须固定高度：decorationBox 里是 Box(fillMaxSize)，若只给 heightIn(min)，
+                        // fillMaxSize 会吃满父级剩余最大高度（整屏），把整个输入栏撑满屏幕。
                         modifier = Modifier.weight(1f).height(INPUT_HEIGHT),
                         textStyle = TextStyle(fontSize = 15.sp, color = colors.onSurface),
                         singleLine = true,
@@ -407,6 +466,8 @@ internal fun CharacterOverlay(
                                         text = "说点什么…",
                                         fontSize = 15.sp,
                                         color = colors.onSurfaceVariantSummary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 inner()
@@ -417,7 +478,8 @@ internal fun CharacterOverlay(
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = { sendText() },
-                    modifier = Modifier.width(72.dp).height(INPUT_HEIGHT),
+                    // 大字号下「发送」需要能变宽/变高，固定 72x48 会裁字。
+                    modifier = Modifier.widthIn(min = 72.dp).heightIn(min = INPUT_HEIGHT),
                     colors = ButtonDefaults.buttonColorsPrimary(),
                 ) {
                     Text("发送", fontSize = 14.sp)
@@ -468,15 +530,17 @@ internal fun CharacterOverlay(
 
 @Composable
 private fun StageAction(label: String, icon: Int?, action: () -> Unit) {
+    // 大字号（>=1.5x）下收紧按钮内边距，给左侧角色名留出空间，避免把名字挤成省略号。
+    val compact = LocalDensity.current.fontScale > 1.5f
     Row(Modifier.clip(CircleShape).clickable(onClick = action).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-        .padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically,
+        .padding(horizontal = if (compact) 4.dp else 7.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         if (icon != null && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 370) {
             androidx.compose.foundation.Image(painterResource(icon), null, Modifier.size(17.dp),
                 colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MiuixTheme.colorScheme.primary))
             Spacer(Modifier.width(4.dp))
         }
-        Text(label, fontSize = 14.sp, maxLines = 1)
+        Text(label, fontSize = if (compact) 13.sp else 14.sp, maxLines = 1)
     }
 }
 private val INPUT_HEIGHT = 48.dp

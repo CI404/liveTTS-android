@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -149,7 +150,11 @@ internal fun CardLibrary(cards: List<CardStore.Card>, importing: Boolean, status
             Card(insideMargin = PaddingValues(20.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text("删除「${card.name}」及已绑定的外观？原始文件会保留。")
-                    Row {
+                    // 320dp / 大字号下两个按钮自动换行，不挤出弹窗。
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         TextButton(text = "取消", onClick = { pending = null })
                         TextButton(text = "确认删除", onClick = {
                             pending = null

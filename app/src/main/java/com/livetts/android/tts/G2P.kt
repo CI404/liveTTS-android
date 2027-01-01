@@ -298,17 +298,29 @@ class G2P(
      * SPEC section 6.7 guard. `"   "` becomes ids [0, 51, 0] (T=3), which made the
      * reference pipeline emit 0.1 s of noise; refuse such input before inference.
      * The blank id ("_") and the space id do not count as speakable content.
+     *
+     * RC03 DS-05：**标点 / 语调记号也不算可读内容**，而且至少要有一个真正的音素。
+     * 之前只排除 `_` 与空格：纯中文文本经日语 G2P 丢掉全部汉字后只剩 `？`，两个问号会被
+     * 误判成「2 个可读音素」→ 进模型 → short-input fallback 合成约 0.17 s 噪音（"乱读"）。
+     * 现在 `？` / `？？` / `……` 一律返回 false → TtsEngine 如实返回空 PCM + "没合成出声音"；
+     * 而 `ん？` 这类「1 个音素 + 1 个标点」的合法语气词仍算可读（real=1, marks=1）。
      */
     fun isSpeakable(ids: IntArray): Boolean {
         val blankId = symToId["_"] ?: 0
         val spaceId = symToId[" "]
-        var count = 0
+        var real = 0
+        var marks = 0
         for (id in ids) {
             if (id == blankId) continue
             if (spaceId != null && id == spaceId) continue
-            count += 1
+            val symbol = symbols.getOrNull(id)
+            if (symbol != null && symbol in NON_SPEECH_SYMBOLS) {
+                marks += 1
+                continue
+            }
+            real += 1
         }
-        return count >= TtsConfig.MIN_SPEAKABLE_TOKENS
+        return real >= 1 && real + marks >= TtsConfig.MIN_SPEAKABLE_TOKENS
     }
 
     private companion object {
@@ -317,6 +329,10 @@ class G2P(
 
         /** Kana whose last char triggers the e-dan + い long-vowel merge. */
         const val E_DAN = "えけげせぜてでねへべぺめれ"
+
+        /** 不产生语音的符号：标点与语调记号（不算"可读内容"，也不能单独构成可读输入）。 */
+        val NON_SPEECH_SYMBOLS: Set<String> =
+            setOf(",", ".", "!", "?", "-", "~", "…", "→", "↓", "↑")
     }
 }
 
