@@ -47,7 +47,9 @@ internal fun CompanionPanel() {
     // 跟进授权绑定稳定角色 id：内置角色（activeId==null）用 .builtin（与 FollowUpCoordinator 一致）
     val authCardId = activeId ?: FollowUpCoordinator.BUILTIN_CARD_ID
     val id = card?.id
-    var greet by remember { mutableStateOf(Assistant.greetings(ctx,id)) }
+    // RC04：主动问候统一由 ProactiveRuntime 管理（与下方「主动关怀」面板同一数据源，
+    // 旧 Companion.greetings 仅在 Proactive 问候关闭时作为兼容回退，避免两个开关状态不一致）。
+    var greet by remember { mutableStateOf(ProactiveRuntime.config(ctx).greetingEnabled) }
     var turnMood by remember { mutableStateOf(ConversationController.turnMoodEnabled) }
     var authCount by remember { mutableIntStateOf(0) }
     var showAuths by remember { mutableStateOf(false) }
@@ -72,8 +74,13 @@ internal fun CompanionPanel() {
     Card(insideMargin = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicComponent(title = "主动问候 · " + if (greet) "已开启" else "已关闭",
-                summary = "回到前台时，早、午、晚各一次。22 点至次日 7 点静音。",
-                onClick = { greet = !greet; Assistant.enable(ctx,id,greet) })
+                summary = "按早、午、晚、深夜时段主动问候（同「主动关怀」面板，安静时段不开口）。",
+                onClick = {
+                    greet = !greet
+                    ProactiveRuntime.setGreetingEnabled(ctx, greet)
+                    // 兼容旧链路：Proactive 问候关闭时 MainActivity 会回退到 Companion.greetings
+                    Assistant.enable(ctx, id, greet)
+                })
             BasicComponent(title = "对话情绪跟随 · " + if (turnMood) "已开启" else "已关闭",
                 summary = "默认关闭。开启后按整轮完整回复匹配表情，朗读结束后平滑恢复；" +
                     "支持 Live2D 与 PMX（不支持表情时安全跳过）。",
