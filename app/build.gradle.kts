@@ -35,6 +35,23 @@ plugins {
 // ---------------------------------------------------------------------------
 val stagedAssetsDir = layout.buildDirectory.dir("stagedAssets")
 
+// AND-V3-006: 构建来源追溯。构建时真实读取当前仓库 HEAD，不硬编码、不伪造上一版本提交。
+fun gitOutput(vararg args: String): String = try {
+    val proc = ProcessBuilder("git", *args)
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(true)
+        .start()
+    val text = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+    if (proc.waitFor() == 0 && text.matches(Regex("[0-9a-f]{40}"))) text else "unavailable"
+} catch (_: Exception) { "unavailable" }
+fun String.buildConfigLiteral(): String =
+    "\"" + replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") + "\""
+val sourceCommit = gitOutput("rev-parse", "HEAD")
+val sourceTreeHash = gitOutput("rev-parse", "HEAD^{tree}")
+val buildTime = System.currentTimeMillis().toString()
+val buildCommand = System.getenv("LIVETTS_BUILD_COMMAND")
+    ?: ("gradlew " + gradle.startParameter.taskNames.joinToString(" "))
+
 // Resolution order:
 //   1. -PlivettsSourceRoot=...            (explicit)
 //   2. LIVETTS_SRC environment variable   (CI / other machines)
@@ -183,6 +200,11 @@ android {
         versionCode = 9
         versionName = "3.0.0"
 
+        buildConfigField("String", "SOURCE_COMMIT", sourceCommit.buildConfigLiteral())
+        buildConfigField("String", "SOURCE_TREE_HASH", sourceTreeHash.buildConfigLiteral())
+        buildConfigField("String", "BUILD_COMMAND", buildCommand.buildConfigLiteral())
+        buildConfigField("String", "BUILD_TIME", buildTime.buildConfigLiteral())
+
         // arm64-v8a = real hardware, x86_64 = emulator (current gate).
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -191,6 +213,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {
@@ -255,6 +278,13 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.con
     if (externalAssetsEnabled) {
         dependsOn(stageExternalAssets)
     }
+}
+
+// 让 BuildConfig 生成任务感知 HEAD 变化，避免新提交后沿用旧 revision。
+tasks.matching { it.name.startsWith("generate") && it.name.endsWith("BuildConfig") }.configureEach {
+    inputs.property("sourceCommit", sourceCommit)
+    inputs.property("sourceTreeHash", sourceTreeHash)
+    inputs.property("buildTime", buildTime)
 }
 
 kotlin {

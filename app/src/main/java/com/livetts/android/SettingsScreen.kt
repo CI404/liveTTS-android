@@ -106,15 +106,20 @@ internal fun SettingsScreen(
 
     /** 后台解压（进度回调切主线程），导入完刷新列表。 */
     fun importFromAppDir() {
-        val found = CardStore.scanImportSources(context)
-        if (found.isEmpty()) {
-            cardStatus = "没找到 .lcard。把卡放进：" + CardStore.importDir(context).absolutePath
-            return
-        }
         if (importing) return
         importing = true
-        cardStatus = "发现 ${found.size} 张卡，开始导入…"
+        cardStatus = "正在扫描 .lcard…"
         Thread({
+            // 目录扫描放后台线程，避免主线程 IO
+            val found = CardStore.scanImportSources(context)
+            if (found.isEmpty()) {
+                cardHandler.post {
+                    importing = false
+                    cardStatus = "没找到 .lcard。把卡放进：" + CardStore.importDir(context).absolutePath
+                }
+                return@Thread
+            }
+            cardHandler.post { cardStatus = "发现 ${found.size} 张卡，开始导入…" }
             var ok = 0
             val fails = ArrayList<String>()
             found.forEachIndexed { index, file ->
@@ -151,6 +156,8 @@ internal fun SettingsScreen(
         } else {
             CardStore.switchTo(context, card)
         }
+        // 切卡：清除上一轮对话情绪与待恢复任务
+        ConversationController.onCardChanged()
         onSelected(applied)
         cardStatus = "已切换到 " + (applied?.name ?: "内置 HK416")
     }
@@ -232,8 +239,12 @@ internal fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     // A10 的"动画流畅度"（60/45/30fps，写 SharedPreferences，立刻生效不重建页面）
                     Live2DSmoothnessRow()
-                    val genPrefs = context.getSharedPreferences("live2d_render", android.content.Context.MODE_PRIVATE)
-                    var keepGenAnim by remember { mutableStateOf(genPrefs.getBoolean("gen_keep_anim", true)) }
+                    val genPrefs = remember(context) {
+                        context.getSharedPreferences("live2d_render", android.content.Context.MODE_PRIVATE)
+                    }
+                    var keepGenAnim by remember(genPrefs) {
+                        mutableStateOf(genPrefs.getBoolean("gen_keep_anim", true))
+                    }
                     Text("生成回复时", fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(

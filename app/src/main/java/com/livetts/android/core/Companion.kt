@@ -10,25 +10,49 @@ import com.livetts.android.space.Fact
 import com.livetts.android.space.Facts
 
 internal object Companion {
+    /** 记忆文件损坏或含不合规内容时的显式提示（不删旧数据、不静默覆盖）。 */
+    @Volatile var lastFactsError:String?=null
+        private set
     private fun prefs(ctx: Context, id: String?) = ctx.getSharedPreferences(
         "companion_" + (id ?: ".builtin"), Context.MODE_PRIVATE)
     fun memory(ctx: Context, id: String?) = prefs(ctx,id).getString("memory", "").orEmpty()
     fun cardKey(id:String?)=id ?: ".builtin"
     @Synchronized fun facts(ctx:Context,id:String?):List<Fact> {
         val raw=prefs(ctx,id).getString("facts",null)
-        if(raw!=null) return Facts.decode(cardKey(id),raw,false)
-        return normalize(memory(ctx,id)).lines().filter { it.isNotBlank() }.map { Fact(it) }
+        if(raw!=null) return try {
+            val rows=Facts.decode(cardKey(id),raw,false)
+            Facts.lastReport?.message?.let { lastFactsError=it }
+            rows
+        } catch(_:Exception) {
+            // 安全降级：保留磁盘原样，仅内存返回空列表，绝不静默删除或覆盖旧数据
+            lastFactsError="记忆文件损坏，已保留原数据；请检查导出备份或回退"
+            emptyList()
+        }
+        Facts.lastReport?.message?.let { lastFactsError=it }
+        return normalize(memory(ctx,id)).lines().filter { it.isNotBlank() }
+            .filter { Facts.valid(it) && Facts.safeKey("other",it) }.map { Fact(it) }
     }
     @Synchronized fun update(ctx:Context,id:String?,rows:List<Fact>,backup:Boolean=false,undo:Boolean=false) {
+        val rejected=Facts.lastExternalRejection
+        Facts.clearExternalRejection()
+        if(rejected!=null && rows.any { it.source=="import" }) {
+            lastFactsError=rejected
+            throw IllegalStateException(rejected)
+        }
         val before=facts(ctx,id)
         val raw=Facts.encode(cardKey(id),rows)
         Facts.decode(cardKey(id),raw,false)
-        prefs(ctx,id).edit {
+        val p=prefs(ctx,id)
+        val existing=p.getString("facts",null)
+        val corrupt=lastFactsError!=null && existing!=null
+        p.edit {
+            if(corrupt) putString("facts_quarantine",existing)
             if(backup) putString("undo",Facts.encode(cardKey(id),before))
             if(undo) remove("undo")
             putString("facts",raw)
             putString("memory",rows.joinToString("\n") { it.text })
         }
+        lastFactsError=Facts.lastReport?.message
         Dialogue.forCard(id).forgetContext()
     }
     fun rollback(ctx:Context,id:String?)=prefs(ctx,id).getString("undo",null)
@@ -38,6 +62,8 @@ internal object Companion {
     }
     @Synchronized fun updateIfCurrent(ctx:Context,id:String?,expected:List<Fact>,next:List<Fact>):Boolean {
         val current=facts(ctx,id)
+        // 记忆文件损坏时不通过「空列表等于预期」的路径覆盖原有数据
+        if(lastFactsError!=null) return false
         if(current!=expected && (prefs(ctx,id).contains("facts") || current.map{it.text}!=expected.map{it.text})) return false
         update(ctx,id,next)
         return true
@@ -67,8 +93,49 @@ internal object Companion {
     fun clear(ctx: Context, id: String) { prefs(ctx,id).edit { clear() } }
     fun normalize(notes: String) = notes.lines().map { it.trim().take(60) }.filter { it.isNotEmpty() }
         .distinct().takeLast(40).joinToString("\n")
+    /** 记忆注入的用户前缀：锁定优先、≤150 字；指代/归属类问题接入完整标题识别，避免误折叠主体。 */
+    private val questionPronouns=Regex("""[他它牠祂]|喜欢什么|讨厌什么|生日|名字|叫什么|最爱|是谁""")
+    private val specialPronouns=Regex("""[牠祂]""")
+    private val prefixStrip=Regex("""^用户(不喜欢|喜欢|叫|的)?|^提到[:：]?""")
+    /** 完整标题中的代词不作为独立主体折叠；其余主体仅在指代分支做保守折叠。 */
+    private fun subjectOf(text:String,fold:Boolean):String {
+        val raw=text.trim().replace(prefixStrip,"").trim()
+        if(Facts.isCompleteTitle(raw) || Facts.isCompleteTitle(text)) return raw.lowercase()
+        val s=if(fold) raw.replace(Regex("[牠祂]"),"它").replace("他","它") else raw
+        return s.trim().lowercase()
+    }
+    private fun score(f:Fact,q:String,fold:Boolean):Int {
+        val subject=subjectOf(f.text,fold)
+        var s=0
+        if(subject.length>=2 && q.contains(subject)) s+=100+subject.length
+        if(Facts.isCompleteTitle(f.text) && q.contains(f.text.trim())) s+=60
+        if(q.contains("喜欢") && f.kind in listOf("like","dislike")) s+=50
+        if(q.contains("生日") && f.kind=="birthday") s+=50
+        if(q.contains("名字") && f.kind=="name") s+=50
+        return s
+    }
+    internal fun promptMemory(rows:List<Fact>,text:String,maxChars:Int=150):String {
+        if(rows.isEmpty()) return ""
+        val q=text.trim().take(512).lowercase()
+        val referential=questionPronouns.containsMatchIn(q)
+        val special=specialPronouns.containsMatchIn(q) || rows.any { specialPronouns.containsMatchIn(it.text) }
+        // 保护分支：无上下文桥且问句与事实均不含牠/祂时跳过多余的主体折叠
+        val hasBridge=referential && rows.any { subjectOf(it.text,false).length>=2 && q.contains(subjectOf(it.text,false)) }
+        val fold=referential && (special || hasBridge)
+        val ordered=if(!fold) rows.sortedBy { !it.locked }
+            else rows.sortedWith(compareByDescending<Fact> { it.locked }
+                .thenByDescending { score(it,q,fold) }.thenByDescending { it.updated })
+        val out=StringBuilder()
+        for(f in ordered) {
+            val line=f.text.trim()
+            if(line.isEmpty()) continue
+            val cand=if(out.isEmpty()) line else "$out\n$line"
+            if(cand.length<=maxChars) { out.setLength(0); out.append(cand) }
+        }
+        return out.toString()
+    }
     fun prompt(ctx: Context, id: String?, text: String): String {
-        val memory = facts(ctx,id).sortedBy { it.locked }.joinToString("\n") { it.text }.takeLast(150)
+        val memory = promptMemory(facts(ctx,id), text)
         return if (memory.isBlank() || CloudChat.enabled) text else "关于用户的记忆：$memory\n$text"
     }
 

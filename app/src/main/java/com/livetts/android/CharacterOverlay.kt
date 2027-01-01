@@ -54,6 +54,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.border
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -254,7 +255,9 @@ internal fun CharacterOverlay(
         if (!listening && onSubmit(text)) draft = ""
     }
 
-    val name = remember { CardStore.active(context)?.name ?: "HK416" }
+    // 切卡后顶栏角色名必须刷新；按 activeId 精准记忆，避免无效重组
+    val activeId = CardStore.activeId(context)
+    val name = remember(activeId) { CardStore.active(context)?.name ?: "HK416" }
     Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
         Row(
             Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxWidth()
@@ -267,7 +270,7 @@ internal fun CharacterOverlay(
                 .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(9.dp).background(colors.primary, CircleShape))
                 Spacer(Modifier.width(8.dp))
-                Text(name, Modifier.weight(1f, false), fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                Text(name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(" ▾", color = colors.primary)
             }
@@ -301,6 +304,8 @@ internal fun CharacterOverlay(
         }
         Column(
             Modifier.align(Alignment.BottomCenter).widthIn(max = 660.dp).fillMaxWidth()
+                // 键盘弹出时让底部输入栏整体上移，不被软键盘遮挡
+                .imePadding()
                 .padding(bottom = 10.dp).background(Color(0xF2191E2A), RoundedCornerShape(28.dp))
                 .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(28.dp)).padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)

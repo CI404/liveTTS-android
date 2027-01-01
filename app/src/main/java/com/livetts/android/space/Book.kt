@@ -5,15 +5,17 @@ import org.json.JSONObject
 import java.time.*
 import java.util.UUID
 
-/** 越界时间戳安全转 LocalDate；失败回退 1970-01-01，避免损坏数据导致渲染崩溃（对齐鸿蒙 CardState 日期容错）。 */
+internal const val MAX_DAY_MS = 253402300799999L
+/** 越界时间戳安全转 LocalDate：转换后本地日期必须在 1970-01-01..9999-12-31，失败返回 null（对齐鸿蒙 CardState）。 */
 internal fun Long.safeDay(): LocalDate? = runCatching {
-    if (this < 0 || this > 253402300799999L) return null
-    Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
+    if (this < 0 || this > MAX_DAY_MS) return null
+    Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate().takeIf { it.validDay() }
 }.getOrNull()
+/** 越界时回退 1970-01-01，绝不产生 1969 或 +10000 年条目、绝不崩溃。 */
 internal fun Long.day(): LocalDate = safeDay() ?: LocalDate.of(1970,1,1)
-/** 严格日历日期：拒绝 1970 前与不可能的日期（如 2026-02-30）。 */
+/** 严格日历日期：拒绝 1970 前与 9999 后，以及不可能的日期（如 2026-02-30）。 */
 internal fun LocalDate?.validDay(): Boolean = this != null && year >= 1970 && year <= 9999
-internal fun LocalDate.time() = atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+internal fun LocalDate.time() = atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli().coerceIn(0,MAX_DAY_MS)
 internal data class Item(val title:String, val due:Long, val kind:String="task", val done:Boolean=false,
                          val id:String=UUID.randomUUID().toString()) {
     val note get() = kind=="note"
@@ -51,18 +53,28 @@ internal object Book {
     fun change(rows:List<Item>, old:Item, new:Item?):List<Item> {
         require(old in rows) { "条目已更新，请重试" }
         if(new==null) return rows-old
-        checkItem(new)
+        checkItem(new,old)
         require(new.id==old.id && !conflict(rows,new)) { "该日期已有同名条目" }
         return rows.map { if(it==old) new else it }
     }
-    private fun checkItem(x:Item) {
-        require(x.due in 0..253402300799999L && x.title.isNotBlank() && x.title.length<=if(x.note) 1000 else 240) {
-            "请检查日期、任务（1–240 字）或笔记（1–1000 字）" }
+    /** 普通任务 1–240 字、笔记 1–1000 字；历史超长任务允许转为笔记、缩短或原样保留以安全整理。 */
+    private fun checkItem(x:Item,existing:Item?=null) {
+        val legacy=existing!=null && existing.id==x.id && !existing.note && existing.title.length>240
+        val legacySafe=legacy && x.kind=="task" && x.title==existing.title
+        val lengthOk=x.title.length<=1000 && (x.note || x.title.length<=240 || legacySafe)
+        require(x.due.safeDay().validDay() && x.title.isNotBlank() && lengthOk) {
+            "请检查日期、任务（1–240 字）或笔记（1–1000 字）；超长任务可转为笔记或缩短后保存" }
     }
     fun encode(rows:List<Item>):String {
+        require(rows.size<=300)
         val a=JSONArray()
-        rows.forEach { a.put(JSONObject().put("id",it.id).put("title",it.title).put("kind",it.kind)
-            .put("done",it.done).put("due",it.due)) }
+        rows.forEach {
+            require(it.id.matches(Regex("[a-zA-Z0-9_-]{1,80}")) && it.kind in listOf("task","note") &&
+                it.title.isNotBlank() && it.title.length<=1000 && it.due.safeDay().validDay()) {
+                "请检查日期、任务或笔记格式" }
+            a.put(JSONObject().put("id",it.id).put("title",it.title).put("kind",it.kind)
+                .put("done",it.done).put("due",it.due))
+        }
         return JSONObject().put("schema","livetts.companion/1").put("items",a).toString()
     }
     fun decode(raw:String):List<Item> {
@@ -79,7 +91,7 @@ internal object Book {
             val title=x.get("title") as String
             val due=x.integer("due")
             require(id.matches(Regex("[a-zA-Z0-9_-]{1,80}")) && ids.add(id))
-            require(kind in listOf("task","note") && title.isNotBlank() && title.length<=1000 && due in 0..253402300799999L)
+            require(kind in listOf("task","note") && title.isNotBlank() && title.length<=1000 && due.safeDay().validDay())
             Item(title,due,kind,x.get("done") as Boolean,id)
         }
     }

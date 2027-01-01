@@ -15,6 +15,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.core.CardStore
 import com.livetts.android.core.CloudChat
+import com.livetts.android.core.ConversationController
+import com.livetts.android.core.FollowUp
+import com.livetts.android.core.FollowUpCoordinator
 import com.livetts.android.core.Companion as Assistant
 import com.livetts.android.core.LlmSession
 import top.yukonga.miuix.kmp.basic.*
@@ -35,9 +38,21 @@ private fun Field(label: String, value: String, secret: Boolean = false, lines: 
 @Composable
 internal fun CompanionPanel() {
     val ctx = LocalContext.current
-    val card = remember { CardStore.active(ctx) }
+    val activeId = CardStore.activeId(ctx)
+    val card = remember(activeId) { CardStore.active(ctx) }
     val id = card?.id
     var greet by remember { mutableStateOf(Assistant.greetings(ctx,id)) }
+    var turnMood by remember { mutableStateOf(ConversationController.turnMoodEnabled) }
+    var authCount by remember { mutableIntStateOf(0) }
+    var showAuths by remember { mutableStateOf(false) }
+    var authRows by remember { mutableStateOf(emptyList<FollowUp.Authorization>()) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        authCount = withContext(Dispatchers.IO) { FollowUpCoordinator.authorizations(ctx).size }
+    }
+    LaunchedEffect(showAuths) {
+        if (showAuths) authRows = withContext(Dispatchers.IO) { FollowUpCoordinator.authorizations(ctx) }
+    }
     var edit by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf(Assistant.memory(ctx,id)) }
     SmallTitle("陪伴 · " + (card?.name ?: "HK416"))
@@ -46,6 +61,16 @@ internal fun CompanionPanel() {
             BasicComponent(title = "主动问候 · " + if (greet) "已开启" else "已关闭",
                 summary = "回到前台时，早、午、晚各一次。22 点至次日 7 点静音。",
                 onClick = { greet = !greet; Assistant.enable(ctx,id,greet) })
+            BasicComponent(title = "对话情绪跟随 · " + if (turnMood) "已开启" else "已关闭",
+                summary = "默认关闭。开启后按整轮完整回复匹配表情，朗读结束后平滑恢复；" +
+                    "支持 Live2D 与 PMX（不支持表情时安全跳过）。",
+                onClick = {
+                    turnMood = !turnMood
+                    ConversationController.setTurnMoodEnabled(ctx, turnMood)
+                })
+            BasicComponent(title = "任务跟进授权 · $authCount 条",
+                summary = "在「今日」任务行点「请角色跟进」授权；仅保存在本机，可集中撤销",
+                onClick = { showAuths = true })
             BasicComponent(title = "本地长期记忆", summary = "发送「记住：内容」或点此编辑，仅用于本地对话",
                 onClick = { edit = !edit })
             if (edit) {
@@ -68,6 +93,18 @@ internal fun CompanionPanel() {
         }
     }
     CloudSettings()
+    if (showAuths) {
+        val info = if (authRows.isEmpty()) "当前没有任务跟进授权。" else
+            authRows.joinToString("\n") { "• ${it.title}（角色 ${it.cardId}）" }
+        com.livetts.android.space.Confirm("任务跟进授权", info + "\n\n可随时撤销；撤销后不再触发，且不随导入导出迁移。",
+            { showAuths = false }) {
+            showAuths = false
+            scope.launch(Dispatchers.IO) {
+                FollowUpCoordinator.revokeAll(ctx)
+                authCount = 0
+            }
+        }
+    }
 }
 
 @Composable private fun CloudSettings() {

@@ -451,10 +451,77 @@ object ConversationController {
      */
     fun setUiHidden(hidden: Boolean) {
         if (pausedByUi.getAndSet(hidden) == hidden) return
+        // 后台/离开角色页：清除上一轮情绪与待恢复任务，避免污染下一轮
+        if (hidden) turnMood.clear()
         applyRenderMode()
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private val turnMoodHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * AND-V3-007：默认关闭的「对话情绪跟随」。开关状态写本机 SharedPreferences，
+     * 关闭时 [TurnMoodController] 的所有事件都是零开销 no-op。
+     */
+    private val turnMood = TurnMoodController(
+        clock = { SystemClock.elapsedRealtime() },
+        schedule = { task, delay -> turnMoodHandler.postDelayed(task, delay) },
+        cancelTask = { task -> turnMoodHandler.removeCallbacks(task) },
+        emitMood = { name -> mood(name) },
+        emitMotion = { group -> motion(group) },
+    )
+
+    /** 当前 turn 的情绪令牌；[Voice] 的 audio/end 事件只认本轮令牌。 */
+    @Volatile
+    private var activeMoodToken: Any = TurnMoodController.DISABLED
+
+    val turnMoodEnabled: Boolean get() = turnMood.enabled
+
+    /** 启动时从本机偏好恢复开关（默认 false）。 */
+    fun initTurnMood(context: Context) {
+        val on = context.applicationContext
+            .getSharedPreferences(TurnMood.SETTINGS_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(TurnMood.SETTINGS_KEY, false)
+        turnMood.setEnabled(on)
+    }
+
+    /** 用户在设置页切换「对话情绪跟随」；关闭时立即清理并恢复默认表情。 */
+    fun setTurnMoodEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(TurnMood.SETTINGS_PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(TurnMood.SETTINGS_KEY, enabled).apply()
+        turnMood.setEnabled(enabled)
+        if (!enabled) mood(TurnMood.DEFAULT_MOOD)
+        Log.i(TAG, "turn mood enabled=$enabled")
+    }
+
+    /** 切卡：立即丢弃上一轮情绪/待恢复任务，防止跨角色污染。 */
+    fun onCardChanged() {
+        turnMood.clear()
+    }
+
+    /**
+     * B3 角色主动跟进任务的真实发声入口：不进 LLM、不生成，直接气泡 + 朗读，
+     * 并在中文气泡/状态行明确标识「来自任务跟进」。
+     */
+    fun sayProactive(context: Context, zh: String, jp: String = "", source: String = "来自任务跟进") {
+        if (zh.isBlank() && jp.isBlank()) return
+        val body = if (zh.isBlank()) jp else zh
+        val appCtx = context.applicationContext
+        // 气泡与状态立刻上屏；朗读/等待必须在 convo 线程，避免阻塞主线程（ANR）
+        bubble(jp, "$source · $body")
+        setStage(source)
+        convo.execute {
+            val token = turnMood.beginTurn()
+            activeMoodToken = token
+            turnMood.onFinalMood(token, TurnMood.moodFor(body), TurnMood.motionFor(body))
+            Voice.speak(appCtx, jp)
+            Voice.awaitIdle(20_000)
+            turnMood.finishTurn(token)
+            main.post { setStage("") }
+        }
+    }
+
     private val convo = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "livetts-convo")
     }
@@ -530,6 +597,7 @@ object ConversationController {
     fun greet(ctx: Context,id: String?) {
         if (busy || CloudChat.generating || LlmSession.generating) return
         val (zh,jp) = Companion.greeting(ctx,id) ?: return
+        com.livetts.android.core.FollowUpCoordinator.onProactiveShown(ctx.applicationContext, id)
         bubble(jp,zh)
         Voice.speak(ctx.applicationContext,jp)
     }
@@ -552,6 +620,8 @@ object ConversationController {
                 setStage("这一轮出错了：${t.javaClass.simpleName}: ${t.message}")
             } finally {
                 Voice.flushStatus()
+                // 静音 / TTS 失败 / 异常兜底：本轮情绪必须结束，不能留下待恢复任务
+                turnMood.finishTurn(activeMoodToken)
                 // 兜底：这一轮无论怎么结束（异常/超时/取消），渲染都必须恢复，
                 // 绝不能让角色永久冻在最后一帧。
         setGenerating(false)
@@ -566,11 +636,14 @@ object ConversationController {
     private fun runTurn(ctx: Context, input: String) {
         val id = CardStore.activeId(ctx)
         val dialogue = Dialogue.forCard(id)
+        val moodToken = turnMood.beginTurn()
+        activeMoodToken = moodToken
 
         Companion.local(ctx,id,input)?.let {
             Companion.diary(ctx,id,input)
             dialogue.record(input,"",it)
             bubble("",it)
+            turnMood.onFinalMood(moodToken, TurnMood.moodFor(it))
             return
         }
         val cloud = CloudChat.enabled
@@ -611,6 +684,7 @@ object ConversationController {
             Companion.diary(ctx,id,input)
             dialogue.record(input, ja, zh)
             bubble(ja, zh)
+            turnMood.onFinalMood(moodToken, TurnMood.moodFor(zh.ifBlank { ja }), TurnMood.motionFor(zh.ifBlank { ja }))
             setStage("意图：${route.intent.id}")
             Voice.resetTurn()
             resumeRenderingForSpeech()
@@ -638,6 +712,7 @@ object ConversationController {
         if (!cloud && LlmSession.status.state == LlmSession.State.NO_MODEL) {
             Log.w(TAG, "turn refused: NO_MODEL，给用户明确提示（不再静默）")
             bubble("まだ準備ができてないの。", "人家还没准备好呢。需要先放一个本地模型。")
+            turnMood.onFinalMood(moodToken, TurnMood.moodFor("人家还没准备好呢。需要先放一个本地模型。"))
             setStage("需要先放一个本地模型：设置 → 本地模型（或把 .gguf 放进 models/）")
             Voice.resetTurn()
             Voice.speak(ctx, "まだ準備ができてないの。")
@@ -745,6 +820,9 @@ object ConversationController {
                         }
                         // 收尾气泡：中文主行；zh 缺失时退回 jp（气泡主行不能是空的）
                         bubble(jp, zh)
+                        // B2：整轮最终回复确定后才求目标情绪（绝不在 partial 首句切表情）
+                        val fullText = zh.ifBlank { jp }
+                        turnMood.onFinalMood(moodToken, TurnMood.moodFor(fullText), TurnMood.motionFor(fullText))
                         Log.i(
                             TAG,
                             "reply parsed: jp=\"$jp\" zh=\"$zh\" err=${result.error} " +
@@ -814,6 +892,7 @@ object ConversationController {
                 Companion.diary(ctx,id,input)
                 dialogue.record(input, line.text, modelZh.ifBlank { line.zh })
                 bubble(line.text, modelZh.ifBlank { line.zh })
+                turnMood.onFinalMood(moodToken, TurnMood.moodFor(modelZh.ifBlank { line.zh }))
                 Voice.speak(ctx, line.text)
                 Voice.awaitIdle(30_000)
             } else if (finalRaw.isNotBlank()) {
@@ -888,6 +967,7 @@ object ConversationController {
 
     /** 停掉生成（不打断正在播的音频：TTS 队列会把这一句播完）。 */
     fun stop() {
+        turnMood.clear()
         if (CloudChat.generating) CloudChat.stop() else LlmSession.stop()
     }
 
@@ -1381,6 +1461,7 @@ object ConversationController {
             val synthMs = SystemClock.elapsedRealtime() - t0
             if (result.pcm.isEmpty()) {
                 Log.w(TAG, "synth empty (${result.note}): \"$segment\"")
+                turnMood.onAudioEnd(activeMoodToken)
                 // 静默失败检查（lead）：合成空结果时给用户一行提示，别让人以为"她没说话"
                 main.post { sink?.status("没合成出声音（${result.note}）") }
                 return
@@ -1409,10 +1490,13 @@ object ConversationController {
             // 建轨开销 ~10 ms，可以忽略。PCM 仍来自 TtsEngine.synthesize（数值不变）。
             val out = AudioOut(context.applicationContext)
             val playMs = try {
+                turnMood.onAudio(activeMoodToken)
                 out.playBlocking(result.pcm)
             } finally {
                 setSpeaking(false)
                 runCatching { out.close() }
+                // 朗读真正结束（含播放异常）；随后由 TurnMoodController 延时平滑恢复 neutral
+                turnMood.onAudioEnd(activeMoodToken)
             }
             val playWall = SystemClock.elapsedRealtime() - startedAt
             val speechSec = result.durationSeconds

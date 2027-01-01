@@ -11,6 +11,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +32,8 @@ import com.livetts.android.core.ConversationController
 import java.io.File
 import com.livetts.android.core.CloudChat
 import com.livetts.android.core.CardStore
+import com.livetts.android.core.FollowUp
+import com.livetts.android.core.FollowUpCoordinator
 import com.livetts.android.core.Live2DSink
 import com.livetts.android.core.LlmSession
 import com.livetts.android.core.SpeechInput
@@ -144,6 +149,8 @@ class MainActivity : ComponentActivity() {
             ConversationController.setKeepAnimatingDuringGeneration(keep)
             Log.i(TAG, "gen keep animating at boot: $keep")
         }
+        // AND-V3-007：恢复「对话情绪跟随」本机开关（默认关闭）
+        ConversationController.initTurnMood(this)
         // 启动时把上次选中的角色卡应用上（台词库 + 人格）；没有 active 卡就是内置
         val restoredCard = CardStore.applyActive(this)
         Log.i(TAG, "active card at boot: ${restoredCard?.id ?: "builtin"}")
@@ -239,8 +246,16 @@ class MainActivity : ComponentActivity() {
                 var resumed by remember { mutableStateOf(false) }
                 DisposableEffect(Unit) {
                     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumed = true
-                        if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) resumed = false
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            resumed = true
+                            ConversationController.setUiHidden(screen.value != Screen.Character)
+                        }
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                            resumed = false
+                            // 应用进入后台：暂停 WebView/渲染与跟进状态，释放语音监听
+                            ConversationController.setUiHidden(true)
+                            SpeechInput.destroy()
+                        }
                     }
                     lifecycle.addObserver(observer)
                     onDispose { lifecycle.removeObserver(observer) }
@@ -253,6 +268,39 @@ class MainActivity : ComponentActivity() {
                 }
                 LaunchedEffect(current) {
                     ConversationController.setUiHidden(current != Screen.Character)
+                }
+
+                // ---- AND-V3-008：B3 角色主动跟进任务（仅前台、60s 一次）----
+                // sessionId 每次回到前台都变化，配合持久化的 lastTriggeredAt 防止重启/回前台重复提醒
+                LaunchedEffect(resumed) {
+                    if (!resumed) return@LaunchedEffect
+                    val sessionId = android.os.SystemClock.elapsedRealtime()
+                    kotlinx.coroutines.delay(3_000)
+                    while (isActive && resumed) {
+                        val appCtx = applicationContext
+                        val (tasks, focusActive) = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            val space = com.livetts.android.space.SpaceStore(appCtx)
+                            val rows = space.items()
+                            val list = rows.filter { !it.note && !it.done }.map {
+                                FollowUp.Task(it.id, it.title, it.due, it.done, it.note)
+                            }
+                            list to space.focus().active
+                        }
+                        val state = FollowUp.State(
+                            activeCardId = CardStore.activeId(appCtx),
+                            foreground = true,
+                            busy = ConversationController.busy || ConversationController.voiceBusy,
+                            speaking = ConversationController.voiceBusy,
+                            recording = SpeechInput.listening,
+                            focus = focusActive,
+                            panel = current != Screen.Character,
+                            sessionId = sessionId,
+                        )
+                        withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            FollowUpCoordinator.check(appCtx, state, tasks)
+                        }
+                        kotlinx.coroutines.delay(60_000)
+                    }
                 }
 
                 // 调试（仅 debuggable）：每 2 s 把口型轨迹打一行 logcat（门禁 D/C 取证用）
@@ -505,6 +553,7 @@ class MainActivity : ComponentActivity() {
         if (!cardWant.isNullOrBlank()) {
             if (cardWant.trim().equals("builtin", ignoreCase = true)) {
                 CardStore.switchToBuiltin(this)
+                ConversationController.onCardChanged()
                 Log.i(TAG, "debug: card -> builtin, lines=${com.livetts.android.persona.LineBank.source()}")
                 live2dController?.reloadBuiltinModel { ok ->
                     Log.i(TAG, "debug: builtin model restored ok=$ok")
@@ -515,6 +564,7 @@ class MainActivity : ComponentActivity() {
                     Log.w(TAG, "debug: card not found: ${cardWant.trim()}")
                 } else {
                     CardStore.switchTo(this, hit)
+                    ConversationController.onCardChanged()
                     Log.i(
                         TAG,
                         "debug: card -> ${hit.id}, lines=${com.livetts.android.persona.LineBank.source()}, " +
