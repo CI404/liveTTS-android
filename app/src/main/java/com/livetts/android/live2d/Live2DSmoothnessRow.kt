@@ -35,7 +35,7 @@ import androidx.compose.ui.unit.sp
  *
  * 选择会写进 SharedPreferences（[Live2DRenderSettings]），正在显示的 Live2D / PMX 页面会
  * 通过 `fpsState` 立刻切帧率，不用重建页面。默认 60fps；「无上限」= 跟随屏幕刷新率。
- * 说话（朗读）期间始终跟随这个设置；只有「生成中且还没出声」才降到 20 fps 让推理优先。
+ * 待机、生成回复与朗读期间始终跟随这个设置；不额外限制帧率。
  */
 @Composable
 fun Live2DSmoothnessRow(
@@ -57,11 +57,11 @@ fun Live2DSmoothnessRow(
             lineHeight = 22.sp,
         )
         Text(
-            text = if (fps == Live2DRenderSettings.UNLIMITED) {
-                "待机与说话时跟随屏幕刷新率（无上限）；生成回复期间（未出声）降到 20 fps 让推理优先"
-            } else {
-                "待机与说话时 $fps fps；生成回复期间（未出声）降到 20 fps 让推理优先"
-            },
+              text = if (fps == Live2DRenderSettings.UNLIMITED) {
+                  "待机、生成与说话时跟随屏幕刷新率（无上限）；生成回复期间不额外限制帧率"
+              } else {
+                  "待机、生成与说话时 $fps fps；生成回复期间不额外限制帧率"
+              },
             // 说明文字必须显式给色：本组件也可能被放在没有 LivettsTheme 的预览/宿主里。
             color = LivettsPalette.textDim,
             fontSize = 12.sp,

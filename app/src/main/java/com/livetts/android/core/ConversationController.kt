@@ -106,17 +106,14 @@ object ConversationController {
         fun startLipSync(envelope: FloatArray, stepMs: Int)
 
         /**
-         * 渲染开关：LLM 生成期间**暂停 Live2D 渲染**，把 CPU 让给 llama；出声前必须恢复。
+         * 渲染暂停开关：仅用于非角色页/后台，或用户显式选择“生成期间暂停动画”。
          *
-         * 为什么由编排层控制而不是 Live2D 自己判断：只有这里知道"什么时候在 decode、
-         * 什么时候要开始播"。真机实测（小米 15 / 4B / 角色页）：Live2D 常驻渲染时
-         * decode 178 ms/token，A8 无 WebView 时是 111 ms；同时音频被饿到
-         * 「1.67 s 音频播了 3.67 s」。暂停期间画面停在最后一帧（不黑屏），
-         * 播放前恢复，口型照常驱动。
+         * 生成期间默认**不降帧**：动画跟随「动画流畅度」设置（含无上限），
+         * 由编排层按当前页面/生成/朗读状态统一决定，出声前必须确保已恢复。
          */
         fun setRenderPaused(paused: Boolean)
 
-        /** 设置目标帧率；0 = 跟随设置里的「动画流畅度」。生成期间降帧用。 */
+        /** 设置目标帧率；0 = 跟随设置里的「动画流畅度」。 */
         fun setTargetFps(fps: Int)
 
         /**
@@ -380,7 +377,7 @@ object ConversationController {
         else -> "夜"
     }
 
-    /** 渲染模式（生成期间"降帧"还是"暂停"由单一决策决定）；枚举与纯决策见文件末尾 [renderModeFor]。 */
+    /** 渲染模式（是否暂停由单一决策决定）；枚举与纯决策见文件末尾 [renderModeFor]。 */
 
     /** 已下发给页面的渲染模式（避免重复过桥）。 */
     private val appliedMode = java.util.concurrent.atomic.AtomicReference(RenderMode.IDLE)
@@ -392,8 +389,7 @@ object ConversationController {
     private val pausedByUi = AtomicBoolean(false)
 
     /**
-     * 正在朗读（音频实际播放中）。说话期间渲染**跟随「动画流畅度」设置**（可为无上限），
-     * 不再锁 20fps——口型/动作与音频同步时 20fps 明显卡；生成等待期（还没出声）才降帧让推理优先。
+     * 正在朗读（音频实际播放中）。说话期间渲染跟随「动画流畅度」设置（可为无上限）。
      */
     private val speaking = AtomicBoolean(false)
 
@@ -404,17 +400,9 @@ object ConversationController {
     }
 
     /**
-     * 生成期间降到的帧率（用户反馈"思考中人物定住" → 从"暂停"改成"降帧"）。
+     * 生成期间保持角色动画（默认 true = 跟随「动画流畅度」设置，不额外降帧）。
      *
-     * 用户报的问题是：prefill+decode 那 2~7 秒角色完全不动，以为卡死。
-     * 20fps 下人物仍在呼吸/眨眼；A10 实测 30fps=48% CPU、暂停=6%。
-     */
-    private val GEN_FPS = 20
-
-    /**
-     * 生成期间保持角色动画（默认 true = 降到 [GEN_FPS]）。
-     *
-     * false = 老行为（暂停渲染，decode 最快）。用户可在设置页切换；
+     * false = 用户显式选择暂停渲染（省 CPU，decode 最快）。用户可在设置页切换；
      * 调试通道 `--es livetts.debug.nopause true` 仍然可以把两者都关掉（A/B 用）。
      */
     @Volatile
@@ -428,7 +416,7 @@ object ConversationController {
         applyRenderMode()
     }
 
-    /** 生成期间是否允许让出渲染（调试 A/B 用）。 */
+    /** 生成期间是否允许按用户选择暂停渲染（调试 A/B 用）。 */
     @Volatile
     var renderPauseEnabled: Boolean = true
         private set
@@ -665,7 +653,7 @@ object ConversationController {
         main.post { s?.status(text) }
     }
 
-    /** 生成开始/结束：统一走 [applyRenderMode]（暂停模式 / 降帧模式都在这里决定）。 */
+    /** 生成开始/结束：统一走 [applyRenderMode]（默认保持动画且不降帧）。 */
     private fun setGenerating(active: Boolean) {
         if (generating.getAndSet(active) == active) return
         applyRenderMode()
@@ -684,11 +672,6 @@ object ConversationController {
         main.post {
             when (mode) {
                 RenderMode.PAUSED -> s?.setRenderPaused(true)
-                RenderMode.GEN_FPS -> {
-                    // 必须先解除暂停，否则只设帧率不会恢复 ticker
-                    s?.setRenderPaused(false)
-                    s?.setTargetFps(GEN_FPS)
-                }
                 RenderMode.IDLE -> {
                     s?.setRenderPaused(false)
                     s?.setTargetFps(0) // 0 = 跟随设置里的「动画流畅度」
@@ -700,11 +683,9 @@ object ConversationController {
     /**
      * 出声前重算渲染模式（口型要动、帧率要跟随「动画流畅度」）。
      *
-     * RC03 DS-06/DS-05：不能 `setGenerating(false)` —— 那会把整轮"生成中"标记清掉，
-     * 首句出声后剩余 decode 不再回 20fps（生成期降帧失效）。
-     * 只 `applyRenderMode()`：调用方已先 `setSpeaking(true)` → speaking 优先于 generating →
-     * IDLE（跟随设置）；朗读结束 `setSpeaking(false)` 时若仍在生成 → GEN_FPS(20)/PAUSED；
-     * 整轮结束 `setGenerating(false)` → IDLE。
+     * 生成期间不再强制降帧：默认 IDLE 一直跟随设置；只有用户显式选择
+     * “生成期间暂停动画”且当前不在朗读时才 PAUSED。首句开播由 speaking
+     * 优先恢复 IDLE，整轮结束仍回 IDLE。
      */
     private fun resumeRenderingForSpeech() {
         applyRenderMode()
@@ -1016,7 +997,7 @@ object ConversationController {
             return resultRef.get()
         }
 
-        // 生成期间暂停 Live2D 渲染：把 CPU 让给 llama / 音频线程。
+        // 生成开始：默认保持角色动画且不降帧；只有用户显式选择暂停动画才 PAUSED。
         // 出声那一刻由 Voice.speakSegment 恢复（口型要动）；这里 finally 再兜一次。
         if (stale(epoch)) return
         setGenerating(true)
@@ -1801,9 +1782,9 @@ object ConversationController {
             for (v in env) if (v > envMax) envMax = v
             val s = sink
             val envCopy = env
-            // 说话期间渲染跟随「动画流畅度」设置（可无上限），不锁 20fps。
+            // 说话期间渲染跟随「动画流畅度」设置（可无上限）。
             // 必须先 setSpeaking(true) 再 resumeRenderingForSpeech()：computeRenderMode 里
-            // speaking 优先于 generating，才会得到 IDLE（跟随设置）；反过来会先落到 GEN_FPS/PAUSED。
+            // speaking 优先于 generating，才会得到 IDLE（跟随设置）。
             setSpeaking(true)
             resumeRenderingForSpeech()
             val startedAt = SystemClock.elapsedRealtime()
@@ -2008,7 +1989,7 @@ class Live2DSink(
     }
 
     /**
-     * 生成期间暂停渲染 / 出声前恢复。
+     * 非角色页/后台或用户显式选择“生成期间暂停动画”时暂停渲染；出声前/切回角色页恢复。
      *
      * 两条通道，优先用 A10 准备加的正式接口，拿不到就退回到"停 PIXI ticker"：
      *  1. `window.vits.setRenderPaused(bool)` —— A10 的 Live2D 门面（若已上线）；
@@ -2021,9 +2002,9 @@ class Live2DSink(
      * 页面还没就绪时返回 `no-controller`（不会抛）。
      */
     /**
-     * 生成期间降到 [fps]；0 = 跟随设置里的「动画流畅度」。
+     * 运行时切换帧率；0 = 跟随设置里的「动画流畅度」。
      *
-     * 用户反馈"思考中人物定住" → 从"暂停"改成"降帧"；A10 的 setTargetFps 是运行时接口，
+     * 生成期间不再强制降到 20fps；A10 的 setTargetFps 是运行时接口，
      * 不重建 WebView、不动 JS。
      */
     override fun setTargetFps(fps: Int) {
@@ -2055,24 +2036,25 @@ class Live2DSink(
 /**
  * 渲染模式：
  *  - [IDLE]：跟随设置里的「动画流畅度」（30/45/60/90/120/无上限）；
- *  - [GEN_FPS]：LLM decode 期间降到 20fps（保持角色仍在呼吸/眨眼，不冻结画面）；
- *  - [PAUSED]：非角色页/后台，或关闭了"生成期间保持动画"时的省电模式。
+ *  - [PAUSED]：非角色页/后台，或用户显式关闭了“生成期间保持动画”时的省电模式。
+ *
+ * 生成回复期间默认不限制帧率，不设 20fps 等额外上限。
  */
-internal enum class RenderMode { IDLE, GEN_FPS, PAUSED }
+internal enum class RenderMode { IDLE, PAUSED }
 
 /**
  * RC03 DS-05/DS-06：渲染模式的**纯决策**（无 Android 依赖，JVM 单测可驱动）。
  *
  * 优先级（从上到下，先命中先返回）：
  *  1. `pausedByUi`（不在角色页/后台）→ PAUSED（看不见就不渲染，即使正在说话/生成）；
- *  2. `speaking`（音频真正在播）→ IDLE（跟随「动画流畅度」设置，可无上限，**不锁 20fps**）；
- *  3. `generating && !renderPauseEnabled` → IDLE（调试 A/B：生成期间不降帧）；
- *  4. `generating && keepAnimatingDuringGeneration` → GEN_FPS(20)（decode 期间保动画）；
- *  5. `generating`（关闭了"生成期间保持动画"）→ PAUSED（老行为：把 CPU 全给 decode）；
- *  6. 其余 → IDLE。
+ *  2. `speaking`（音频真正在播）→ IDLE（跟随「动画流畅度」设置，可无上限）；
+ *  3. `generating && renderPauseEnabled && !keepAnimatingDuringGeneration` → PAUSED
+ *     （只有用户显式选择“生成期间暂停动画”才暂停，把 CPU 让给 decode）；
+ *  4. 其余（含 `generating && keepAnimatingDuringGeneration` 默认路径）→ IDLE，
+ *     即生成回复期间也跟随「动画流畅度」设置，**不额外限制帧率**。
  *
- * 时序：生成开始 `setGenerating(true)` → 20fps；首句真正开播 `setSpeaking(true)` →
- * IDLE（跟随设置）；一句播完 `setSpeaking(false)` 但仍在 decode → 回 20fps；
+ * 时序：生成开始 `setGenerating(true)` → 默认 IDLE（不降帧）；首句真正开播
+ * `setSpeaking(true)` → IDLE；一句播完 `setSpeaking(false)` 但仍在 decode → 仍为 IDLE；
  * 整轮结束 `setGenerating(false)` → IDLE。
  */
 internal fun renderModeFor(
@@ -2084,8 +2066,6 @@ internal fun renderModeFor(
 ): RenderMode = when {
     pausedByUi -> RenderMode.PAUSED
     speaking -> RenderMode.IDLE
-    generating && !renderPauseEnabled -> RenderMode.IDLE
-    generating && keepAnimatingDuringGeneration -> RenderMode.GEN_FPS
-    generating -> RenderMode.PAUSED
+    generating && renderPauseEnabled && !keepAnimatingDuringGeneration -> RenderMode.PAUSED
     else -> RenderMode.IDLE
 }

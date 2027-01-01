@@ -384,13 +384,11 @@ class VoiceFlowTest {
     // ------------------------------------------------------------------ 帧率
 
     /**
-     * RC03 DS-06/DS-05：生成期降帧与说话期跟随设置的时序。
-     *
-     * 修复点：`resumeRenderingForSpeech()` 以前调 `setGenerating(false)`，首句出声后
-     * 剩余 decode 不再回 20fps；现在只 `applyRenderMode()`，且 `speakSegment` 先
-     * `setSpeaking(true)` 再重算 → speaking 优先于 generating。
+     * RC04 修复：生成回复期间不再强制降到 20fps，默认始终跟随「动画流畅度」设置
+     * （包括无上限）。只有用户显式选择“生成期间暂停动画”才会 PAUSED；
+     * 说话期间 speaking 优先恢复 IDLE，保证口型/动作继续动。
      */
-    @Test fun renderModeKeepsSettingFpsWhileSpeakingAndReturnsTo20fpsDuringDecode() {
+    @Test fun renderModeNeverCapsFpsDuringGenerationByDefault() {
         fun mode(
             pausedByUi: Boolean = false,
             speaking: Boolean = false,
@@ -399,18 +397,20 @@ class VoiceFlowTest {
             keepAnimating: Boolean = true,
         ) = renderModeFor(pausedByUi, speaking, generating, renderPauseEnabled, keepAnimating)
 
-        // 生成开始、还没出声：20fps 降帧
-        assertEquals(RenderMode.GEN_FPS, mode(generating = true))
-        // 首句真正开播（speaking=true）：跟随设置（IDLE），不锁 20fps
+        // 生成开始、还没出声：跟随设置（IDLE），不额外限制帧率
+        assertEquals(RenderMode.IDLE, mode(generating = true))
+        // 首句真正开播（speaking=true）：仍跟随设置（IDLE）
         assertEquals(RenderMode.IDLE, mode(speaking = true, generating = true))
-        // 一句播完但仍在 decode：回 20fps
-        assertEquals(RenderMode.GEN_FPS, mode(speaking = false, generating = true))
+        // 一句播完但仍在 decode：仍跟随设置（IDLE），不回 20fps
+        assertEquals(RenderMode.IDLE, mode(speaking = false, generating = true))
         // 整轮结束：IDLE
         assertEquals(RenderMode.IDLE, mode())
         // 仅说话（greet / sayProactive / 语气词，未生成）：IDLE
         assertEquals(RenderMode.IDLE, mode(speaking = true))
-        // 老行为 / 调试 A/B
+        // 只有显式选择“生成期间暂停动画”才暂停；调试开关仍可关闭暂停
         assertEquals(RenderMode.PAUSED, mode(generating = true, keepAnimating = false))
+        assertEquals(RenderMode.IDLE, mode(generating = true, keepAnimating = false, speaking = true))
+        assertEquals(RenderMode.IDLE, mode(generating = true, keepAnimating = false, renderPauseEnabled = false))
         assertEquals(RenderMode.IDLE, mode(generating = true, renderPauseEnabled = false))
         // 非角色页 / 后台：永远暂停（即使正在说话/生成）
         assertEquals(RenderMode.PAUSED, mode(pausedByUi = true, speaking = true, generating = true))

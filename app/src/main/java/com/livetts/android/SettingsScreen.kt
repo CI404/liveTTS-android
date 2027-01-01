@@ -327,7 +327,7 @@ internal fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         TextButton(
-                            text = "保持动画（20fps）",
+                            text = "保持动画（跟随设置）",
                             colors = choiceColors(keepGenAnim, colors),
                             onClick = {
                                 keepGenAnim = true
@@ -347,7 +347,7 @@ internal fun SettingsScreen(
                     }
                     Text(
                         text = if (keepGenAnim) {
-                            "当前：保持动画 —— 生成期间角色降到约 20fps，人物一直在动"
+                            "当前：保持动画 —— 生成期间跟随「动画流畅度」设置，不额外限制帧率"
                         } else {
                             "当前：暂停动画 —— 生成期间画面定住，省 CPU、decode 更快"
                         },

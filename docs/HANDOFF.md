@@ -21,6 +21,8 @@
 - 独立复核：**DS-09-rc04 只读复审 A−**（15 行 13 对齐 / 2 部分 / 0 缺失 = 14/15 ≈ 93%；按 Joint-03 功能面约 90%；RC03：B 级 11.5/15 ≈ 77% / 约 70%）；B-1..B-16：闭环/基本闭环 11 项（B-1、2、3、5、6、7、8、9、10、12、13）、部分 3 项（B-4 真机、B-14 预取/后台释放、B-16 文档）、不属主仓已交付/未做 2 项（B-11 Joint-05 未合并、B-15 CX-04 未做）。**DS-07 RC04 独立验收：PASS**（独立构建 527/527、六时区、顺序/shuffle/逐类隔离、111 CASE 探针、verify-apk 22/22、Debug/Release 一致、升级兼容；详见 `DS-07-rc04.md`）；**DS-09-rc04 复审 A−**（13 对齐 / 2 部分 / 0 缺失 ≈93%，功能面约 90%）。
 - 设备：仅模拟器 AVD livetts_test（Android 13 / x86_64 / SwiftShader）release/debug 实测（Lead：首启 Onboarding 三步、首页 AI 标识/主动关怀问候/首次朗读提示、设置各新面板、隐私与协议中心、模式设置、对话页 AI 标识、最近对话；DS-10/DS-17：PMX/glTF/Spine/Live2D 渲染与 PMX 生命感）；**真机冒烟已完成（2027-01-01 晚，小米 24129PN74G / Android 17 / HyperOS 4.0.1）**：同签名覆盖安装保数据、隐私 v3 重同意/本地模式、Live2D/PMX 真实渲染、主动关怀问候与真实 TTS 合成播放日志、本地 GGUF 生成、最近对话持久化、假云端配置 Keystore 强杀恢复/清除；测后恢复原设置与用户角色。**听感、真实麦克风/连续语音续听、zh 卡真实 `.ms` 中文出声、真实云端/function calling/外部 API、通知/重复提醒触发、120FPS 真实帧率等仍未验**。详见 `docs/REAL_DEVICE_RC04.md`。
 
+- 追加修复（2027-01-01 晚）：**生成回复期间不再强制降到 20fps**。默认保持动画时跟随「动画流畅度」设置（含无上限）；仅用户显式选择「暂停动画」才 PAUSED。实现见 `ConversationController.renderModeFor/applyRenderMode`（移除 `GEN_FPS` 分支），设置文案与 `VoiceFlowTest` 已同步。
+
 ### 0.2 RC04 各线最终状态
 
 | 线 | 范围 | 状态 |
