@@ -82,3 +82,5 @@ docs/ui/shots/*.xml
 keystore/
 *.jks
 PASSWORD.txt
+
+delivery/
