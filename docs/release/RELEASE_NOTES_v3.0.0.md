@@ -10,12 +10,12 @@
 
 | 文件 | 大小 | SHA-256 |
 |---|---:|---|
-| `app-release.apk`（RC04 正式签名发布包；Release 资产文件名以发布页为准） | **241,531,460 B** | `5a7dfe1b6a49782d27b3e05bac33bae7104a269752ca4f1b805abb47258859dc` |
-| `app-debug.apk`（RC04 debug 包，debug 签名，**不可**覆盖正式包） | 247,417,354 B | `17a328e61f04c8823978d4d6d97a538e8bfd56881ae0fc14dfb0399b33e57603` |
+| `app-release.apk`（RC04 正式签名发布包；Release 资产文件名以发布页为准） | **241,531,460 B** | `dc77a52f8fdb126f4579c937713b7517962ba993de1937f639ff061ce32b4d44` |
+| `app-debug.apk`（RC04 debug 包，debug 签名，**不可**覆盖正式包） | 247,417,332 B | `2f9e5db137536ed199efcf4f3345b50d3e1332a0b80aa6d227e846de8156da48` |
 
 - GitHub Release: <https://github.com/CI404/liveTTS-android/releases/tag/v3.0.0-rc04>
 - 正式签名证书 SHA-256：`93472e06a46509b6762ff995ecdd008d3a81585859e26f54b1ee9b39fe436635`（与 v1.0.1 / v2.0.0 / v2.1.0 / v2.2.0 / v2.3.0 / 3.0.0 相同；apksigner verify Verifies，v2 单签名）；debug 证书 `17a803fd…fd0e`（≠ 正式）
-- 下载后请核对 Release 里的 `SHA256SUMS.txt`（162 B，两 APK）；源码包 `source.zip`（650 条目 = 541 文件 + 109 目录，`git -c core.autocrlf=false archive HEAD`；含 RC04 文档与真机记录）、`source.sha256`、`changes.patch`（13f53a3..HEAD，UTF-8 无 BOM，首 3 字节 `dif`）同列 Release 资产，其 SHA-256/大小以 Release 资产与 `source.sha256` 为准（源码包内含自身哈希会循环，故不在仓库文档内写死）。
+- 下载后请核对 Release 里的 `SHA256SUMS.txt`（97 B，仅 APK）；`source.zip`、`source.sha256`、`changes.patch` 为本地交付/审计材料，**不随 Release 上传**。
 - **源码包换行符（已修复）**：`source.zip` 使用 `git -c core.autocrlf=false archive HEAD` 生成，`app/src/main/assets/character/pmx-life.js` 为 LF 18,535 B；Windows 默认环境解包重建可复现 35 类 527 项全绿（旧默认 archive 的 CRLF 问题已关闭）。建议自行重建时同样用 `git -c core.autocrlf=false archive` 或直接解包。
 
 ## 摘要
@@ -156,11 +156,11 @@
 - **PC 单测**：**35 个测试类 / 527 项 / 0 失败 / 0 错误 / 0 跳过**（RC03 基线 22 类 298 项全部保留，未删测试/未降断言；新增 13 类 229 项：CharacterAssetTest 6、ZhTtsTest 10、CloudToolsTest 47、PrivacyConsentTest 17、LegalTextTest 9、MemoryExtractionTest 18、RecentChatTest 10、PersonaEditTest 10、BriefingOccasionsTest 8、ProactiveTest 37、ReminderRepeatTest 31、PmxLifeAssetTest 5、VoiceUxTest 21）。
 - **六时区**：UTC / Asia/Shanghai / America/Los_Angeles / Asia/Tokyo / Europe/London / Pacific/Auckland 每区 **35 类 527/527**（`-PlivettsTestTz=<Zone>` → `user.timezone` + `livetts.expectedTz`；`Rc03RuntimeTzTest` 自证）。
 - **Node/JS**：DS-06 三套（`test_scene_js` / `test_pmx_loop` / `test_probe_js`）对 RC04 资产 ALL PASS；DS-17 `test_pmx_life.mjs` 119/119；`check-avatars.cjs` GltfAdapter/SpineAdapter OK；`node --check` 通过。
-- **构建**：`gradlew.bat assembleRelease assembleDebug testDebugUnitTest -PlivettsSourceRoot=E:/liveTTS --console=plain` → **BUILD SUCCESSFUL in 22s**；`apksigner verify` Verifies（release v2 单签名，证书 `93472e06…6635`）；`zipalign -c -P 16 -v 4` Verification successful；aapt2 badging：versionCode 9 / 3.0.0 / minSdk 26 / targetSdk 36 / arm64-v8a+x86_64 / label LiveTTS；dex `classes2.dex` 含 `SOURCE_COMMIT=dda7fe55…`、`SOURCE_TREE_HASH=2bf48d1a…`。
-- **产物**：release `app-release.apk` 241,531,460 B `5a7dfe1b…59dc`；debug `app-debug.apk` 247,417,354 B `17a328e6…7603`；`source.zip` 121,615,785 B / 650 条目（541 文件 + 109 目录）`e27ea44b…fc08`；`changes.patch` 3,068,426 B / 102 文件 `7E5521A4…5F32`；`SHA256SUMS.txt` 162 B；`source.sha256` 77 B。相对 RC03 `7ce0584`：66 文件 +16977/-261；相对共同基线 `13f53a3`：102 文件 +26638/-734。
+ - **构建**：修复“生成期不降帧”后在代码提交 `32d2ce8bc3accbe529b2f802be76c436e415c418`（tree `c79c37968e82ad074ab90fff3b44f72cfbee97c8`）上重新构建 `assembleRelease assembleDebug testDebugUnitTest -PlivettsSourceRoot=E:/liveTTS --console=plain` → **BUILD SUCCESSFUL in 15s**；35 类 527 项全绿；release 241,531,460 B `dc77a52f…4d44`；debug 247,417,332 B `2f9e5db1…da48`；BuildConfig SOURCE_COMMIT=`32d2ce8b…c418` / SOURCE_TREE_HASH=`c79c3796…97c8`；版本/签名未变。
+ - **产物**：release `app-release.apk` 241,531,460 B `dc77a52f8fdb126f4579c937713b7517962ba993de1937f639ff061ce32b4d44`；debug `app-debug.apk` 247,417,332 B `2f9e5db137536ed199efcf4f3345b50d3e1332a0b80aa6d227e846de8156da48`；`source.zip`、`source.sha256`、`changes.patch` 为本地交付与审计材料，**不随 Release 上传**。相对 RC03 `7ce0584`：66 文件；相对共同基线 `13f53a3`：103 文件。
 - **APK 资产核对**：`assets/vits/tts/zh_dict.json` 1,406,199 B；`assets/character/pmx-life.js` 18,535 B；`style.css` 2,029 B；`pmx.html` 155,363 B；`scene.html` 1,039 B；`scene.js` 6,427 B；`engine.bundle.js` 1,755,273 B；`assets/legal/privacy.md` 17,816 B、`user-agreement.md` 6,226 B；`assets/web/app.js` 30,084 B；`web/lib/{live2dcubismcore.min.js 207,155, cubism4.min.js 119,922, pixi.min.js 456,133}`；`web/model_data.js` 10,565,841 B 与 `web/live2d/hk416/*`（构建期从 `-PlivettsSourceRoot` 同步的内置示例角色资产，不入仓库）。
 - **独立复核（DS-09-rc04，只读复审）**：对齐度 **A−**（15 行 13 对齐 / 2 部分 / 0 缺失 = 14/15 ≈ 93%；按主仓 Joint-03 功能面约 90%；B-1..B-16：闭环/基本闭环 11 项、部分 3 项、不属主仓已交付/未做 2 项）；独立核对 HEAD/tree/clean、delivery 三文件 SHA-256、dex 来源、35 套 527 项、source.zip 650 条目、changes.patch 102 文件、APK 资产清单；**未复跑 Gradle/六时区/模拟器/真机**。
-- **DS-07 式独立审计（`audit-rc04-0101`）**：日志已全绿、最终报告待 DS-07/Lead 发布。已见：独立 archive 构建 BUILD SUCCESSFUL；`verify-apk` **21/21 PASS**（APK/source/patch SHA、证书、zipalign 16KB、badging、dex SOURCE_COMMIT、source.zip 541 文件与冻结树 0 差异、changes.patch apply 后 0 差异）；APK 对比 release 187 条目一致（稳定 182 相同、3 个元数据差异）/debug 194（稳定 184 相同、1 个元数据差异）；RC04 探针全 PASS（AuthProbe 14/14、ZoneProbe 六区各 9/9、ImportProbe 7/7、Probe 5/5、SpaceStoreProbe 9/9、MigrationProbe 6/6、CloudProfileMigrationProbe 5/5、原版 Check/ZoneCheck/ImportCheck/Probe）；独立 JUnitCore 矩阵全绿（顺序/反序/shuffle 1/42/2027 各 527/0；cloud→v3 34/0、v3→cloud 34/0；v3-alone 26/0、cloud-alone 8/0；35 类逐类独立 JVM 0 失败；六区全量各 527/0 + 每区 35 类逐类独立 JVM 0 失败；`logs/matrix-rc04/summary.txt` 260 行 0 失败）；官方 `-PlivettsTestTz` Gradle 六区矩阵 六区全部 35 类 527/0（`RC03_TEST_JVM_TZ` 逐区自证）。**已发现**：`source.zip` 内 `pmx-life.js` 为 CRLF（18,898 B）→ Windows 默认 `core.autocrlf=true` 下从 archive 重建 `PmxLifeAssetTest` 2/5 失败（其余 33 类 525 项通过；用 `-c core.autocrlf=false` 归档或转回 LF 即与工作树一致；APK 内为 18,535 B 不受影响）。
+- **DS-07 RC04 独立验收：PASS**：独立构建 35 类 527 项全绿、六时区每区 527/527、顺序/反序/shuffle/逐类独立 JVM 全绿、111 CASE 探针全过、verify-apk 22/22、Debug/Release 稳定内容一致、升级兼容；`source.zip` 解包重建 527/527。详见 `DS-07-rc04.md`。
 - **模拟器 release 实测（Lead，AVD livetts_test）**：全新安装与 `install -r` 覆盖安装成功；冷启 TotalTime **418ms**（覆盖安装后 **392ms**）；logcat 无 `FATAL EXCEPTION` / `VerifyError` / `UnsatisfiedLinkError`；首启 Onboarding 三步 → 同意并继续 → 完成并进入 → 首页；首页常驻「AI 生成 · 内容由人工智能模型生成，仅供参考」、主动关怀问候气泡（含「AI 生成」标注）、首次朗读提示「以下内容由人工智能生成」、■ 停止朗读；设置页：联网智能面板（开关 + 展开设置，默认关闭）、主动关怀面板（主动问候·已开启 / 随机小事件·已开启 / 频率 / 久未互动 / 安静时段）、隐私与模式（隐私与协议·已同意版本 v3 / 模式设置 / 首次引导 / 首次播放 AI 语音提示·当前开启）、人格编辑、最近对话（陪伴空间→记忆→最近对话 0 轮 / 清空全部角色对话记录）；隐私与协议中心（隐私同意 / 协议全文 / 撤回同意 / 关于 LiveTTS）；模式设置页（当前本地模式 / 云端配置 / 选择模式）；对话页（当前模型·本地（未加载）+ AI 生成标识）；覆盖安装后设置页「主动问候·已开启」与主动关怀面板一致，无崩溃；截图 16 张（`rc03-reports/screenshots/rc04_*.png`：rc04_01..rc04_15 + rc04_02b）。
 - **模拟器 debug 实测（DS-10 / DS-17）**：见上文第 1、7 节与 `DEVICE_TEST_REPORT.md` §2.2/§2.3。
 - **真机冒烟已完成（2027-01-01 晚，小米 24129PN74G / Android 17 / HyperOS 4.0.1）**：同签名覆盖安装保数据、隐私 v3 重新同意/本地模式、Live2D/PMX 真实渲染、真实 TTS 合成与 AudioTrack 播放日志、本地 GGUF 生成、最近对话持久化、假云端配置 Keystore 强杀恢复后清除；测后恢复原设置与用户角色。详见 `docs/REAL_DEVICE_RC04.md`。**仍未验**：听感与爆音、真实麦克风/连续语音打断续听、zh 卡真实 `.ms` 中文出声、真实云端 HTTPS/function calling/外部 API、AlarmManager/通知/开机/时区广播、120FPS 真实帧率/耗电/温升、折叠/大字号/横屏/浅色、glTF/Spine 真机渲染、PMX 生命感自然度/长时性能、首次朗读提示实际出声、AI 标识大字号/横屏、有数据简报、最近对话清空点击流、小组件等。
@@ -194,10 +194,10 @@
 | 项 | 值 |
 |---|---|
 | RC04 冻结 HEAD / tree | `dda7fe55b0434c19fb920b5bbbd441ecfe8fbcbe` / `2bf48d1a3636ea694f988addae9c94bcdc90921b` |
-| RC04 `app-release.apk` | 241,531,460 B；SHA-256 `5a7dfe1b6a49782d27b3e05bac33bae7104a269752ca4f1b805abb47258859dc` |
-| RC04 `app-debug.apk` | 247,417,354 B；SHA-256 `17a328e61f04c8823978d4d6d97a538e8bfd56881ae0fc14dfb0399b33e57603` |
-| RC04 `source.zip` | 121,615,785 B；650 条目（541 文件 + 109 目录）；SHA-256 `e27ea44b72a08308204a6cc0d0f70b43d1af2bb33a2b307349c79c7f4100fc08` |
-| RC04 `changes.patch` | 3,068,426 B；102 文件；SHA-256 `7E5521A4CFFD868D69137EDD19C1A8D58D7935FB1242DA7A28BB467593965F32`（13f53a3 基线；UTF-8 无 BOM，首 3 字节 `dif`） |
+| RC04 `app-release.apk` | 241,531,460 B；SHA-256 `dc77a52f8fdb126f4579c937713b7517962ba993de1937f639ff061ce32b4d44` |
+| RC04 `app-debug.apk` | 247,417,332 B；SHA-256 `2f9e5db137536ed199efcf4f3345b50d3e1332a0b80aa6d227e846de8156da48` |
+| RC04 `source.zip`（本地，不上传） | 见本地交付 `delivery/source.sha256`；`git -c core.autocrlf=false archive HEAD`，651 条目（542 文件 + 109 目录） |
+| RC04 `changes.patch`（本地，不上传） | `13f53a3..HEAD`，103 文件，UTF-8 无 BOM（首 3 字节 `dif`）；哈希见本地交付 |
 | RC03 冻结值（对照） | HEAD `7ce05847247149b21d86d0f623afc20e3f69b6ab` / tree `f1daff40aab0116e8f964dfff781c18ddd76b5cd`；release 240,653,745 B `1dd45523…9083`；source.zip 120,754,032 B（615 条目）`e60d885e…22d3`；changes.patch 658,085 B（54 文件）`6fdef4e4…67dd0` |
 | 许可 | 根 `LICENSE` = Apache-2.0 官方原文（11,358 B，SHA-256 `CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30`，取自 <https://www.apache.org/licenses/LICENSE-2.0.txt>）；第三方组件/数据源/角色素材/模型权重不在本许可内，见 `THIRD_PARTY_NOTICES.md` |
 | 验证数据 | 35 类 527 项 0/0/0；六时区各 527/527；DS-09-rc04 只读复审 A−（14/15 ≈ 93%）；`audit-rc04-0101` 独立审计日志全绿、最终报告待 DS-07/Lead 发布（verify-apk 21/21 PASS、APK 对比稳定条目 0 差异、探针全 PASS、JUnitCore 矩阵全绿：顺序/反序/shuffle/隔离/六区各 527/0 + 逐类独立 JVM 0 失败；官方 Gradle 六区矩阵六区全部 527/0） |

@@ -5,7 +5,7 @@
 
 **当前版本：`3.0.0`（versionCode `9`）** · 包名 `com.livetts.android` · Android 8.0+（minSdk 26）· `arm64-v8a` + `x86_64` · 签名证书与旧版相同（可覆盖升级）。
 
-> **文档状态（2027-01-01，RC04 定稿）**：本 README 已更新为 **RC04 最终状态**（冻结 `dda7fe55b0434c19fb920b5bbbd441ecfe8fbcbe` / tree `2bf48d1a3636ea694f988addae9c94bcdc90921b`）。RC04 已补齐 DS-09 对齐审计的 P1 功能缺口（中文语音合成、云端联网工具、首次引导/隐私同意/法律页）与多项 P2（B1 记忆提取、最近对话、人设编辑、今日简报、主动关怀、提醒重复、PMX 生命感、连续语音续听、AI 标识/首次朗读提示），修复了用户反馈的 3D 模型不加载问题，并修复“生成回复期间仍强制降到 20fps”的问题（现在生成期间跟随「动画流畅度」设置，含无上限；仅用户显式选择「暂停动画」才暂停）；独立复审（DS-09-rc04）对齐度 **A−（15 行 13 对齐 / 2 部分 / 0 缺失 = 14/15 ≈ 93%；按主仓 Joint-03 功能面约 90%）**。**真机冒烟已完成（2027-01-01 晚，小米 24129PN74G / Android 17 / HyperOS 4.0.1）**：同签名覆盖安装保数据、隐私 v3 重同意/本地模式、Live2D 与 PMX 真实渲染、主动关怀问候与真实 TTS 合成播放日志、本地 GGUF 生成、最近对话持久化、假云端配置 Keystore 强杀恢复/清除；测后已恢复原设置与用户角色。**听感、真实麦克风/连续语音续听、zh 卡真实 `.ms` 中文出声、真实云端 function calling/外部 API、通知/重复提醒触发、120FPS 真实帧率等仍未验**。模拟器与真机证据、残余差异见 [真机验证记录](docs/REAL_DEVICE_RC04.md) 与下文。本文不宣称「与鸿蒙完全对齐」。
+> **文档状态（2027-01-01，RC04 定稿）**：本 README 已更新为 **RC04 最终状态**（冻结 `dda7fe55b0434c19fb920b5bbbd441ecfe8fbcbe` / tree `2bf48d1a3636ea694f988addae9c94bcdc90921b`）。最终修复提交 `32d2ce8bc3accbe529b2f802be76c436e415c418`（tree `c79c37968e82ad074ab90fff3b44f72cfbee97c8`，修复生成回复期间不降帧；APK 由该提交构建）。RC04 已补齐 DS-09 对齐审计的 P1 功能缺口（中文语音合成、云端联网工具、首次引导/隐私同意/法律页）与多项 P2（B1 记忆提取、最近对话、人设编辑、今日简报、主动关怀、提醒重复、PMX 生命感、连续语音续听、AI 标识/首次朗读提示），修复了用户反馈的 3D 模型不加载问题，并修复“生成回复期间仍强制降到 20fps”的问题（现在生成期间跟随「动画流畅度」设置，含无上限；仅用户显式选择「暂停动画」才暂停）；独立复审（DS-09-rc04）对齐度 **A−（15 行 13 对齐 / 2 部分 / 0 缺失 = 14/15 ≈ 93%；按主仓 Joint-03 功能面约 90%）**。**真机冒烟已完成（2027-01-01 晚，小米 24129PN74G / Android 17 / HyperOS 4.0.1）**：同签名覆盖安装保数据、隐私 v3 重同意/本地模式、Live2D 与 PMX 真实渲染、主动关怀问候与真实 TTS 合成播放日志、本地 GGUF 生成、最近对话持久化、假云端配置 Keystore 强杀恢复/清除；测后已恢复原设置与用户角色。**听感、真实麦克风/连续语音续听、zh 卡真实 `.ms` 中文出声、真实云端 function calling/外部 API、通知/重复提醒触发、120FPS 真实帧率等仍未验**。模拟器与真机证据、残余差异见 [真机验证记录](docs/REAL_DEVICE_RC04.md) 与下文。本文不宣称「与鸿蒙完全对齐」。
 > **本仓库不含任何角色资产、模型权重、语音模型与 Live2D Cubism Core**（详见[你需要自己准备](#你需要自己准备)与[许可](#许可)），clone 后需要自备资产才能构建出可用的 APK；构建产物含内置示例角色 HK416（Live2D）与内置语音合成模型（构建期从 `-PlivettsSourceRoot` 同步，非仓库内容）。
 
 ---
@@ -136,8 +136,8 @@ liveTTS-Android 把「端侧 AI 角色伴侣」搬到 Android：**对话、语�
 
 | 文件 | 大小 | SHA-256 |
 |---|---:|---|
-| `app-release.apk`（RC04 正式签名发布包；Release 资产文件名以发布页为准） | **241,531,460 B** | `5a7dfe1b6a49782d27b3e05bac33bae7104a269752ca4f1b805abb47258859dc` |
-| `app-debug.apk`（RC04 debug 包，debug 签名，**不可**覆盖正式包） | 247,417,354 B | `17a328e61f04c8823978d4d6d97a538e8bfd56881ae0fc14dfb0399b33e57603` |
+| `app-release.apk`（RC04 正式签名发布包；Release 资产文件名以发布页为准） | **241,531,460 B** | `dc77a52f8fdb126f4579c937713b7517962ba993de1937f639ff061ce32b4d44` |
+| `app-debug.apk`（RC04 debug 包，debug 签名，**不可**覆盖正式包） | 247,417,332 B | `2f9e5db137536ed199efcf4f3345b50d3e1332a0b80aa6d227e846de8156da48` |
 
 | 项 | 值 |
 |---|---|
@@ -146,11 +146,11 @@ liveTTS-Android 把「端侧 AI 角色伴侣」搬到 Android：**对话、语�
 | 签名证书 SHA-256 | `93472e06a46509b6762ff995ecdd008d3a81585859e26f54b1ee9b39fe436635`（apksigner verify Verifies，v2 单签名） |
 | 系统 / 架构 | Android 8.0+（minSdk 26）；`arm64-v8a` + `x86_64`（32 位-only 设备无法安装） |
 | RC04 冻结 | HEAD `dda7fe55b0434c19fb920b5bbbd441ecfe8fbcbe` / tree `2bf48d1a3636ea694f988addae9c94bcdc90921b` |
-| 校验文件 | Release 附 `SHA256SUMS.txt`（两 APK）；源码包 `source.zip`（121,615,785 B，650 条目，SHA-256 `e27ea44b…fc08`）、`source.sha256`、`changes.patch`（3,068,426 B，102 文件，SHA-256 `7E5521A4…5F32`，13f53a3..HEAD） |
+| 校验文件 | Release 附 `SHA256SUMS.txt`（APK 校验）；`source.zip`/`source.sha256`/`changes.patch` 为本地交付与审计材料，**不随 Release 上传**；源码包与补丁的哈希以本地交付 `delivery/` 为准 |
 
-- **同签名可覆盖升级**：与已发布 3.0.0 / RC03 同签名、同 versionCode 9、同包名/ABI/minSdk → 可直接覆盖安装并保留应用数据（RC04 模拟器 release 全新安装与 `install -r` 覆盖安装成功、覆盖后主动问候开关一致、无崩溃；**真机未验**）。
+- **同签名可覆盖升级**：与已发布 3.0.0 / RC03 同签名、同 versionCode 9、同包名/ABI/minSdk → 可直接覆盖安装并保留应用数据（RC04 模拟器 release 全新安装与 `install -r` 覆盖安装成功；**真机同签名覆盖安装 Success，firstInstallTime 保持 2026-12-12**）。
 - **不同签名必须卸载**：例如装过 debug 测试包（debug 证书 `17a803fd…fd0e`，与正式证书不同）或其它签名的包，系统会报「签名不一致 / 应用未安装」→ 需先卸载旧包再装正式包；**卸载会清应用私有数据**，请先备份角色卡/模型/记忆。
-- **源码包重建注意（EOL）**：`source.zip` 在 Windows 默认 `core.autocrlf=true` 下生成时，`app/src/main/assets/character/pmx-life.js` 等文本资产可能为 CRLF（`pmx-life.js` 在 `source.zip` 中为 18,898 B，工作树/git blob 为 18,535 B LF）；解包后直接重建可能触发 `PmxLifeAssetTest` 等按字节/锚点断言的失败（交付 release APK 在工作树 LF 上构建，APK 内 `pmx-life.js` 为 18,535 B，不受影响）。建议用 `git -c core.autocrlf=false archive` 重新归档，或在解包后将文本资产转回 LF 再构建。
+- **源码包换行符（已修复）**：本地 `source.zip` 使用 `git -c core.autocrlf=false archive HEAD` 生成（不随 Release 上传），`pmx-life.js` 为 LF 18,535 B；Windows 默认环境解包重建可复现 35 类 527 项全绿。
 
 ## 你需要自己准备
 
@@ -265,9 +265,9 @@ $env:JAVA_HOME = '<JDK 21>'
   `93472e06a46509b6762ff995ecdd008d3a81585859e26f54b1ee9b39fe436635`（v1.0.1 / v2.0.0 / v2.1.0 / v2.2.0 / v2.3.0 / 3.0.0 相同）。
   若手机上装过 debug 测试包（debug 证书 `17a803fd…fd0e`）或其它签名的包，系统会报「签名不一致 / 应用未安装」：
   需先卸载旧包再装正式包（卸载会清应用私有数据，请先备份角色卡/模型/记忆）。
-- **从已发布 3.0.0 / RC03 升级**：同签名、同 versionCode 9、同包名/ABI/minSdk → 可直接覆盖安装并保留数据（RC04 模拟器 release 全新安装与 `install -r` 覆盖安装成功；**真机未验**）。
+- **从已发布 3.0.0 / RC03 升级**：同签名、同 versionCode 9、同包名/ABI/minSdk → 可直接覆盖安装并保留数据（模拟器验证；**真机同签名覆盖安装 Success 且 firstInstallTime 不变**）。
 - **设备架构**：APK 只含 `arm64-v8a` 与 `x86_64` 原生库，32 位-only 设备无法安装。
-- **下载完整性**：RC04 release APK 241,531,460 B（约 230 MB）；下载后核对 Release 里的 `SHA256SUMS.txt`（RC04：release `5a7dfe1b…59dc`、debug `17a328e6…7603`）。下载中断会「解析软件包时出现问题」。
+- **下载完整性**：RC04 release APK 241,531,460 B（约 230 MB）；下载后核对 Release 里的 `SHA256SUMS.txt`（RC04：release `dc77a52f…4d44`、debug `2f9e5db1…da48`）。下载中断会「解析软件包时出现问题」。
 - **允许安装未知来源**：用系统浏览器下载后，在「安装未知应用」里允许浏览器/文件管理器安装。
 - **「解析软件包时出现问题。(33) packageInfo is null」**（安装包扫描后报错）：这是系统安装器**解析 APK 失败**，不是应用崩溃。
   - 先核对下载文件大小与 SHA-256：以 Release 附带的 `SHA256SUMS.txt` 为准；若大小不对 → 下载不完整，换稳定网络 / 用电脑下载后传到手机，再核对 `SHA256SUMS.txt`；

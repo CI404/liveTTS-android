@@ -85,3 +85,13 @@
 ## 10. 结论
 
 RC04 release APK 在小米 Android 17 真机上完成**同签名覆盖安装保数据**、首启隐私 v3 重新同意、Live2D/PMX 真实渲染、主动关怀问候与真实 TTS 合成播放日志、本地 GGUF 生成、最近对话持久化、假云端配置 AndroidKeyStore 保存/强杀恢复/清除，以及测试后原设置与用户数据恢复。上述项目为真机冒烟通过；**不构成听感、真实云端、真实语音交互、通知/提醒触发或全面对齐的验收通过**。残余见第 9 节；正式发布说明需如实保留这些未验项。
+
+
+## 11. 追加修复：生成回复期间不限制帧率（2027-01-01 晚）
+
+- 用户反馈：生成回复时仍强制降到 20fps。根因：`ConversationController` 的 `RenderMode.GEN_FPS = 20`；现移除该分支：`renderModeFor` 在生成中默认返回 `IDLE`（跟随「动画流畅度」设置，含无上限），只有用户显式选择「暂停动画」且 `renderPauseEnabled` 时才 `PAUSED`；`speaking` 仍优先返回 `IDLE` 保证口型/动作。
+- 设置页文案：`保持动画（跟随设置）`；说明改为「待机、生成与说话时跟随屏幕刷新率（无上限）／$fps fps；生成回复期间不额外限制帧率」。真机截图 `rc04_dev_33_fps_settings_new.png` 确认新文案与 `● 无上限`。
+- 单测：`VoiceFlowTest.renderModeNeverCapsFpsDuringGenerationByDefault` 断言生成中/说话中/首句后剩余 decode 均为 `IDLE`，只有显式暂停才 `PAUSED`；重跑 **35 类 527 项 0 失败/0 错误/0 跳过**（`BUILD SUCCESSFUL in 15s`）。
+- 新 APK：241,531,460 B，SHA-256 `dc77a52f8fdb126f4579c937713b7517962ba993de1937f639ff061ce32b4d44`（代码提交 `32d2ce8bc3accbe529b2f802be76c436e415c418` / tree `c79c37968e82ad074ab90fff3b44f72cfbee97c8`，BuildConfig 来源一致，正式签名未变）。真机同签名覆盖安装 Success，`firstInstallTime` 仍为 2026-12-12 05:23:10，`lastUpdateTime` 2027-01-01 22:41:20；冷启 TotalTime 116ms，`active card at boot: builtin`（HK416），`READY in 564 ms`，无 FATAL。
+- 真机实际生成：首页输入 `hello` 发送后，logcat：`LlamaJni: generate done: prefill=7579ms decode=164ms/token first=7588ms n=11 prompt=303 reuse=263 total=9236ms rss=2833MB`、`LivettsLlm: first token in 7641 ms`、`LivettsWire: speak seg ... samples=26112 audio=1.18421768707483s`；从清空 logcat 到生成结束未出现 `render mode=GEN_FPS` 或 `setTargetFps(20)`（默认 IDLE，不触发降帧）；日志中的 `renderPause=true` 是 LLM system prompt 的标识字段，不是 WebView 渲染暂停。
+- 局限与说明：未测真实 GPU 帧率数值（无 `fpsNow`/LIPTRACE 采集）；本轮在 HK416 用户卡新增 1 轮 `hello` 对话（未删除用户数据）；Gboard 已切回「拼音」并收起键盘，active card/无上限/仅离线/本地模式保持原状态。
