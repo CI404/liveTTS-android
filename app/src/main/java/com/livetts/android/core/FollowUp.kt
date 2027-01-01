@@ -36,6 +36,18 @@ object FollowUp {
     const val QUIET_END = "07:00"
     const val DEFAULT_COOLDOWN_MS = 30L * 60_000L
     const val MAX_PER_DAY = 2
+    /**
+     * 内置角色（未导入角色卡时的 HK416）的稳定角色标识：与 [Companion.cardKey] 的 `.builtin`
+     * 约定一致。跟进授权必须绑定非空 cardId，而 `CardStore.activeId()` 在内置角色下返回 null；
+     * RC03 集成实测：全新安装点「请角色跟进」只提示「请先选择角色」，B3 在内置角色上无法授权。
+     * 这里给「跟进授权」链路补一个稳定 id，不改 `CardStore.activeId()` 本身语义。
+     */
+    const val BUILTIN_CARD_ID = ".builtin"
+
+    /** 跟进授权用的角色 id：导入卡用卡 id，内置角色（activeId==null）用 [BUILTIN_CARD_ID]。 */
+    @JvmStatic
+    fun cardKey(activeId: String?): String = activeId ?: BUILTIN_CARD_ID
+
     const val SOURCE = "来自任务跟进"
     const val CONFIRM_TEXT =
         "允许当前角色在稍后提醒/跟进这条任务？可随时撤销（仅保存在本机，不随导入导出迁移）。"

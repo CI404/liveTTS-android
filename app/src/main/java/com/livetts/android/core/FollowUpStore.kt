@@ -130,6 +130,18 @@ internal class FollowUpStorage(ctx: Context) : FollowUp.Store {
 internal object FollowUpCoordinator {
     private val main = Handler(Looper.getMainLooper())
 
+    /**
+     * 内置角色（未导入角色卡时的 HK416）的稳定角色标识：与 [Companion.cardKey] 的
+     * `.builtin` 约定一致。跟进授权必须绑定一个非空 cardId，而 [CardStore.activeId]
+     * 在内置角色下返回 null（RC03 集成实测：全新安装点「请角色跟进」只提示「请先选择角色」，
+     * B3 在内置角色上无法授权）。这里只给「跟进授权」这一条链路补稳定 id，不改
+     * [CardStore.activeId] 本身的语义（对话/记忆/人格仍按 null=内置 处理）。
+     */
+    const val BUILTIN_CARD_ID = FollowUp.BUILTIN_CARD_ID
+
+    /** 当前角色用于跟进授权的稳定 id：导入卡用卡 id，内置角色用 [BUILTIN_CARD_ID]。 */
+    fun activeCardKey(ctx: Context): String = FollowUp.cardKey(CardStore.activeId(ctx))
+
     fun engine(ctx: Context): FollowUp.Engine {
         val store = FollowUpStorage(ctx)
         return FollowUp.Engine(
@@ -197,7 +209,7 @@ internal object FollowUpCoordinator {
                         // 授权保留供下次前台检查再触发（audit 缺陷 #4/#5）。
                         onDelivered = {
                             val current = FollowUp.State(
-                                activeCardId = CardStore.activeId(appCtx),
+                                activeCardId = activeCardKey(appCtx),
                                 foreground = ConversationController.proactiveVisible(),
                             )
                             val consumed = engine.markShown(auth.grantId, auth.taskId, auth.cardId, current)

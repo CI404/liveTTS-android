@@ -44,6 +44,8 @@ internal fun CompanionPanel() {
     val ctx = LocalContext.current
     val activeId = CardStore.activeId(ctx)
     val card = remember(activeId) { CardStore.active(ctx) }
+    // 跟进授权绑定稳定角色 id：内置角色（activeId==null）用 .builtin（与 FollowUpCoordinator 一致）
+    val authCardId = activeId ?: FollowUpCoordinator.BUILTIN_CARD_ID
     val id = card?.id
     var greet by remember { mutableStateOf(Assistant.greetings(ctx,id)) }
     var turnMood by remember { mutableStateOf(ConversationController.turnMoodEnabled) }
@@ -55,13 +57,13 @@ internal fun CompanionPanel() {
     LaunchedEffect(activeId) {
         authCount = withContext(Dispatchers.IO) {
             FollowUpCoordinator.authorizations(ctx)
-                .count { it.cardId == activeId && !it.dismissed && it.lastTriggeredAt <= 0L }
+                .count { it.cardId == authCardId && !it.dismissed && it.lastTriggeredAt <= 0L }
         }
     }
     LaunchedEffect(showAuths, activeId) {
         if (showAuths) authRows = withContext(Dispatchers.IO) {
             FollowUpCoordinator.authorizations(ctx)
-                .filter { it.cardId == activeId && !it.dismissed && it.lastTriggeredAt <= 0L }
+                .filter { it.cardId == authCardId && !it.dismissed && it.lastTriggeredAt <= 0L }
         }
     }
     var edit by remember { mutableStateOf(false) }

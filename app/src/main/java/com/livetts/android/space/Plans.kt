@@ -41,7 +41,7 @@ import com.livetts.android.core.FollowUpCoordinator
     fun refreshAuths() {
         scope.launch {
             authorizedIds = withContext(Dispatchers.IO) {
-                val cardId = CardStore.activeId(ctx)
+                val cardId = FollowUpCoordinator.activeCardKey(ctx)
                 // 只显示**当前角色**的有效授权：同一 taskId 可能授权给过别的角色
                 // （例如 B 有授权、当前是 A），不能把它显示成当前角色「已授权」。
                 // 已消耗（dismissed/lastTriggeredAt>0）的一次性授权也不算「授权中」。
@@ -155,11 +155,10 @@ import com.livetts.android.core.FollowUpCoordinator
             dismissButton={Pill("取消"){editing=null}})
     }
     followUpTarget?.let { x ->
-        val cardName=CardStore.active(ctx)?.name ?: "当前角色"
+        val cardName=CardStore.active(ctx)?.name ?: "内置 HK416"
         Confirm("请「$cardName」跟进？",FollowUp.CONFIRM_TEXT,{followUpTarget=null}) {
             followUpTarget=null
-            val cardId=CardStore.activeId(ctx)
-            if(cardId==null) { ctx.tip("请先选择角色"); return@Confirm }
+            val cardId=FollowUpCoordinator.activeCardKey(ctx)
             if(FollowUp.isSensitive(x.title)) {
                 ctx.tip("含敏感信息的待办不能开启跟进")
                 return@Confirm

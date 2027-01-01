@@ -288,7 +288,8 @@ class MainActivity : ComponentActivity() {
                         }
                         // 状态每次检查都实时重读（audit DS-03：切页后不得读过期快照）
                         val state = FollowUp.State(
-                            activeCardId = CardStore.activeId(appCtx),
+                            // 内置角色（activeId==null）用稳定 id ".builtin"，B3 才可在内置角色上授权/触发
+                            activeCardId = FollowUpCoordinator.activeCardKey(appCtx),
                             foreground = true,
                             busy = ConversationController.busy || ConversationController.voiceBusy,
                             speaking = ConversationController.voiceBusy,
