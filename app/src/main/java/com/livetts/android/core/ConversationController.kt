@@ -500,12 +500,29 @@ object ConversationController {
         turnMood.clear()
     }
 
+    /** 输入框有未发送草稿（B3 canOffer 门：用户正在输入时不插话）。 */
+    @Volatile var composerDrafting: Boolean = false
+    /** 正在切卡/重建渲染（B3 canOffer 门：避免跨角色误触发）。 */
+    @Volatile var switchingCard: Boolean = false
+
     /**
      * B3 角色主动跟进任务的真实发声入口：不进 LLM、不生成，直接气泡 + 朗读，
      * 并在中文气泡/状态行明确标识「来自任务跟进」。
+     *
+     * AND-V3-004：朗读文本按角色语种选择——中文卡（CardVoice zh 链路可读）读中文，
+     * 日语声线读日语；日语内容为空且声线是日语时只上屏气泡、跳过朗读（日语 G2P
+     * 无对应中文音素，硬读等于无声），绝不把空串送进合成链。
+     *
+     * @return 气泡是否真正上屏（sink 缺席 = false，调用方保留一次性授权下次再试）。
      */
-    fun sayProactive(context: Context, zh: String, jp: String = "", source: String = "来自任务跟进") {
-        if (zh.isBlank() && jp.isBlank()) return
+    fun sayProactive(
+        context: Context,
+        zh: String,
+        jp: String = "",
+        source: String = "来自任务跟进",
+        onDelivered: (() -> Unit)? = null,
+    ): Boolean {
+        if (zh.isBlank() && jp.isBlank()) return false
         val body = if (zh.isBlank()) jp else zh
         val appCtx = context.applicationContext
         // 气泡与状态立刻上屏；朗读/等待必须在 convo 线程，避免阻塞主线程（ANR）
@@ -515,11 +532,18 @@ object ConversationController {
             val token = turnMood.beginTurn()
             activeMoodToken = token
             turnMood.onFinalMood(token, TurnMood.moodFor(body), TurnMood.motionFor(body))
-            Voice.speak(appCtx, jp)
-            Voice.awaitIdle(20_000)
+            val speech = TurnMood.speechTextFor(CardStore.active(context)?.language, zh, jp)
+            if (speech.isNotBlank()) {
+                Voice.speak(appCtx, speech)
+                Voice.awaitIdle(20_000)
+            }
             turnMood.finishTurn(token)
-            main.post { setStage("") }
+            main.post {
+                setStage("")
+                onDelivered?.let { cb -> runCatching { cb() } }
+            }
         }
+        return true
     }
 
     private val convo = Executors.newSingleThreadExecutor { runnable ->

@@ -30,8 +30,9 @@ object FollowUp {
     /** 敏感待办禁止跟进（与 Joint-02 `isSensitiveText` 同级保护）。 */
     @JvmStatic
     fun isSensitive(text: String): Boolean =
-        Regex("密码|口令|身份证|银行卡|账号|验证码|密钥|token|secret|private", RegexOption.IGNORE_CASE)
-            .containsMatchIn(text)
+        // 委托统一敏感信息过滤器（space.Facts.privateText）：NFKC 归一 + 繁简体 + 全角 +
+        // 分隔符/零宽字符 + leet + 中英文敏感词（password/API Key/驗證碼/密碼 等全覆盖）。
+        com.livetts.android.space.Facts.privateText(text)
 
     /** 一任务一条授权；title+due 是内容签名，编辑或延期后旧授权失效。 */
     data class Authorization(
@@ -47,7 +48,7 @@ object FollowUp {
     data class Task(val id: String, val title: String, val due: Long, val done: Boolean, val note: Boolean = false)
 
     /** 触发时的 authoritative 状态，缺项一律拒绝（不靠猜测）。 */
-    data class State(
+    data class State @JvmOverloads constructor(
         val activeCardId: String?,
         val foreground: Boolean = true,
         val busy: Boolean = false,
@@ -56,6 +57,12 @@ object FollowUp {
         val focus: Boolean = false,
         val panel: Boolean = false,
         val sessionId: Long = 0L,
+        /** 输入框有未发送草稿（对齐鸿蒙 canOffer：输入中不插话）。 */
+        val drafting: Boolean = false,
+        /** 本地模型加载中（推理占满 CPU）。 */
+        val modelLoading: Boolean = false,
+        /** 正在切卡/重建渲染（避免跨角色误触发）。 */
+        val switchingCard: Boolean = false,
     )
 
     sealed class Decision {
@@ -151,8 +158,11 @@ object FollowUp {
             if (state.busy) return Decision.Skip("busy")
             if (state.speaking) return Decision.Skip("speaking")
             if (state.recording) return Decision.Skip("recording")
-            if (state.focus) return Decision.Skip("focus")
-            if (state.panel) return Decision.Skip("panel")
+        if (state.focus) return Decision.Skip("focus")
+        if (state.panel) return Decision.Skip("panel")
+        if (state.drafting) return Decision.Skip("drafting")
+        if (state.modelLoading) return Decision.Skip("model_loading")
+        if (state.switchingCard) return Decision.Skip("switching_card")
             if (isQuiet(minuteOfDay(now))) return Decision.Skip("quiet")
             val day = dayKey(now)
             if (store.todayCount(day) >= maxPerDay) return Decision.Skip("daily_cap")

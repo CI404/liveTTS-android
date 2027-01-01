@@ -9,6 +9,8 @@ import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.Instant
+import java.time.ZoneId
 
 /**
  * B3 本机私有存储：授权只写 [FollowUp.FILE_NAME]（filesDir，不参与备份/导入导出），
@@ -118,7 +120,9 @@ internal object FollowUpCoordinator {
             store = store,
             clock = { System.currentTimeMillis() },
             minuteOfDay = { LocalDateTime.now().let { it.hour * 60 + it.minute } },
-            dayKey = { LocalDate.now().toString() },
+            // ★ 必须用传入的时间戳换算本地日期：忽略时间戳会让「明天到期」的任务
+            //   在今天就被判定为到期而提前触发（audit Check.java 复现）。
+            dayKey = { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().toString() },
             cooldownMs = store.cooldownMinutes() * 60_000L,
         )
     }
@@ -154,12 +158,14 @@ internal object FollowUpCoordinator {
         val engine = engine(ctx)
         when (val decision = engine.evaluate(tasks, state)) {
             is FollowUp.Decision.Trigger -> {
-                engine.markShown(decision.auth.taskId)
                 main.post {
                     ConversationController.sayProactive(
                         ctx.applicationContext,
                         decision.text,
                         source = FollowUp.SOURCE,
+                        // 一次性授权在提醒真正上屏并朗读完成后才消耗；未上屏则保留，
+                        // 下次前台检查再试（audit 缺陷 #5）。
+                        onDelivered = { engine.markShown(decision.auth.taskId) },
                     )
                 }
             }

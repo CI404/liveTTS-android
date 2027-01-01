@@ -66,6 +66,8 @@ object CardStore {
         val live2dEntry: String? = null,
         val avatarType: String? = null,
         val voice: File? = null,
+        /** 角色语言（`manifest.json` 根级 `language`，`zh`/`ja`）；缺省按日语声线处理。 */
+        val language: String? = null,
     ) {
         val isImportedOnDisk: Boolean get() = dir.isDirectory
     }
@@ -137,6 +139,7 @@ object CardStore {
                 dir = dir,
                 voice = info.voicePath?.let { File(dir, it) }?.takeIf { File(it, "meta.json").isFile },
                 avatarType = info.avatarType?.takeIf { info.avatarPath != null && File(dir, info.avatarPath).isFile },
+                language = info.language,
                 linesFile = info.linesPath?.let { File(dir, it) }?.takeIf { it.isFile },
                 live2dEntry = bound?.let { ".bound/$it" } ?: info.live2dPath?.let { File(dir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
                 personaFile = info.personaPath?.let { File(dir, it) }?.takeIf { it.isFile },
@@ -327,6 +330,9 @@ object CardStore {
                         linesFile = info.linesPath?.let { File(finalDir, it) }?.takeIf { it.isFile },
                         live2dEntry = info.live2dPath?.let { File(finalDir, it) }?.takeIf { it.isFile }?.let { info.live2dPath },
                         personaFile = info.personaPath?.let { File(finalDir, it) }?.takeIf { it.isFile },
+                        avatarType = info.avatarType?.takeIf { info.avatarPath != null && File(finalDir, info.avatarPath).isFile },
+                        voice = info.voicePath?.let { File(finalDir, it) }?.takeIf { File(it, "meta.json").isFile },
+                        language = info.language,
                     )
                     Log.i(
                         TAG,
@@ -379,6 +385,7 @@ object CardStore {
         val live2dPath: String?,
         val avatarType: String?,
         val avatarPath: String?,
+        val language: String?,
         val voicePath: String?,
     )
 
@@ -415,6 +422,8 @@ object CardStore {
             avatarType = type,
             avatarPath = path(anim?.optString("model")?.ifBlank { anim.optString("entry") }),
             voicePath = path(voice?.optString("dir", "vits")),
+            language = root.optString("language", "").ifBlank { null }?.lowercase()
+                ?.takeIf { it == "zh" || it == "ja" },
             id = id,
             name = name,
             subtitle = root.optString("subtitle", ""),

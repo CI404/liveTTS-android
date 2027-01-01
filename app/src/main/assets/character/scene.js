@@ -20,7 +20,9 @@
   const folder = model.substring(0,model.lastIndexOf('/')+1);
   const paths = await read('__images__');
   // 帧率：?fps=0 = 无上限（跟随屏幕刷新率，帧循环不节流）；未传 = 30。
-  var fpsParam = Number(params.get('fps'));
+  // Number(null) === 0：未传 fps 参数时绝不能落入「无上限」，必须走默认 30。
+  var fpsRaw = params.get('fps');
+  var fpsParam = (fpsRaw === null || fpsRaw === '') ? NaN : Number(fpsRaw);
   window.androidFps = isNaN(fpsParam) ? 30 : fpsParam;
   window.__probe = {setTargetFps(n) { n = n|0; window.androidFps = (n > 0) ? n : 0; }};
   const pause = b => {window.androidPaused = b;};

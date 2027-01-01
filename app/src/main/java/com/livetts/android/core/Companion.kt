@@ -33,14 +33,14 @@ internal object Companion {
             .filter { Facts.valid(it) && Facts.safeKey("other",it) }.map { Fact(it) }
     }
     @Synchronized fun update(ctx:Context,id:String?,rows:List<Fact>,backup:Boolean=false,undo:Boolean=false) {
-        val rejected=Facts.lastExternalRejection
-        Facts.clearExternalRejection()
-        if(rejected!=null && rows.any { it.source=="import" }) {
-            lastFactsError=rejected
-            throw IllegalStateException(rejected)
-        }
         val before=facts(ctx,id)
-        val raw=Facts.encode(cardKey(id),rows)
+        // 行级校验即提交校验：敏感信息或不合规键在写盘前直接失败，原有数据零覆盖
+        val raw=try {
+            Facts.encode(cardKey(id),rows)
+        } catch(e:IllegalArgumentException) {
+            lastFactsError=e.message ?: "记忆包含敏感信息或格式不合规，未保存"
+            throw IllegalStateException(lastFactsError!!, e)
+        }
         Facts.decode(cardKey(id),raw,false)
         val p=prefs(ctx,id)
         val existing=p.getString("facts",null)
@@ -62,8 +62,9 @@ internal object Companion {
     }
     @Synchronized fun updateIfCurrent(ctx:Context,id:String?,expected:List<Fact>,next:List<Fact>):Boolean {
         val current=facts(ctx,id)
-        // 记忆文件损坏时不通过「空列表等于预期」的路径覆盖原有数据
-        if(lastFactsError!=null) return false
+        // 记忆文件损坏（有内容但读不出条目）时不通过「空列表等于预期」的路径覆盖原有数据；
+        // 其余情况下按内容一致性判断（不同操作抛出的错误不应让后续保存永久失败）
+        if(prefs(ctx,id).contains("facts") && current.isEmpty()) return false
         if(current!=expected && (prefs(ctx,id).contains("facts") || current.map{it.text}!=expected.map{it.text})) return false
         update(ctx,id,next)
         return true

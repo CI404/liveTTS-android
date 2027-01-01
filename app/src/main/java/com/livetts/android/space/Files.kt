@@ -88,7 +88,8 @@ import java.io.*
         } else {
             val next=Book.decode(raw)
             preview="将用文件中的 ${next.size} 条记录替换计划和笔记，保留计时与照片。"
-            commit={store.save(next,!undo,undo);refresh()}
+            commit={store.save(next,!undo,undo);
+                com.livetts.android.core.FollowUpCoordinator.syncWithRows(ctx,next);refresh()}
         }
     }
     val load=rememberLauncherForActivityResult(OpenDocument()) {uri->

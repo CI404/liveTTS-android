@@ -16,6 +16,11 @@ package com.livetts.android.core
  * 时会安全降级为 no-op。
  */
 object TurnMood {
+    /** 按角色语种选择朗读文本（纯函数）：zh 卡读中文，其余读日语，日语为空则不朗读。 */
+    fun speechTextFor(language: String?, zh: String, jp: String): String = when (language ?: "ja") {
+        "zh" -> zh.ifBlank { jp }
+        else -> jp
+    }
     const val DEFAULT_MOOD = "neutral"
     const val FADE_IN_MS = 200L
     const val FADE_OUT_MS = 600L

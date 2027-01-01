@@ -76,6 +76,8 @@ internal fun CharacterOverlay(
     val colors = MiuixTheme.colorScheme
     val context = LocalContext.current
     var draft by rememberSaveable { mutableStateOf("") }
+    // B3 canOffer 门：输入框有未发送草稿时角色不插话
+    LaunchedEffect(draft) { ConversationController.composerDrafting = draft.isNotBlank() }
 
     // ---------------- 语音输入（端侧识别，A12 最后一棒）----------------
     // 设计：**点按开始 / 再点结束**（不用长按）。角色页长按已经是"互动"，再用长按会冲突。

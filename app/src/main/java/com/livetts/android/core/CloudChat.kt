@@ -61,35 +61,50 @@ internal object CloudChat {
         return profile(url,model,old.token)
     }
     @Synchronized fun restore(ctx:android.content.Context) {
-        if(restored) return
+        // Keystore 暂时不可用（设备锁定策略/瞬时故障）时允许下次启动重试恢复；
+        // 只有确认密文损坏才清理。audit DS-06：不可误删仍可恢复的配置。
+        if(restored && !keystoreUnavailable) return
         try {
             restoreFrom(CloudProfile(ctx).backend)
         } catch(_:Exception) {
-            // Keystore 不可用 / 密钥损坏 / 密文被篡改：删掉不可读密文，安全回退本地，
-            // 不明文保存密钥、不发起任何网络请求、不崩溃。
             runCatching { CloudProfile(ctx).clearQuietly() }
-            failed=true
-            session=null
-            profiles=null
-            saved=false
-            restored=true
+            markCloudFailed()
         }
     }
-    /** 真实恢复逻辑（与单测共用）：任何读取/解密异常都安全回退本地并清理不可读密文。 */
+    /** 真实恢复逻辑（与单测共用）：密文损坏清理回退；Keystore 暂时不可用保留密文待重试。 */
     @Synchronized internal fun restoreFrom(store:CloudProfileStore) {
-        if(restored) return
+        if(restored && !keystoreUnavailable) return
         try {
             val p=store.read()
             profiles=p?.let { Profiles(it.activeId,it.profiles) }
             session=p?.active()
             saved=enabled
-        } catch(_:Exception) {
+            keystoreUnavailable=false
+        } catch(e:javax.crypto.AEADBadTagException) {
+            // 密文被篡改或密钥已永久更换：不可恢复 → 清理后回退本地
             runCatching { store.clear() }
-            failed=true
-            session=null
-            profiles=null
-            saved=false
+            markCloudFailed()
+        } catch(e:org.json.JSONException) {
+            // 解密成功但内容损坏：同样不可恢复
+            runCatching { store.clear() }
+            markCloudFailed()
+        } catch(e:Exception) {
+            // Keystore 暂时不可用：保留密文，安全回退本地，下次启动再尝试恢复
+            keystoreUnavailable=true
+            markCloudFailed()
         }
+        restored=true
+    }
+
+    /** Keystore 暂时不可用标记：true 时 restore 允许重试（不清掉仍可恢复的配置）。 */
+    @Volatile var keystoreUnavailable: Boolean = false
+        private set
+
+    private fun markCloudFailed() {
+        failed=true
+        session=null
+        profiles=null
+        saved=false
         restored=true
     }
     @Synchronized fun connect(ctx:android.content.Context,url:String,model:String,key:String,keep:Boolean,reuse:Boolean) {
@@ -158,6 +173,7 @@ internal object CloudChat {
         restored = false
         saved = false
         failed = false
+        keystoreUnavailable = false
     }
 
     fun parse(reader: BufferedReader, stream: Boolean, partial: (String) -> Unit): String {

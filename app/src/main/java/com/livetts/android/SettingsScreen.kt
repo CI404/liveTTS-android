@@ -151,11 +151,14 @@ internal fun SettingsScreen(
             cardStatus = "请等当前操作完成后再切换角色"
             return
         }
-        val applied = if (card == null) {
-            CardStore.switchToBuiltin(context); null
-        } else {
-            CardStore.switchTo(context, card)
-        }
+        ConversationController.switchingCard = true
+        val applied = try {
+            if (card == null) {
+                CardStore.switchToBuiltin(context); null
+            } else {
+                CardStore.switchTo(context, card)
+            }
+        } finally { ConversationController.switchingCard = false }
         // 切卡：清除上一轮对话情绪与待恢复任务
         ConversationController.onCardChanged()
         onSelected(applied)

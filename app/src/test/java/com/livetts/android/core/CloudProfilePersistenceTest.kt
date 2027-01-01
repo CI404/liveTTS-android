@@ -156,8 +156,10 @@ class CloudProfilePersistenceTest {
             override fun onPartial(text: String) = Unit
             override fun onDone(result: LlmSession.GenerateResult) = Unit
         }))
-        assertFalse("不可读密文必须清理", file.exists())
+        // Keystore 暂时不可用 ≠ 密文损坏：保留密文（下次启动可恢复），且密文仍加密
+        assertTrue("可恢复的配置不得误删", file.exists())
         assertFalse(runCatching { String(file.readBytes()) }.getOrDefault("").contains(fakeToken))
+        assertTrue(CloudChat.keystoreUnavailable)
 
         // 场景 B：密文被篡改（认证标签失败）—— 新 Keystore 实例模拟重启后的恢复
         keystore = FakeKeystore()

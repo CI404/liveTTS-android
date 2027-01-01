@@ -1,6 +1,7 @@
 package com.livetts.android
 
 import com.livetts.android.core.Companion as Memory
+import com.livetts.android.core.ConversationController
 import com.livetts.android.space.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -161,26 +162,28 @@ class V3AuditFixTest {
         assertTrue(ok.contains("other:喜欢茶"))
     }
 
-    @Test fun sensitiveImportCannotOverwriteExistingFacts() {
+    @Test fun sensitiveTextImportCannotOverwriteExistingFacts() {
         val c = ctx()
         val existing = Fact("喜欢茶", true, "manual", "f_keep", "like")
         Memory.update(c, "c1", listOf(existing))
         val before = c.prefs("companion_c1").data()["facts"] as String
-        val imported = Facts.decode("c1", factsJson("c1", factRow("tea", "other:密码TEST_ONLY")), true)
-        assertEquals("other:tea", imported.single().key)
-        assertNotNull(Facts.lastExternalRejection)
-        assertTrue(runCatching { Memory.update(c, "c1", imported) }.isFailure)
-        assertNotNull(Memory.lastFactsError)
+        // 敏感正文导入：预览即拒绝，原有数据零覆盖
+        assertTrue(runCatching {
+            val bad = Facts.decodeWithReport("c1", factsJson("c1", factRow("密码123456")), true)
+            Memory.update(c, "c1", bad.rows)
+        }.isFailure)
         assertEquals(before, c.prefs("companion_c1").data()["facts"])
         assertEquals(listOf(existing), Memory.facts(c, "c1"))
     }
 
-    @Test fun legacyMismatchedKeyIsNormalizedWithoutLosingEntries() {
+    @Test fun legacyForeignKeysArePreservedWithoutLosingEntries() {
         val raw = factsJson("c1", factRow("喜欢茶", "other:旧标签"), factRow("喜欢咖啡", "other:旧备注", "f_b"))
         val rows = Facts.decode("c1", raw, false)
         assertEquals(2, rows.size)
-        assertEquals("other:喜欢茶", rows[0].key)
-        assertEquals("other:喜欢咖啡", rows[1].key)
+        // 非敏感的外部键原样保留（兼容鸿蒙合法短键），条目零丢失、可双向回传
+        assertEquals("other:旧标签", rows[0].key)
+        assertEquals("other:旧备注", rows[1].key)
+        assertEquals(rows, Facts.decode("c1", Facts.encode("c1", rows), false))
         assertEquals(2, Facts.decode("c1", Facts.encode("c1", rows), true).size)
     }
 
@@ -348,13 +351,15 @@ class V3AuditFixTest {
 
     @Test fun diaryFiltersInvalidDatesAcrossTimeZones() {
         val c = ctx()
-        val journal = listOf(
-            "1969-12-31 1  越界日记",
-            "+10000-01-01 1  越界日记",
-            "2026-02-30 1  不存在日期",
-            LocalDate.now().toString() + " 1  今天的日记"
-        ).joinToString("\n")
         for (tz in listOf("UTC", "Asia/Shanghai", "America/Los_Angeles")) withZone(tz) {
+            // 「今天」的日记行必须在当前时区内生成：否则 UTC 与 LA 跨日历日时
+            // 测试写的日期会落到被测逻辑的「未来」而被过滤（RC01 的不稳定根因）
+            val journal = listOf(
+                "1969-12-31 1  越界日记",
+                "+10000-01-01 1  越界日记",
+                "2026-02-30 1  不存在日期",
+                LocalDate.now().toString() + " 1  今天的日记"
+            ).joinToString("\n")
             c.prefs("companion_c1").data()["journal"] = journal
             val shown = Memory.diary(c, "c1")
             assertEquals(1, shown.size)
@@ -370,8 +375,48 @@ class V3AuditFixTest {
             BuildConfig.SOURCE_COMMIT == "unavailable")
         assertTrue(BuildConfig.SOURCE_TREE_HASH.matches(Regex("[0-9a-f]{40}")) ||
             BuildConfig.SOURCE_TREE_HASH == "unavailable")
-        assertNotEquals(BuildConfig.SOURCE_COMMIT, BuildConfig.SOURCE_TREE_HASH)
+        // 脱离 Git 的源码压缩包构建：两个字段同为 unavailable 属合法状态
+        if (BuildConfig.SOURCE_COMMIT.matches(Regex("[0-9a-f]{40}")) &&
+            BuildConfig.SOURCE_TREE_HASH.matches(Regex("[0-9a-f]{40}"))) {
+            assertNotEquals(BuildConfig.SOURCE_COMMIT, BuildConfig.SOURCE_TREE_HASH)
+        }
         assertTrue(BuildConfig.BUILD_COMMAND.isNotBlank())
         assertTrue(BuildConfig.BUILD_TIME.toLongOrNull() != null && BuildConfig.BUILD_TIME.toLong() > 0L)
+    }
+
+    // ---------------------------------------------------------------- RC02 DS-02/03/04
+    @Test fun harmonyShortKeyImportRoundTrips() {
+        // 鸿蒙合法记忆（text=用户喜欢茶，key=like:茶）导入成功且键原样保留，可双向回传
+        val rows = Facts.decode("c1", factsJson("c1", factRow("用户喜欢茶", "like:茶", kind = "like")), true)
+        assertEquals("用户喜欢茶", rows.single().text)
+        assertEquals("like:茶", rows.single().key)
+        val c = ctx()
+        Memory.update(c, "c1", rows, true, false)
+        assertEquals(rows, Memory.facts(c, "c1"))
+        assertEquals(rows, Facts.decode("c1", Facts.encode("c1", Memory.facts(c, "c1")), true))
+    }
+    @Test fun sensitiveKeyNormalizedWithoutDataLoss() {
+        val rows = Facts.decodeWithReport("c1", factsJson("c1", factRow("tea", "other:密码TEST_ONLY")), true).rows
+        assertEquals("tea", rows.single().text)
+        assertFalse(rows.single().key.contains("密码"))
+        assertFalse(rows.single().key.contains("TEST_ONLY"))
+        val c = FakeContext(tmp.newFolder("ctxA"))
+        Memory.update(c, "c1", rows, false, false)
+        assertEquals(rows, Memory.facts(c, "c1"))
+        val exported = Facts.encode("c1", Memory.facts(c, "c1"))
+        assertFalse(exported.contains("TEST_ONLY"))
+        // 敏感正文仍拒绝且原有数据零覆盖
+        val c2 = ctx()
+        Memory.update(c2, "c2", listOf(Fact("合法记忆")), false, false)
+        assertTrue(runCatching { Memory.update(c2, "c2", listOf(Fact("密码123456")), false, false) }.isFailure)
+        assertEquals(listOf("合法记忆"), Memory.facts(c2, "c2").map { it.text })
+        assertEquals("other:合法记忆", Memory.facts(c2, "c2").single().key)
+    }
+    @Test fun speechTextFollowsCardLanguage() {
+        assertEquals("こんにちは", com.livetts.android.core.TurnMood.speechTextFor("ja", "早上好", "こんにちは"))
+        assertEquals("早上好", com.livetts.android.core.TurnMood.speechTextFor("zh", "早上好", ""))
+        assertEquals("早上好", com.livetts.android.core.TurnMood.speechTextFor("zh", "早上好", "こんにちは"))
+        assertEquals("", com.livetts.android.core.TurnMood.speechTextFor("ja", "早上好", ""))
+        assertEquals("", com.livetts.android.core.TurnMood.speechTextFor(null, "早上好", ""))
     }
 }

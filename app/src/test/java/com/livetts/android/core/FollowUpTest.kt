@@ -36,7 +36,8 @@ class FollowUpTest {
             maxPerDay: Int = FollowUp.MAX_PER_DAY,
             quietStart: String = FollowUp.QUIET_START,
             quietEnd: String = FollowUp.QUIET_END,
-        ) = FollowUp.Engine(store, { now }, { minute }, { day },
+        ) = FollowUp.Engine(store, { now }, { minute },
+            { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString() },
             quietStart, quietEnd, cooldownMs, maxPerDay)
 
         val task = FollowUp.Task("t1", "记得买牛奶", dayMs - 3600_000, false, false)
@@ -249,10 +250,13 @@ class FollowUpTest {
             assertTrue(e.evaluate(listOf(change), s) is FollowUp.Decision.Skip)
             blocked++
         }
-        f.store.setTodayCount("2026-01-01", FollowUp.MAX_PER_DAY)
+        // 每日上限按 dayKey(f.now)（即当前时间戳换算的本地日期）计数
+        val capDay = java.time.Instant.ofEpochMilli(1_700_000_000_000L)
+            .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+        f.store.setTodayCount(capDay, FollowUp.MAX_PER_DAY)
         assertTrue(e.evaluate(listOf(f.task), s) is FollowUp.Decision.Skip)
         blocked++
-        f.store.setTodayCount("2026-01-01", 0)
+        f.store.setTodayCount(capDay, 0)
         f.minute = 1320
         for (extra in listOf(s.copy(busy = true), s.copy(focus = true), s.copy(panel = true), s.copy(recording = true))) {
             assertTrue(e.evaluate(listOf(f.task), extra) is FollowUp.Decision.Skip)
@@ -285,5 +289,42 @@ class FollowUpTest {
         for (forbidden in listOf("authorization", "followup", "careCard", "grantedAt", "lastTriggeredAt", "dismissed")) {
             assertFalse("导出不得包含 $forbidden", exported.contains(forbidden, ignoreCase = true))
         }
+    }
+
+    // ---------------------------------------------------------------- RC02 DS-03
+    @Test fun dayKeyMustUseProvidedTimestamp() {
+        // 对照 audit Check.java：dayKey 若忽略传入时间戳（恒返回今天），
+        // 「明天到期」的任务会被提前触发。生产接线已改为按时间戳换算。
+        val f = Fixture()
+        val tomorrow = f.now + 86_400_000L
+        val eng = f.engine()
+        val task = FollowUp.Task("t2", "买菜", tomorrow, false, false)
+        assertTrue(eng.grant(task, "card", f.now - 1000))
+        val state = FollowUp.State("card", foreground = true)
+        assertTrue("明天到期任务今天不得触发", eng.evaluate(listOf(task), state, f.now) is FollowUp.Decision.Skip)
+        val d = eng.evaluate(listOf(task), state.copy(sessionId = state.sessionId + 1), tomorrow + 3_600_000L)
+        assertTrue("到期当天应触发，实际=" + d.toString(), d is FollowUp.Decision.Trigger)
+    }
+    @Test fun canOfferGatesExtendToDraftingModelLoadingSwitching() {
+        val f = Fixture()
+        val eng = f.engine()
+        val task = FollowUp.Task("t3", "买菜", f.now - 3600_000, false, false)
+        assertTrue(eng.grant(task, "card", f.now - 1000))
+        val base = FollowUp.State("card", foreground = true)
+        assertTrue(eng.evaluate(listOf(task), base, f.now) is FollowUp.Decision.Trigger)
+        for (gate in listOf(
+            base.copy(drafting = true),
+            base.copy(modelLoading = true),
+            base.copy(switchingCard = true),
+        )) {
+            val d = eng.evaluate(listOf(task), gate, f.now)
+            assertTrue("门 " + gate.toString() + " 应拦截，实际=" + d.toString(), d is FollowUp.Decision.Skip)
+        }
+    }
+    @Test fun unifiedSensitiveFilterCoversTraditionalAndEnglish() {
+        for (v in listOf("密碼", "驗證碼", "API Key", "password", "银行卡")) {
+            assertTrue("敏感词「" + v + "」必须拦截", FollowUp.isSensitive(v))
+        }
+        assertFalse(FollowUp.isSensitive("买菜做饭"))
     }
 }

@@ -170,6 +170,27 @@ internal fun CompanionPanel() {
                     online -> "仅本次使用 · 进程退出后失效"
                     else -> "配置 OpenAI 兼容服务 ›"
                 },onClick={ if(!busy) {reset();open=!open} })
+            // AND-V3-006：多模型配置快速切换（数据层 v2 Profiles；仅本机加密保存）
+            val savedProfiles = remember(online, stored, failed, open) {
+                runCatching { com.livetts.android.core.CloudProfile(ctx).readPayload()?.profiles.orEmpty() }
+                    .getOrDefault(emptyList())
+            }
+            if(!open && savedProfiles.size>1) {
+                Text("快速切换已保存的配置", fontSize=13.sp, color=c.onSurfaceSecondary)
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    savedProfiles.forEach { p ->
+                        TextButton(text=(if(p.id==CloudChat.profiles?.activeId) "● " else "")+p.model,onClick={
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    val entries=CloudChat.profiles?.entries ?: savedProfiles
+                                    if(CloudChat.useProfile(p.id)) CloudChat.saveProfiles(ctx,entries,p.id)
+                                }
+                                reset()
+                            }
+                        })
+                    }
+                }
+            }
             if(error.isNotBlank()) Text(error,color=c.error)
             if(busy) Text("正在更新配置…",color=c.primary)
             else if(open) {

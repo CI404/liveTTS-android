@@ -286,6 +286,7 @@ class MainActivity : ComponentActivity() {
                             }
                             list to space.focus().active
                         }
+                        // 状态每次检查都实时重读（audit DS-03：切页后不得读过期快照）
                         val state = FollowUp.State(
                             activeCardId = CardStore.activeId(appCtx),
                             foreground = true,
@@ -293,8 +294,11 @@ class MainActivity : ComponentActivity() {
                             speaking = ConversationController.voiceBusy,
                             recording = SpeechInput.listening,
                             focus = focusActive,
-                            panel = current != Screen.Character,
+                            panel = screen.value != Screen.Character,
                             sessionId = sessionId,
+                            drafting = ConversationController.composerDrafting,
+                            modelLoading = LlmSession.status.state == LlmSession.State.LOADING,
+                            switchingCard = ConversationController.switchingCard,
                         )
                         withContext(kotlinx.coroutines.Dispatchers.IO) {
                             FollowUpCoordinator.check(appCtx, state, tasks)
@@ -552,7 +556,8 @@ class MainActivity : ComponentActivity() {
         val cardWant = intent?.getStringExtra(EXTRA_DEBUG_CARD)
         if (!cardWant.isNullOrBlank()) {
             if (cardWant.trim().equals("builtin", ignoreCase = true)) {
-                CardStore.switchToBuiltin(this)
+                ConversationController.switchingCard = true
+                try { CardStore.switchToBuiltin(this) } finally { ConversationController.switchingCard = false }
                 ConversationController.onCardChanged()
                 Log.i(TAG, "debug: card -> builtin, lines=${com.livetts.android.persona.LineBank.source()}")
                 live2dController?.reloadBuiltinModel { ok ->
@@ -563,7 +568,8 @@ class MainActivity : ComponentActivity() {
                 if (hit == null) {
                     Log.w(TAG, "debug: card not found: ${cardWant.trim()}")
                 } else {
-                    CardStore.switchTo(this, hit)
+                    ConversationController.switchingCard = true
+                    try { CardStore.switchTo(this, hit) } finally { ConversationController.switchingCard = false }
                     ConversationController.onCardChanged()
                     Log.i(
                         TAG,
