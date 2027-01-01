@@ -76,8 +76,7 @@ internal fun CharacterOverlay(
     val colors = MiuixTheme.colorScheme
     val context = LocalContext.current
     var draft by rememberSaveable { mutableStateOf("") }
-    // B3 canOffer 门：输入框有未发送草稿时角色不插话
-    LaunchedEffect(draft) { ConversationController.composerDrafting = draft.isNotBlank() }
+    // B3 canOffer 门：输入框有未发送草稿时角色不插话（由 onValueChange / sendText / listening 恢复路径维护）
 
     // ---------------- 语音输入（端侧识别，A12 最后一棒）----------------
     // 设计：**点按开始 / 再点结束**（不用长按）。角色页长按已经是"互动"，再用长按会冲突。
@@ -254,7 +253,7 @@ internal fun CharacterOverlay(
     fun sendText() {
         val text = draft.trim()
         if (text.isEmpty()) return
-        if (!listening && onSubmit(text)) draft = ""
+        if (!listening && onSubmit(text)) { draft = ""; com.livetts.android.core.ConversationController.composerDrafting = false }
     }
 
     // 切卡后顶栏角色名必须刷新；按 activeId 精准记忆，避免无效重组
@@ -391,7 +390,7 @@ internal fun CharacterOverlay(
                     BasicTextField(
                         value = draft,
                         readOnly = listening,
-                        onValueChange = { draft = it },
+                        onValueChange = { draft = it; com.livetts.android.core.ConversationController.composerDrafting = it.isNotBlank() },
                         modifier = Modifier.weight(1f).height(INPUT_HEIGHT),
                         textStyle = TextStyle(fontSize = 15.sp, color = colors.onSurface),
                         singleLine = true,
