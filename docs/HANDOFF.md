@@ -7,49 +7,49 @@
 
 ---
 
-## 0. RC04 对齐进行中（2027-01-01）
+## 0. RC04 对齐定稿（2027-01-01）
 
-> 状态：**进行中 / 待 Lead 最终冻结**。本节只记录 RC04 对齐的文档与许可进展；各线代码结论以 DS-10..DS-15 报告与 Lead 冻结数据为准，**不代表已完成或已验收**。
+> 状态：**已冻结（RC04）**。本节记录 RC04 对齐的最终状态；代码结论以 DS-10..DS-18 报告与 Lead 冻结数据为准，未验项如实标注。
 
 ### 0.1 当前版本与基线
 
-- Android `com.livetts.android` · versionName `3.0.0` · versionCode `9`（未改版本号）· minSdk 26 / targetSdk 36 · `arm64-v8a` + `x86_64` · 正式签名证书 SHA-256 `93472e06a46509b6762ff995ecdd008d3a81585859e26f54b1ee9b39fe436635`。
-- 当前仓库 HEAD 仍为 RC03 冻结 `7ce05847247149b21d86d0f623afc20e3f69b6ab`（tree `f1daff40aab0116e8f964dfff781c18ddd76b5cd`）；RC04 各线在其上并行开发，最终冻结提交 / tree / 测试数字待 Lead 提供。
+- Android `com.livetts.android` · versionName `3.0.0` · versionCode `9`（未改版本号）· minSdk 26 / targetSdk 36 / compileSdk 36 · `arm64-v8a` + `x86_64` · 正式签名证书 SHA-256 `93472e06a46509b6762ff995ecdd008d3a81585859e26f54b1ee9b39fe436635`（apksigner verify Verifies，v2 单签名）。
+- **RC04 冻结 HEAD `dda7fe55b0434c19fb920b5bbbd441ecfe8fbcbe` / tree `2bf48d1a3636ea694f988addae9c94bcdc90921b`**（工作区 clean，无 remote；基线 RC03 `7ce05847247149b21d86d0f623afc20e3f69b6ab` / tree `f1daff40aab0116e8f964dfff781c18ddd76b5cd`；共同基线 `13f53a3`）。
+- 产物：release APK **241,531,460 B** / SHA-256 `5a7dfe1b6a49782d27b3e05bac33bae7104a269752ca4f1b805abb47258859dc`；debug APK **247,417,354 B** / `17a328e61f04c8823978d4d6d97a538e8bfd56881ae0fc14dfb0399b33e57603`；source.zip **121,615,785 B**（650 条目：541 文件 + 109 目录）/ `e27ea44b72a08308204a6cc0d0f70b43d1af2bb33a2b307349c79c7f4100fc08`；changes.patch **3,068,426 B**（102 文件，13f53a3..HEAD）/ `7E5521A4CFFD868D69137EDD19C1A8D58D7935FB1242DA7A28BB467593965F32`；SHA256SUMS.txt 162 B；source.sha256 77 B。构建：`gradlew.bat assembleRelease assembleDebug testDebugUnitTest -PlivettsSourceRoot=E:/liveTTS --console=plain` → **BUILD SUCCESSFUL in 22s**。
+- 测试：**35 个测试类 / 527 项 / 0 失败 / 0 错误 / 0 跳过**（RC03 22 类 298 项全部保留 + RC04 新增 13 类 229 项：CharacterAssetTest 6、ZhTtsTest 10、CloudToolsTest 47、PrivacyConsentTest 17、LegalTextTest 9、MemoryExtractionTest 18、RecentChatTest 10、PersonaEditTest 10、BriefingOccasionsTest 8、ProactiveTest 37、ReminderRepeatTest 31、PmxLifeAssetTest 5、VoiceUxTest 21）；六时区（UTC / Asia/Shanghai / America/Los_Angeles / Asia/Tokyo / Europe/London / Pacific/Auckland）每区 **35 类 527/527**（`-PlivettsTestTz=<Zone>`，`Rc03RuntimeTzTest` 自证）。相对 RC03：66 文件 +16977/-261；相对共同基线：102 文件 +26638/-734。
 - 对齐基线：鸿蒙主仓 **Joint-03**（2027-01-01，219 文件，0 漂移）；Joint-04/05/06 为未合并候选（Joint-06 被 P1-01 阻断），不计入「鸿蒙已交付能力」。
-- RC03 事实（已验收）：22 类 298 项测试全绿；六时区各 298/298；DS-07 阶段 B 独立验收 PASS（仅 JVM/静态/脚本）；模拟器 AVD livetts_test release 实测（多模型 / 计划预览 / B3 出声 / 授权消耗等）；**真机未验：设备被取走用于其他项目**。
-- RC03 独立核实（DS-09）：15 行对照 8 对齐 / 7 部分 / 0 缺失（按行 ≈77%），按功能面约 70%；P1 缺口 = zh 语音、云工具、引导/隐私/法律、真机、发布文档。
+- 独立复核：**DS-09-rc04 只读复审 A−**（15 行 13 对齐 / 2 部分 / 0 缺失 = 14/15 ≈ 93%；按 Joint-03 功能面约 90%；RC03：B 级 11.5/15 ≈ 77% / 约 70%）；B-1..B-16：闭环/基本闭环 11 项（B-1、2、3、5、6、7、8、9、10、12、13）、部分 3 项（B-4 真机、B-14 预取/后台释放、B-16 文档）、不属主仓已交付/未做 2 项（B-11 Joint-05 未合并、B-15 CX-04 未做）。**DS-07 式独立构建/矩阵/探针（`audit-rc04-0101`）日志已全绿、最终报告待 DS-07/Lead 发布**（已见 verify-apk 全 PASS、RC04 探针全 PASS；六时区/顺序矩阵执行中），结论以 Lead 最终发布为准；RC04 无 DS-07 阶段 B 式独立验收报告。
+- 设备：仅模拟器 AVD livetts_test（Android 13 / x86_64 / SwiftShader）release/debug 实测（Lead：首启 Onboarding 三步、首页 AI 标识/主动关怀问候/首次朗读提示、设置各新面板、隐私与协议中心、模式设置、对话页 AI 标识、最近对话；DS-10/DS-17：PMX/glTF/Spine/Live2D 渲染与 PMX 生命感）；**真机 0 项：设备被取走用于其他项目**。
 
-### 0.2 RC04 并行线（进行中，最终以各 DS 报告为准）
+### 0.2 RC04 各线最终状态
 
 | 线 | 范围 | 状态 |
 |---|---|---|
-| DS-10 | 3D bug 修复（范围与结论以 DS-10 报告为准） | 进行中 / 待集成 |
-| DS-11 | 中文语音合成（zh G2P + zh VITS / 卡内 zh 语音） | 进行中 / 待集成 |
-| DS-12 | 云端联网工具（weather / time / wiki / fx / calc / unit + 隐私同意 + 设置页） | 进行中 / 待集成 |
-| DS-13 | 首次引导 + 隐私同意 + 法律页（隐私政策 / 用户协议） | 进行中 / 待集成 |
-| DS-14 | B1 LLM 记忆提取、最近对话只读/清空、人设编辑、今日简报完整内容 | 进行中 / 待集成 |
-| DS-15 | 主动关怀事件系统 + 设置页、提醒重复类型（每天/每周/工作日/周末/每月） | 进行中 / 待集成 |
-| DS-16 | 发布文档与许可对齐（本文件、根 `LICENSE`、`README.md`、`docs/release/RELEASE_NOTES_v3.0.0.md`、`docs/release/THIRD_PARTY_NOTICES.md`、`PARITY_MATRIX` 更新稿、`docs/release/LICENSE_DRAFT.md`/`README_DRAFT.md`/`REPO_CONTENTS.md` 同步说明） | 文档已落盘；待最终数据补记 |
+| DS-10 | 3D 模型不加载修复（style.css + WebView height + `__probe`；`CharacterAssetTest` 6） | **已修复**；模拟器 PMX（READY 172ms）/glTF（152ms）/Spine（51ms）/Live2D（1143ms）实测正常；真机 WebView 158 未复测 |
+| DS-11 | 中文语音合成（zh G2P + zh VITS / 卡内 zh 语音；`ZhTtsTest` 10） | **已实现（代码/JVM/打包）**；真机 arm64 + 真实 `.ms` 实际出声未验 |
+| DS-12 | 云端联网工具（6 工具 + 隐私同意 + 设置页 + 工具循环；`CloudToolsTest` 47） | **已实现（代码/JVM/模拟器面板）**；真实 function calling / 外部 API 真实网络未验 |
+| DS-13 | 首次引导 + 隐私同意 + 法律页 + 模式设置（`PrivacyConsentTest` 17 + `LegalTextTest` 9） | **已实现（代码/JVM/模拟器）**；真机 UI/大字号未验 |
+| DS-14 | B1 记忆提取、最近对话、人设编辑、今日简报（46 项测试） | **已实现（代码/JVM/模拟器面板）**；真实 LLM 质量/隐藏语料/设备点击流未验 |
+| DS-15 | 主动关怀事件系统 + 设置页、提醒重复类型（`ProactiveTest` 37 + `ReminderRepeatTest` 31） | **已实现（代码/JVM；主动关怀模拟器面板/问候气泡实测）**；AlarmManager/通知/开机/时区广播未验；天气/LLM 润色未接 |
+| DS-16 | 发布文档与许可（本文件、根 `LICENSE`、`README.md`、`docs/release/RELEASE_NOTES_v3.0.0.md`、`docs/release/THIRD_PARTY_NOTICES.md`、交付文档 9 份） | **已完成**；待 Lead 将 `docs-rc04/delivery-docs/` 复制进 `delivery/` |
+| DS-17 | PMX 生命感（`pmx-life.js` 18,535 B 逐字节；`PmxLifeAssetTest` 5；Node 119/119） | **已实现（代码/Node/JVM/模拟器）**；`liveConversation` 宿主未接（listening/thinking 恒 false）；VMD 三态仅 Node；真机视觉/性能未验 |
+| DS-18 | 连续语音打断后续听、AI 生成标识、首次朗读提示（`VoiceUxTest` 21） | **已实现（代码/JVM；模拟器可见 AI 标识/首次提示）**；真机听感/视觉未验；预取/后台释放（CX-01/02/03）未移植 |
 
-**未列入本轮派工范围（待 Lead 确认）**：PMX 生命感（呼吸/视线/眨眼，`web/pmx-life.js`）、Joint-06 手部/动作库/VMD、多模型首页/角色页入口（CLOUD-01）、连续语音 `stop()` 后自动续听/预取/后台释放、本地 GGUF 性能优化（CX-04）、部分设置页项。
+**未对齐（不阻塞）**：PMX 手部/约束/动作库/VMD（Joint-06 未合并，不计入 Joint-03）；多模型首页/角色页入口（CLOUD-01，Joint-04/05 未合并）；本地 GGUF 性能优化 CX-04；连续语音预取下一段/后台释放（CX-01/02/03）；PMX `liveConversation` 宿主未调用；VMD 三态仅 Node。**实现细节差异**：B3 触发 UX（授权即投递 vs 鸿蒙 20s 二次确认）；内置 HK416 仍日语声线读 `jaLine`；zh 长按语气词池仍日语；B1 默认规则抽取（LLM 注入点未接真实模型；隐藏语料未复跑）；主动关怀天气/LLM 润色未接、农历节日未内置；提醒页只能切类型；今日简报数据源限 facts；最近对话仅落盘 20 轮；人设按角色隔离。详见 `PARITY_MATRIX.md` / `KNOWN_ISSUES.md`。
 
 ### 0.3 RC04 文档与许可改动（DS-16，2027-01-01）
 
 - **根 `LICENSE` 已落盘**：Apache License 2.0 官方原文，取自 <https://www.apache.org/licenses/LICENSE-2.0.txt>，11,358 字节，LF，无 BOM，SHA-256 `CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30`，未改写正文（保留官方 `Copyright [yyyy] [name of copyright owner]` 附录占位）。
-- **`README.md` 已重写**（原 v2.2.0/versionCode 6 旧文）：当前版本 3.0.0 / 9；功能（多引擎外观、卡内 `.ms` + 内置 ONNX、本地 GGUF、云端多模型 v3、B2/B3、高帧率 30–120/无上限、空间/计划/专注/相册/记忆/日记/迁移、损坏数据隔离恢复）；RC04 对齐进展表（标注进行中）；下载与安装（同签名证书 `93472e06…6635`、versionCode 9 与旧 3.0.0 相同、不同签名需卸载、Android 8.0+、arm64-v8a+x86_64）；自备资产；构建（`gradlew`、`-PlivettsSourceRoot`、资产说明）；已知限制与未验项（真机未验、RC04 进行中、P2/P3 差异）；隐私说明；许可（Apache-2.0 + 第三方不在许可内）；文档/交接链接；安装常见问题。
-- **`docs/release/RELEASE_NOTES_v3.0.0.md` 已重写**（原 joint-01 旧稿 175 项/未设备验收）：标题「liveTTS Android 3.0 更新（RC03/RC04）」；RC03 内容（298 项、六时区各 298/298、独立验收 PASS（仅 JVM/静态/脚本）、模拟器 release 实测：多模型/计划预览/B3 出声/授权消耗、真机未验）+ RC04 对齐新增表（DS-10..DS-16，全部标注进行中/待最终确认，不预填数字）；RC04 APK 大小/SHA-256/冻结哈希待 Lead 最终冻结后补记。
-- **`docs/release/THIRD_PARTY_NOTICES.md` 已更新**：文件头注明根 `LICENSE` 已落盘（官方原文哈希）；§0 明确第三方（Live2D Cubism SDK/Core 专有、MINDSPORE Lite 2.6.0、ONNX Runtime 1.32.0、角色素材、模型权重、G2P 词典等）**不在** Apache-2.0 内；§1.1 补 MindSpore Lite 2.6.0 AAR、Miuix 0.8.8，补 ONNX Runtime 1.32.0 版本与 llama.cpp 本机树 HEAD `28148b5f…`（1.1.0，以构建时 pin 为准）；§1.2 注明 RC03 天气已移除、当前不访问 Open-Meteo/GeoNames，RC04 DS-12 若引入数据源需按实际更新；§6 待确认清单更新（根 `LICENSE` 已落盘、根 `NOTICE` 未落盘可选、版权人署名待定）。
-- **`PARITY_MATRIX.md` 更新稿**：`E:\workspace\rc03-reports\docs-rc04\PARITY_MATRIX.md`（基线改 Joint-03；保留并更新 15 行；补 DS-09 §3 的 16 项未覆盖项 B-1..B-16；每行含鸿蒙参考、RC03 现状 → RC04 目标/进行中、验证级别、差异/未完成；含待 Lead 最终冻结数据补记清单）。**未写入 RC04 仓库**（由 Lead 汇总进最终交付）。
-- 同步说明：`docs/release/LICENSE_DRAFT.md` 加「已落地」状态行；`docs/release/README_DRAFT.md` 标注已被根 README 取代（保留历史）；`docs/release/REPO_CONTENTS.md` 加同步说明（Gradle wrapper 现已入库、`.gitignore` 已扩充、根 `LICENSE` 已落盘）。
+- **`README.md` 定稿**：3.0.0 / versionCode 9；RC04 冻结 HEAD/tree；35 类 527 项；六时区各 527/527；APK 大小/SHA-256；功能（含 RC04 补齐：3D 加载修复、zh 语音、云工具、引导/隐私/法律/模式设置、B1/最近对话/人设/简报、主动关怀/提醒重复、PMX 生命感、连续语音续听、AI 标识/首次朗读提示）；RC04 对齐完成内容 + 残余差异；下载安装（证书 `93472e06…6635`、同签名可覆盖、不同签名需卸载、Android 8.0+、arm64-v8a+x86_64）；自备资产；构建（`gradlew`、`-PlivettsSourceRoot`、资产说明）；已知限制与未验项；隐私说明；许可；文档/交接；安装 FAQ；源码包 EOL 重建注意。
+- **`docs/release/RELEASE_NOTES_v3.0.0.md` 定稿**：标题「liveTTS Android 3.0 更新（RC03/RC04）」；下载表（RC04 APK 大小/SHA-256、source.zip/changes.patch）；RC04 对齐完成内容（DS-10..DS-18 九节）+ RC03 已验收内容 + 测试与验证（35/527、六时区 527/527、独立复核 A−、模拟器实测、真机未验、audit 状态）+ 已知限制 + 差异说明 + 校验来源。
+- **`docs/release/THIRD_PARTY_NOTICES.md` 定稿**：§0 第三方不在 Apache-2.0 内（Cubism SDK/Core 专有、MINDSPORE Lite 2.6.0、ONNX Runtime 1.32.0、llama.cpp、pixi.js、pixi-live2d-display、AndroidX/Compose/Material3、Kotlin、Miuix、角色素材、模型权重、G2P 词典；例外：`app/src/test/resources/zh_dict.json` 随仓库）；§1.1 组件版本；§1.2 RC04 实际数据源（Open-Meteo CC BY 4.0、OSM Nominatim ODbL、Wikipedia CC BY-SA 4.0、Frankfurter/欧洲央行、和风天气、高德）与署名；§1.3 `zh_dict.json` 许可待确认；§6 待确认清单（根 NOTICE 未落盘、版权人署名待定、Live2D Expandable 未确认、`cubism4.min.js` 来源未确认、内置 HK416 与内置语音模型随构建产物打包需用户确认分发权）。
+- **`PARITY_MATRIX.md` 定稿**：`E:\workspace\rc03-reports\docs-rc04\delivery-docs\PARITY_MATRIX.md`（基线 Joint-03；15 行 + B-1..B-16 RC04 定稿；A− 14/15≈93%；残余清单；DS-09-rc04 来源）。RC04 交付文档 9 份在 `docs-rc04/delivery-docs/`（TEST_REPORT、TIMEZONE_REPORT、SECURITY_REVIEW、PERFORMANCE_REPORT、PARITY_MATRIX、KNOWN_ISSUES、DEVICE_TEST_REPORT、HANDOFF_TO_GPT、BUILD_LOG；待 Lead 复制进 RC04 `delivery/`）。
+- 同步说明：`docs/release/LICENSE_DRAFT.md` 加「已落地」状态行；`docs/release/README_DRAFT.md` 标注已被根 README 取代（保留历史）；`docs/release/REPO_CONTENTS.md` 加同步说明。
 
-### 0.4 待 Lead 最终冻结后补记
+### 0.4 已补记 / 仍待 Lead 处理
 
-1. RC04 冻结 HEAD / tree、测试类 / 项数、六时区结果、独立验收判定、模拟器 / 真机证据；
-2. DS-10..DS-15 各线最终状态与范围（含未列入项是否纳入）；
-3. RC04 新增资产 / 依赖（`zh_dict.json`、zh VITS、云工具数据源等）→ `THIRD_PARTY_NOTICES.md` 与 `NETWORK_POLICY.md`；
-4. RC04 APK 文件名 / 大小 / SHA-256、`source.zip` / `changes.patch` 哈希；
-5. 根 `NOTICE` 是否落盘与项目版权人署名；应用内「关于 / 开源许可」页是否落地；
-6. RC04 验收后重新评估对齐度（本文件与 `PARITY_MATRIX.md` 均不预填百分比）。
+- **已补记**：RC04 冻结 HEAD/tree；35 类 527 项；六时区 527/527；APK/source/patch 大小与 SHA-256；DS-10..DS-18 最终状态；对齐度 A−（DS-09-rc04）；`THIRD_PARTY_NOTICES.md` 数据源/zh_dict 更新；README/RELEASE_NOTES 最终状态。
+- **仍待 Lead**：① 将 `docs-rc04/delivery-docs/` 9 份 + 模拟器截图（`rc03-reports/screenshots/rc04_*.png`，16 张）复制进 RC04 `delivery/`；② README/RELEASE_NOTES/THIRD_PARTY_NOTICES/HANDOFF 最终更新为冻结后工作树改动（未入 `dda7fe55` 的 source.zip），是否追加提交/重新归档由 Lead 决定；③ 根 `NOTICE` 是否落盘 + 项目版权人署名；应用内「关于/开源许可」页是否落地（DS-13 未含）；④ 发布前复核云工具数据源条款/署名与 `docs/network/NETWORK_POLICY.md` 白名单；⑤ 真机验收（设备被取走，RC04 未验）；⑥ `audit-rc04-0101` 独立构建/矩阵/探针最终结论（已见 verify-apk 全 PASS、探针全 PASS；**`source.zip` 内 `pmx-life.js` 为 CRLF 18,898 B vs 工作树/git blob 18,535 B LF**，Windows 默认 `core.autocrlf=true` 下从 archive 重建 `PmxLifeAssetTest` 2/5 失败——需 `git -c core.autocrlf=false archive` 或解包后转 LF；APK 内为 18,535 B 不受影响）；⑦ 法务复核 `assets/legal/*.md`；`zh_dict.json` 许可确认；Live2D Expandable / 内置 HK416 分发权确认。
 
 ---
 
