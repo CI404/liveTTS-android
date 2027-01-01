@@ -185,6 +185,19 @@ internal fun CompanionPanel() {
         else -> "无法保存本机配置，请检查设备密钥库或稍后重试"
     }
 
+    /**
+     * 全局隐私门（DS-13 PrivacyConsent，fail-closed）：未同意隐私政策时不得启用云端会话
+     * （新增并启用 / 仅本次使用 / 切换配置）；切回本地、编辑、复制、删除等不启用云端的操作不受限。
+     */
+    fun privacyGate(): Boolean {
+        val agreed = runCatching { PrivacyConsent.isAgreed(ctx) }.getOrDefault(false)
+        if (agreed) return true
+        notice = "需先同意隐私政策（设置 → 隐私与协议）后才能启用云端对话"
+        noticeIsError = true
+        open = true
+        return false
+    }
+
     fun resetForm() {
         formMode = ""
         editId = ""
@@ -256,6 +269,7 @@ internal fun CompanionPanel() {
 
     fun saveForm() {
         if (actionBusy || testing.isNotEmpty()) return
+        if (!privacyGate()) return
         val mode = formMode
         if (mode == "add") {
             runAction("正在保存配置…", onSuccess = { resetForm() }) {
@@ -286,6 +300,7 @@ internal fun CompanionPanel() {
 
     fun saveOnce() {
         if (actionBusy || testing.isNotEmpty()) return
+        if (!privacyGate()) return
         runAction("正在启用（仅本次）…", onSuccess = { resetForm() }) {
             val s = CloudChat.useOnce(address, model, token)
             "已启用仅本次使用 · 当前模型 ${s.model}（不写盘，进程退出后失效）"
@@ -387,6 +402,7 @@ internal fun CompanionPanel() {
                             } else {
                                 TextButton(text = "切换", onClick = {
                                     if (!actionBusy && testing.isEmpty()) {
+                                        if (!privacyGate()) return@TextButton
                                         runAction("正在切换…") {
                                             val s = CloudChat.switchProfile(CloudProfile(ctx).backend, p.id)
                                             "已切换到「${p.displayName}」· 当前模型 ${s.model}"

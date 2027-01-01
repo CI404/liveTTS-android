@@ -89,6 +89,7 @@ internal data class Entry(val tab:Int=0,val text:String="",val image:Uri?=null)
     var draft by rememberSaveable { mutableStateOf(entry.text) }
     var pending by remember { mutableStateOf(emptyList<String>()) }
     var yesterday by remember {mutableStateOf("")}
+    var occasion by remember { mutableStateOf("") }
     var digest by remember { mutableStateOf(store.digest) }
     val date=now.day()
     LaunchedEffect(date,digest,tab,now/60000) {
@@ -102,10 +103,13 @@ internal data class Entry(val tab:Int=0,val text:String="",val image:Uri?=null)
                     }
                 val point=com.livetts.android.core.Companion.diary(ctx,active?.id)
                     .firstOrNull {it.startsWith(date.minusDays(1).toString())}?.substringAfter("\n","").orEmpty()
-                reminders to point
+                // DS-14：今日简报加入「重要日子」（生日/纪念日/考试/面试/体检…，来自当前角色的事实记忆）
+                val occ=DailyBriefing.line(com.livetts.android.core.Companion.facts(ctx,active?.id),date)
+                Triple(reminders,point,occ)
             }
             pending=brief.first
             yesterday=brief.second
+            occasion=brief.third
         }
     }
     LaunchedEffect(focus.end,tab) {
@@ -149,6 +153,7 @@ internal data class Entry(val tab:Int=0,val text:String="",val image:Uri?=null)
                                 Label("${date.monthValue} 月 ${date.dayOfMonth} 日   ·   星期${"一二三四五六日"[date.dayOfWeek.value-1]}",color=ink)
                                 Label(if(digest) "截至今天  $count 项待办   ·   ${pending.size} 条待提醒" else "今天，先从一件小事开始",true)
                                 if(digest) {
+                                    if(occasion.isNotBlank()) Label(occasion,color=ink)
                                     pending.take(3).forEach {Label(it,color=ink)}
                                     if(yesterday.isNotBlank()) Label("昨天聊过  ·  "+yesterday)
                                 }

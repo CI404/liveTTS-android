@@ -84,6 +84,13 @@ object TtsConfig {
     const val ASSET_META: String = "vits/meta.json"
     const val ASSET_ACCENT_DICT: String = "vits/tts/accent_dict.json"
     const val ASSET_KANA_TABLE: String = "vits/tts/kana_phoneme.json"
+    /**
+     * RC04 DS-11：中文 G2P 词典（词/单字 → 带调拼音，音节 → [声母, 韵母]）。
+     * 与鸿蒙 `rawfile/g2p/zh_dict.json` 同一份文件，由 `stageExternalAssets` 从
+     * `entry/src/main/resources/rawfile/g2p/zh_dict.json` 复制到 APK assets 的这里。
+     * 中文卡（如 furina_zh_v3）卡内不自带词典，运行时从 APK assets 读取。
+     */
+    const val ASSET_ZH_DICT: String = "vits/tts/zh_dict.json"
     const val ASSET_TEXT2DUR: String = "vits/onnx/hk416.text2dur.onnx"
     const val ASSET_MEL2WAV: String = "vits/onnx/hk416.mel2wav.onnx"
 
@@ -124,6 +131,8 @@ data class VitsMeta(
     val g2pType: String,
     val accentDict: String,
     val kanaTable: String,
+    /** 中文词典的卡内相对路径（可选；缺省 = 卡内 `tts/zh_dict.json` 或 APK assets）。 */
+    val zhDict: String = "",
     val modelText2Dur: String?,
     val modelMel2Wav: String?,
     val modelEncp: String?,
@@ -180,6 +189,7 @@ data class VitsMeta(
                 g2pType = root.optString("g2p_type", ""),
                 accentDict = root.optString("accent_dict", ""),
                 kanaTable = root.optString("kana_table", ""),
+                zhDict = root.optString("zh_dict", ""),
                 modelText2Dur = root.optString("model_text2dur", "").ifEmpty { null },
                 modelMel2Wav = root.optString("model_mel2wav", "").ifEmpty { null },
                 modelEncp = root.optString("model_encp", "").ifEmpty { null },

@@ -17,9 +17,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.livetts.android.PrivacyConsent
 import com.livetts.android.core.*
 import com.livetts.android.core.Companion as Assistant
 import com.livetts.android.persona.ReplyParser
@@ -94,6 +96,12 @@ fun ChatScreen(onToday:()->Unit, onBack: () -> Unit, onModels: () -> Unit) {
 
     fun switchTo(p: CloudChat.Profile) {
         if (switchBusy) return
+        // 全局隐私门（DS-13 PrivacyConsent，fail-closed）：未同意隐私政策时不得从对话页启用云端会话
+        if (!runCatching { PrivacyConsent.isAgreed(app) }.getOrDefault(false)) {
+            notice = "需先同意隐私政策（设置 → 隐私与协议）后才能切换到云端对话"
+            noticeIsError = true
+            return
+        }
         switchBusy = true
         val wasCloudRunning = CloudChat.generating
         if (wasCloudRunning) {
@@ -172,7 +180,8 @@ fun ChatScreen(onToday:()->Unit, onBack: () -> Unit, onModels: () -> Unit) {
             notice = ""
             return
         }
-        val cloud = CloudChat.enabled
+        // 纵深防御：即便 CloudChat.enabled 因故仍为 true，全局隐私未同意时也不走云端
+        val cloud = CloudChat.enabled && runCatching { PrivacyConsent.isAgreed(app) }.getOrDefault(false)
         if (!cloud && !status.isLoaded) { notice = "请先选择本地模型"; noticeIsError = true; return }
         if (ConversationController.busy) { notice = "角色还在回复，请稍候"; noticeIsError = true; return }
         if (cloud && CloudChat.generating) { notice = "云端正在处理上一条请求，请稍候"; noticeIsError = true; return }
@@ -326,6 +335,15 @@ fun ChatScreen(onToday:()->Unit, onBack: () -> Unit, onModels: () -> Unit) {
             }
         }
         if (notice.isNotBlank()) Text(notice, color = if (noticeIsError) colors.error else colors.primary, fontSize = 13.sp)
+        // RC04 DS-18：对话页常驻 AI 生成标识（对齐鸿蒙 HomeDock 常驻标识；与角色页同一文案）。
+        Text(
+            AiDisclosure.AI_LABEL,
+            Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            color = colors.onSurfaceVariantSummary,
+            textAlign = TextAlign.Center,
+        )
         Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(28.dp))
             .padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             BasicTextField(value = draft, onValueChange = { draft = it }, modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
@@ -358,6 +376,13 @@ private fun Exchange(user: String, answer: String, jp: String) {
                 .padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Text(answer, fontSize = 16.sp)
                 if (jp.isNotEmpty() && jp != answer) Text(jp, Modifier.padding(top = 6.dp), color = colors.onSurfaceSecondary, fontSize = 13.sp)
+                // RC04 DS-18：每条 AI 回复气泡内显式标注（独立一行小字，不改正文样式/对比度）。
+                Text(
+                    AiDisclosure.AI_BUBBLE_TAG,
+                    Modifier.padding(top = 4.dp),
+                    fontSize = 11.sp,
+                    color = colors.onSurfaceVariantSummary,
+                )
             }
         }
     }

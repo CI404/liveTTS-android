@@ -8,8 +8,13 @@
 <link rel="stylesheet" href="./style.css">
 <style>
   /* 引擎自己占满整块 Web，取景（viewHint）用 CSS 变换裁切，不改渲染尺寸 */
+  /* Android WebView（真机 WebView 158 与模拟器 101 同样）：useWideViewPort=false 时
+     html/body 的 height:100% 与 100vh 都解析成 0（实测 html 0px、100vh 0px，window.innerHeight=837），
+     绝对定位的舞台因此高度 0 → WebGL canvas 0 高、模型完全看不见；另外普通定位的 WebGL canvas
+     在 Android WebView 上不参与合成（见 assets/live2d/index.html 的同款修复）。
+     改成 fixed：包含块是视口，100% 可用，并提升为独立合成层。 */
   #stage-wrap {
-    position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+    position: fixed; left: 0; top: 0; width: 100%; height: 100%;
     overflow: hidden; background: #0E1016;
   }
   #stage {
@@ -18,7 +23,12 @@
     transform-origin: 50% 50%;
     transition: transform .18s ease;
   }
-  #loading { max-width: 82vw; text-align: center; line-height: 1.5; }
+  /* vh 在本 WebView 里恒为 0：style.css 的 .loading{bottom:12%} 会落在输入栏后面，
+     改 fixed + 30% 让「解码 PMX…」在加载期间可见（加载完成后 .hidden 仍会隐藏它）。 */
+  #loading { max-width: 82vw; text-align: center; line-height: 1.5; position: fixed; bottom: 30%; }
+  /* 同上：style.css 的 .bubble{max-height:36vh} 会把气泡压成 0 高（文字被裁掉）。
+     给一个 px 上限（≈837px 视口的 36%）；位置仍用 style.css 的 top:104px（在顶栏按钮之下）。 */
+  #bubble { max-height: 300px; }
   /* Live2D Core 缺失/加载失败时的持久占位（非致命；3D / 语音照常） */
   #l2d-notice {
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
@@ -43,6 +53,7 @@
   ArkTS 回退到旧的 web/index.html。
 -->
 <script src="./engine.bundle.js"></script>
+<script src="./pmx-life.js"></script>
 
 <script>
 /*
@@ -91,6 +102,20 @@
   var backendKind = 'live2d';
   /** PMX 适配器实例（backendKind === 'pmx' 时与 adapter 是同一个对象；便于快速判空） */
   var pmxAdapter = null;
+  /**
+   * PMX 生命感控制器（pmx-life.js → window.PmxLife；DS-17 从鸿蒙主仓移植，字节一致）。
+   * 职责：在引擎内置待机（呼吸/重心/微目标/眨眼）之上叠加头部/视线/肩臂/发裙的增量姿态、
+   * 说话包络的节拍、情绪姿态与触碰反应；VMD 活跃时让位、退出时 restore 还原。
+   * 引擎依赖（setIdleEnabled/_readIdleParams/updateAnimation/applyMorph/idle.triggerAction/
+   * VmdPlayer.morphMap）在 Android 的 engine.bundle.js 里全部存在（与鸿蒙同一份 bundle）。
+   */
+  var pmxLife = null;
+  /** 会话状态（与鸿蒙 engine-host.html 的 window.liveConversation 同签名；未调用时恒 false） */
+  var listeningNow = false, thinkingNow = false;
+  window.liveConversation = function (listening, thinking) {
+    listeningNow = listening === true;
+    thinkingNow = thinking === true;
+  };
   /**
    * PMX 的 VMD 播放状态机（无 PMX 时为 'none'）。
    *
@@ -464,6 +489,8 @@
     try {
       if (backendKind !== 'pmx' || !pmxAdapter || typeof pmxAdapter.poke !== 'function') { return false; }
       var ok = pmxAdapter.poke(zone) === true;
+      // 生命感控制器同款触碰反应（点头/侧摆/上身倾）；loop 模式下即使引擎 poke 让位也算成功
+      if (pmxLife && (ok || pmxAnim.mode === 'loop')) { pmxLife.tap(zone); ok = true; }
       // 2026-12-17：触摸同时带一点语义情绪（与 Live2D Tap 的 smile/surprised 同量级），3s 自动淡回 neutral
       if (ok) {
         if (zone === 'head') { setEmotion('smile', 0.65); }
@@ -634,6 +661,8 @@
       };
       return {
         mode: pmxAnim.mode,
+        lifeBones: pmxLife ? pmxLife.slots.length : 0,
+        lifeAccessories: pmxLife ? pmxLife.tails.length : 0,
         label: pmxAnim.label,
         fadeT: Math.round(pmxAnim.fadeT * 1000) / 1000,
         fadeDur: pmxAnim.fadeDur,
@@ -653,6 +682,33 @@
       pmxAnim.measureVertices = on === true;
       pmxAnim.prevPos = null;
       return pmxAnim.measureVertices;
+    },
+
+    /**
+     * 生命感控制器状态快照（只读；排障/验收用：证明 pmx-life 已实例化并在逐帧步进）。
+     * 鸿蒙侧只把 lifeBones/lifeAccessories 放在 pmxAnimState；这里额外给一份可回读的实时量，
+     * 便于真机/模拟器用 `__ZIYAN_PROBE__.pmxLife()` 或 debug eval 核对呼吸/视线/触碰是否在动。
+     */
+    pmxLifeState: function () {
+      var L = pmxLife;
+      if (!L) { return { present: false }; }
+      return {
+        present: true,
+        enabled: L.enabled,
+        weight: Math.round(L.weight * 1000) / 1000,
+        loopWeight: Math.round(L.loopWeight * 1000) / 1000,
+        time: Math.round(L.time * 1000) / 1000,
+        parts: Object.keys(L.parts),
+        tails: L.tails.length,
+        face: L.face.length,
+        eyeX: Math.round(L.eyeX * 1000) / 1000, eyeY: Math.round(L.eyeY * 1000) / 1000,
+        headX: Math.round(L.headX * 1000) / 1000, headY: Math.round(L.headY * 1000) / 1000,
+        lean: Math.round(L.lean * 1000) / 1000, roll: Math.round(L.roll * 1000) / 1000,
+        touch: Math.round(L.touch * 1000) / 1000, expression: Math.round(L.expression * 1000) / 1000,
+        listen: Math.round(L.listen * 1000) / 1000, think: Math.round(L.think * 1000) / 1000,
+        spoken: Math.round(L.spoken * 1000) / 1000, beat: Math.round(L.beat * 1000) / 1000,
+        tapAfter: Math.round(L.tapAfter * 1000) / 1000
+      };
     },
 
     /**
@@ -680,10 +736,10 @@
       pmxAnim.measureVertices = true;
       pmxAnim.prevRot = null;
       pmxAnim.prevPos = null;
-      pmxAnim.metrics = [];
-      pmxAnim.maxJumpDeg = 0;
-      pmxAnim.maxVertexDisp = 0;
-      pmxAnim.loopClock = (typeof loopClock === 'number' && loopClock >= 0) ? loopClock : 2.0;
+    pmxAnim.metrics = [];
+    pmxAnim.maxJumpDeg = 0;
+    pmxAnim.maxVertexDisp = 0;
+    pmxAnim.loopClock = (typeof loopClock === 'number' && loopClock >= 0) ? loopClock : 2.0;
       pmxAnim.mode = 'main';
       pmxAnim.main.play({ loop: false });
       pmxAnim.main.seek(start);
@@ -920,6 +976,8 @@
     view: function () { return view; },
     /** 骨骼触碰日志（真机点击/自动化验证用：zone/ok/source/时间戳） */
     pokeLog: function () { return (window.__ZIYAN_POKE_LOG__ || []).slice(); },
+    /** PMX 生命感控制器（未加载 PMX 时为 null；排障/验收用） */
+    pmxLife: function () { return pmxLife; },
     /** 语义情绪（2026-12-15）：当前情绪 / 权重 / 适配器计划 */
     emotion: function () { return getEmotionHostInfo(); }
   };
@@ -1403,6 +1461,12 @@
     window.__probe = window.__probe || {};
     window.__probe.setTargetFps = function (n) { n = n|0; window.androidFps = (n > 0) ? Math.min(240, n) : 0; };
   }
+  // Android 宿主每 2s 调一次 __probe.drain()（Live2D 页由 probe.js 提供）；3D 页没有 probe.js，
+  // 缺了这些方法 evaluateJavascript 每 2s 抛一次 TypeError（日志只剩 LIPTRACE null）。
+  // 3D 页没有口型/渲染探针，返回 null 即可，宿主走同一条「无数据」分支。
+  if (typeof window.__probe.drain !== 'function') { window.__probe.drain = function () { return null; }; }
+  if (typeof window.__probe.info !== 'function') { window.__probe.info = function () { return null; }; }
+  if (typeof window.__probe.snapshot !== 'function') { window.__probe.snapshot = function () { return null; }; }
 
   function startLoop() {
     var loop = function (now) {
@@ -1427,13 +1491,14 @@
       // 无上限时 lastNow=now。dt 仍取真实间隔（已按 100ms 钳制），不随相位调整而变。
       lastNow = periodMs ? (gapMs >= periodMs ? now - (gapMs % periodMs) : lastNow + periodMs) : now;
       if (!(dt >= 0)) { dt = 0; }
+      var longFrame = dt > 100;
       if (dt > 100) { dt = 100; }      // 后台切回：钳制，避免动作瞬移
       var t0 = performance.now();
       // ★ tick 必须包 try/catch 并且**永远**重新排下一帧：
       //   一个 drawable 的异常不该让整个渲染循环静默停死（表现是「角色卡住、口型不动」，
       //   而且没有任何提示 —— 这种最难查）。连续失败太多次才升级成致命错误并回退旧页面。
       try {
-        tick(dt, now);
+        tick(dt, now, longFrame);
         frameErrors = 0;
       } catch (e) {
         frameErrors++;
@@ -1536,7 +1601,7 @@
     if (rec.maxVertexDisp > pmxAnim.maxVertexDisp) { pmxAnim.maxVertexDisp = rec.maxVertexDisp; }
   }
 
-  function tick(dt, now) {
+  function tick(dt, now, longFrame) {
     if (!bus || !adapter || fatalHit) { return; }
     diagTick();
 
@@ -1571,15 +1636,35 @@
     // PMX：先推进 VMD（写姿势），再由 adapter.update 完成蒙皮。
     // ⚠️ 动画活跃时绝不能走「姿势没变就跳过」的省电优化 —— 这里没有 skipUnchanged，
     //   而且 pmxAnimFrame 每帧都会写 localRot（淡入/淡出时尤其如此），蒙皮一定重算。
-    if (backendKind === 'pmx') { pmxAnimFrame(dt / 1000); }
+    if (backendKind === 'pmx') {
+      // 生命感控制器：先把上一帧叠加的骨骼增量还原回 VMD/待机基姿势，再推进 VMD；
+      // 动作活跃时先让待机交还骨骼，避免 release 擦掉动作首帧（与鸿蒙 engine-host.html 同序）。
+      if (pmxLife) {
+        pmxLife.restore();
+        if (pmxAnim.mode !== 'none' && pmxAnim.mode !== 'idle') { pmxLife.configure(false); }
+      }
+      pmxAnimFrame(dt / 1000);
+    }
     // 3D 待机与口型（内置程序化，无需素材）：
     //   · 没有 VMD 动作在播 → 开 idle（呼吸/重心/头微动/眨眼），有动作则让位给 VMD
     //   · 口型：参数总线的 mouthOpen → あ/口パク/mouth morph（找不到就跳过）
     if (backendKind === 'pmx' && pmxAdapter) {
       var motionBusy = pmxAnim.mode !== 'none' && pmxAnim.mode !== 'idle';
-      if (typeof pmxAdapter.setIdleEnabled === 'function') { pmxAdapter.setIdleEnabled(!motionBusy); }
+      if (pmxLife) { pmxLife.configure(!motionBusy); }
+      else if (typeof pmxAdapter.setIdleEnabled === 'function') { pmxAdapter.setIdleEnabled(!motionBusy); }
       if (typeof pmxAdapter.setMouthOpen === 'function') {
         pmxAdapter.setMouthOpen(params && typeof params.mouthOpen === 'number' ? params.mouthOpen : 0);
+      }
+      if (pmxLife) {
+        try {
+          pmxLife.step(dt / 1000, params, pmxAnim.mode, emotion.name, listeningNow,
+            thinkingNow && !lipEnv, lookUntil !== 0, !!(window.liveIdle || window.androidPaused), longFrame);
+        } catch (e) {
+          // 生命感层异常不能拖垮模型显示/口型/表情：还原骨骼并永久降级到引擎内置待机
+          pmxLife.restore();
+          pmxLife = null;
+          hostDiag('pmx-life', 'fallback');
+        }
       }
     }
     adapter.update(dt, params);
@@ -2309,6 +2394,16 @@
           pmxAnimAttach(adapter,
             motionB64.length > 0 ? b64ToBytes(motionB64) : null,
             idleB64.length > 0 ? b64ToBytes(idleB64) : null);
+          // 生命感控制器（呼吸/视线/眨眼/姿态/触碰）：与鸿蒙 engine-host.html 同一处初始化；
+          // 依赖 window.PmxLife（pmx-life.js）与同一份 engine.bundle.js 的 PmxAdapter API。
+          if (typeof window.PmxLife === 'function') {
+            try { pmxLife = new window.PmxLife(adapter, Math.random, pmxAnim.loop); }
+            catch (e) { pmxLife = null; hostDiag('pmx-life', 'unsupported'); }
+          }
+          if (pmxLife) {
+            hostDiag('pmx-life', 'ok bones=' + pmxLife.slots.length + ' accessories=' + pmxLife.tails.length
+              + ' face=' + pmxLife.face.length);
+          }
           pmxAnim.label = (typeof cfg.modelName === 'string' ? cfg.modelName : '')
             + (motionB64.length > 0 ? ' +motion' : '') + (idleB64.length > 0 ? ' +idle' : '');
           loading = false;
@@ -2392,6 +2487,7 @@
    */
 
   function pmxAnimDetach() {
+    pmxLife = null;
     try {
       if (pmxAnim.main && typeof pmxAnim.main.dispose === 'function') { pmxAnim.main.dispose(); }
       if (pmxAnim.loop && typeof pmxAnim.loop.dispose === 'function') { pmxAnim.loop.dispose(); }

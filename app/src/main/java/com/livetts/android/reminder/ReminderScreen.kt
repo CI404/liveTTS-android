@@ -40,6 +40,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -96,6 +98,22 @@ fun ReminderScreen(onBack: () -> Unit) {
         if (needGrant) permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    // 打开提醒页时把 pending 重新对账到系统：重复提醒按当前时区续排下一次；
+    // 被 force-stop / 系统清掉的闹钟也在这里补回来（一次性已过期的不补发）。
+    LaunchedEffect(Unit) {
+        val healed = withContext(Dispatchers.IO) {
+            runCatching { ReminderScheduler.healPending(context) }.getOrNull()
+        }
+        if (healed != null) {
+            pendingList = ReminderStore.load(context).pending
+            if (healed.rescheduled > 0 || healed.failed > 0) {
+                message = "已重新同步待触发提醒：重排 ${healed.rescheduled} 条" +
+                    (if (healed.failed > 0) "，失败 ${healed.failed} 条" else "") +
+                    (if (healed.expired > 0) "，已过期 ${healed.expired} 条" else "")
+            }
+        }
+    }
+
     /**
      * 提交一个槽位的新状态。
      *
@@ -150,6 +168,19 @@ fun ReminderScreen(onBack: () -> Unit) {
             }
         }
         commit(next)
+    }
+
+    /** 修改一条 pending 的重复类型（保持同一 seq；失败不改盘、不动旧闹钟）。 */
+    fun changeRepeat(entry: PendingOneShot, newRepeat: String) {
+        when (val r = ReminderScheduler.updatePendingRepeat(context, entry, newRepeat)) {
+            is ScheduleResult.Ok -> {
+                pendingList = ReminderStore.load(context).pending
+                val updated = pendingList.firstOrNull { it.seq == entry.seq } ?: entry
+                message = "已改为「${updated.repeatLabelZh()}」，下次 ${ReminderUi.humanTime(r.triggerAt)}"
+            }
+            is ScheduleResult.Failed ->
+                message = "改重复规则失败（${r.code}）：${r.message}"
+        }
     }
 
     val colors = MiuixTheme.colorScheme
@@ -305,11 +336,40 @@ fun ReminderScreen(onBack: () -> Unit) {
                             },
                         )
                     }
+                    // 重复类型编辑（P2）：仅一次 / 每天 / 每周 / 工作日 / 周末 / 每月。
+                    // 每周默认取当前触发日的星期；每月默认取当前触发日的几号（见 ReminderRepeat.retarget）。
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
+                    ) {
+                        REPEAT_CHOICES.forEach { (rep, label) ->
+                            val selected = ReminderRepeat.normalize(entry.repeat) == rep
+                            TextButton(
+                                text = if (selected) "✓$label" else label,
+                                onClick = { if (!selected) changeRepeat(entry, rep) },
+                                minWidth = 0.dp,
+                                minHeight = 40.dp,
+                                colors = if (selected) {
+                                    ButtonDefaults.textButtonColors(
+                                        color = colors.primary,
+                                        textColor = colors.onPrimary,
+                                    )
+                                } else {
+                                    ButtonDefaults.textButtonColors(
+                                        color = colors.secondaryContainerVariant,
+                                        textColor = colors.onSecondaryVariant,
+                                    )
+                                },
+                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
             if (pendingList.isEmpty()) {
                 Text(
-                    text = "一次性提醒：还没有排定的提醒（说「明天早上八点叫我」即可）",
+                    text = "待触发提醒：还没有（说「明天早上八点叫我」或「每天八点提醒我」即可）",
                     fontSize = 12.sp,
                     color = colors.onBackgroundVariant,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
@@ -540,9 +600,26 @@ private fun capabilityBanner(cap: ReminderCapability): String = when {
     !cap.notifyOk -> "通知被关掉了，开了也不会响，先去开启通知。"
     else -> "能力检查未通过"
 }
-/** 一次性提醒的时间文案：今天/明天/后天 HH:mm（跨天用日期）。 */
+/** 重复类型编辑按钮（顺序固定；标签短，窄屏/大字号用 FlowRow 自动换行）。 */
+private val REPEAT_CHOICES: List<Pair<String, String>> = listOf(
+    ReminderRepeat.NONE to "仅一次",
+    ReminderRepeat.DAILY to "每天",
+    ReminderRepeat.WEEKLY to "每周",
+    ReminderRepeat.WEEKDAYS to "工作日",
+    ReminderRepeat.WEEKENDS to "周末",
+    ReminderRepeat.MONTHLY to "每月",
+)
+
+/** 待触发提醒的时间文案：一次性 = 今天/明天/后天 HH:mm；重复 = 规则 + HH:mm（下次 明天 08:00）。 */
 private fun formatPending(entry: PendingOneShot): String {
     val zone = java.time.ZoneId.systemDefault()
+    if (entry.isRepeating) {
+        val h = ReminderRepeat.effectiveHour(entry, zone)
+        val m = ReminderRepeat.effectiveMinute(entry, zone)
+        val hm = String.format("%02d:%02d", h, m)
+        val next = if (entry.at > 0L) "（下次 ${ReminderUi.humanTime(entry.at)}）" else ""
+        return "${entry.repeatLabelZh()} $hm$next"
+    }
     val t = java.time.Instant.ofEpochMilli(entry.at).atZone(zone)
     val today = java.time.LocalDate.now(zone)
     val day = when (java.time.temporal.ChronoUnit.DAYS.between(today, t.toLocalDate())) {

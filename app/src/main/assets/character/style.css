@@ -1,0 +1,43 @@
+﻿/* ArkWeb 的网页层本身是白底，透明背景会透出白而不是 ArkTS 的深色，
+   所以这里直接把深色画在网页上，保证真机/PC 观感一致。 */
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%;
+  overflow: hidden;
+  background: #0E1016;
+  color: #EDEFF5;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+#stage { display: block; width: 100%; height: 100%; touch-action: none; }
+.bubble {
+  position: absolute; left: 50%; top: max(10%, 104px, var(--native-top, 0px), calc(env(safe-area-inset-top, 0px) + 64px));
+  transform: translateX(-50%);
+  width: max-content; box-sizing: border-box;
+  max-width: min(88vw, 540px); max-height: 36vh; overflow-y: auto;
+  overflow-wrap: anywhere; overscroll-behavior: contain;
+  padding: 14px 19px; border-radius: 22px 22px 22px 8px;
+  border: 1px solid rgba(149,222,209,.32);
+  background: rgba(19, 28, 40, .97);
+  color: #F1F6FC; font: 15px/1.5 "HarmonyOS Sans", system-ui, sans-serif;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .20), 0 2px 6px rgba(0,0,0,.09);
+  transition: opacity .18s ease, transform .18s ease;
+  opacity: 1;
+}
+.bubble.hidden { opacity: 0; transform: translateX(-50%) translateY(-5px) scale(.985); pointer-events: none; }
+.loading {
+  position: absolute; left: 50%; bottom: 12%; transform: translateX(-50%);
+  color: #9aa4b8; font: 13px system-ui, sans-serif;
+}
+.loading.hidden { display: none; }
+
+/* 双语气泡 */
+.bubble-main{font-size:16px;line-height:1.6;font-weight:500;white-space:pre-wrap;}
+.bubble-sub{font-size:14px;color:#D0DCEB;opacity:.94;margin-top:9px;line-height:1.55;padding-top:8px;border-top:1px solid rgba(190,213,247,.17);}
+.bubble-ai{color:#9AF2D2;font-weight:500;}
+.bubble{touch-action:pan-y;scrollbar-width:thin;scrollbar-color:#576777 transparent;}
+@media (prefers-reduced-motion: no-preference) {
+  .bubble-tail {animation: arrive .18s ease-out;}
+  @keyframes arrive {from {opacity:.55} to {opacity:1}}
+}
+
+@media (prefers-reduced-motion: reduce) { .bubble { transition: none; } }

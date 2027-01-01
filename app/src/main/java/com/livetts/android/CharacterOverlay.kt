@@ -1,6 +1,7 @@
 package com.livetts.android
 
 import android.util.Log
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.shape.CircleShape
@@ -40,10 +41,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.core.ConversationController
+import com.livetts.android.core.AiDisclosure
+import com.livetts.android.core.VoiceRearm
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import com.livetts.android.core.CardStore
@@ -257,19 +261,38 @@ internal fun CharacterOverlay(
     }
     LaunchedEffect(continuous,listening) {
         if(continuous && listening) {
-            delay(60000)
+            delay(VoiceRearm.LISTEN_LIMIT_MS)
             endLoop()
             speechHint="本轮已超时，连续对话已停止"
         }
     }
     LaunchedEffect(continuous,rearm,resumed) {
         if(continuous && rearm && resumed) {
-            if(withTimeoutOrNull(120000) {while(ConversationController.voiceBusy) delay(300);true}!=true) {
-                endLoop()
-                return@LaunchedEffect
+            // RC04 DS-18：等本轮回复（生成+朗读）真正结束 → 再静置一段（避免 TTS 尾音/残响被
+            // 识别进去）→ 复查草稿/听写/权限后自动续听。等待上限与鸿蒙一致（300s）；超时给提示并
+            // 结束连续对话。静置期间若又开始了新的朗读（如主动问候），回到等待循环，不误开麦。
+            val startedAt = SystemClock.elapsedRealtime()
+            fun timedOut(): Boolean = !VoiceRearm.shouldKeepWaiting(
+                continuous, resumed, SystemClock.elapsedRealtime() - startedAt,
+            )
+            var timeout = false
+            while (true) {
+                while (ConversationController.voiceBusy) {
+                    if (timedOut()) { timeout = true; break }
+                    delay(VoiceRearm.POLL_MS)
+                }
+                if (timeout) break
+                delay(VoiceRearm.SETTLE_DELAY_MS)
+                if (!ConversationController.voiceBusy) break
+                if (timedOut()) { timeout = true; break }
             }
-            delay(1000)
-            if(draft.isBlank() && !ConversationController.voiceBusy) {
+            if (timeout) {
+                endLoop()
+                speechHint = "等待回复超时，连续对话已停止"
+            } else if (VoiceRearm.canStartListening(
+                    continuous, resumed, draft.isBlank(), listening,
+                    ConversationController.voiceBusy, micDenied || asrUnusable,
+                )) {
                 rearm=false
                 onMicTap()
             } else endLoop()
@@ -289,6 +312,22 @@ internal fun CharacterOverlay(
         val text = draft.trim()
         if (text.isEmpty()) return
         if (!listening && onSubmit(text)) { draft = ""; com.livetts.android.core.ConversationController.composerDrafting = false }
+    }
+    // RC04 DS-18：角色页「■ 停止朗读」的语义（对齐鸿蒙 stopConversation / VoiceInputController）：
+    //  - 连续对话开启 + 角色页前台 + 当前不在听写 + 无权限/识别错误 → 只打断朗读，音频释放后自动续听；
+    //  - 听写中打断 / 手动停止 / 关闭连续对话 / 错误 / 权限拒绝 → 结束连续对话，不自动重试（给提示）。
+    fun stopReading() {
+        val wasListening = listening
+        ConversationController.stop()
+        if (VoiceRearm.afterUserInterrupt(
+                continuous, resumed, wasListening, micDenied || asrUnusable,
+            ) == VoiceRearm.Action.REARM) {
+            rearm = true
+            speechHint = "已停止朗读，稍后继续听…"
+        } else {
+            if (continuous || wasListening) endLoop()
+            speechHint = "已停止朗读"
+        }
     }
 
     // 切卡后顶栏角色名必须刷新；按 activeId 精准记忆，避免无效重组
@@ -330,8 +369,18 @@ internal fun CharacterOverlay(
             }
         }
         LaunchedEffect(resumed) {
+            var session = ConversationController.voiceSessionId()
             while(resumed) {
                 voiceActive=ConversationController.voiceBusy
+                // RC04 DS-18：切卡（onCardChanged 自增 voiceSessionId）→ 立即停止续听并结束连续对话。
+                val sid = ConversationController.voiceSessionId()
+                if (sid != session) {
+                    session = sid
+                    if (continuous || rearm || listening) {
+                        endLoop()
+                        speechHint = "已切换角色，连续对话已停止"
+                    }
+                }
                 delay(200)
             }
             voiceActive=false
@@ -357,6 +406,18 @@ internal fun CharacterOverlay(
                 .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(28.dp)).padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // RC04 DS-18：常驻 AI 生成标识（对齐鸿蒙 HomeDock 底部常驻 PrivacyConsent.aiLabel()）。
+            // 放在输入坞最上方，始终可见；不参与点击（外层输入栏已消费触摸，不会穿透到 WebView）。
+            Text(
+                text = AiDisclosure.AI_LABEL,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = colors.onSurfaceVariantSummary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (noModel && !listening && draft.isEmpty()) {
                 Row(Modifier.fillMaxWidth().clip(CircleShape).clickable(onClick = onOpenModels)
                     .heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -397,8 +458,7 @@ internal fun CharacterOverlay(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     // 主色实心：和普通说明文字区分开，一眼能看出是可点的停止操作。
                     com.livetts.android.space.Pill("■ 停止朗读", true) {
-                        ConversationController.stop()
-                        speechHint = "已停止朗读"
+                        stopReading()
                     }
                 }
             }

@@ -92,6 +92,13 @@ val cardModelsDir: File? =
 val hasWebAssets: Boolean = webSrcDir?.isDirectory == true
 val hasOnnxAssets: Boolean = onnxSrcDir?.isDirectory == true
 val hasCardAssets: Boolean = cardModelsDir?.isDirectory == true
+// RC04 DS-11：中文 G2P 词典（与鸿蒙 `rawfile/g2p/zh_dict.json` 同一份文件）。
+// 中文卡（如 furina_zh_v3）卡内不自带词典，统一从 APK assets `vits/tts/zh_dict.json` 读取；
+// 快照模式（assets-link）里没有它，所以无论是否走快照都从鸿蒙 rawfile 复制进 stagedAssets。
+val zhDictSrc: File? =
+    resolvedSourceRoot.takeIf { it.isNotEmpty() }
+        ?.let { File(it, "entry/src/main/resources/rawfile/g2p/zh_dict.json") }
+        ?.takeIf { it.isFile }
 val externalAssetsRequested: Boolean =
     providers.gradleProperty("livettsExternalAssets").getOrElse("true").toBoolean()
 // Newer HarmonyOS trees no longer ship the legacy WebView and HK416 assets.
@@ -138,6 +145,10 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
             into("vits/tts")
         }
     }
+    // 中文 G2P 词典：快照与直连两种模式都补进 `vits/tts/zh_dict.json`（G2P zh 路由从 assets 读取）。
+    if (zhDictSrc != null) {
+        from(zhDictSrc) { into("vits/tts") }
+    }
     into(stagedAssetsDir)
 
     doLast {
@@ -163,7 +174,25 @@ val stageExternalAssets = tasks.register<Sync>("stageExternalAssets") {
                     )
                 }
             }
-            logger.lifecycle("staged TTS G2P assets: meta.json + accent_dict.json + kana_phoneme.json")
+            // RC04 DS-11：zh 词典也必须进 APK（缺失时中文卡无声）。源树不可用时只警告，
+            // 保持「fresh clone 无鸿蒙源树也能出 shell APK」的既有约定。
+            if (zhDictSrc != null) {
+                val zhFile = stagedAssetsDir.get().file("vits/tts/zh_dict.json").asFile
+                if (!zhFile.isFile) {
+                    throw GradleException(
+                        "staged assets are missing vits/tts/zh_dict.json (looked at ${zhFile.absolutePath}). " +
+                            "It is staged from entry/src/main/resources/rawfile/g2p/zh_dict.json under " +
+                            "livettsSourceRoot (currently '$resolvedSourceRoot')."
+                    )
+                }
+            } else {
+                logger.warn(
+                    "livetts: zh_dict.json not staged (entry/src/main/resources/rawfile/g2p/zh_dict.json " +
+                        "not found under livettsSourceRoot='$resolvedSourceRoot') -> zh cards keep the " +
+                        "Japanese fallback voice and cannot speak Chinese"
+                )
+            }
+            logger.lifecycle("staged TTS G2P assets: meta.json + accent_dict.json + kana_phoneme.json + zh_dict.json")
         }
 
         if (!hasWebAssets && !useSnapshot) {

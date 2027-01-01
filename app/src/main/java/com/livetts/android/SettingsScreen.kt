@@ -1,6 +1,7 @@
 package com.livetts.android
 
 import android.util.Log
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.livetts.android.core.ConversationController
+import com.livetts.android.core.AiDisclosure
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import com.livetts.android.core.CardStore
@@ -59,6 +61,9 @@ internal fun SettingsScreen(
     report: List<String>,
     onBack: () -> Unit,
     onOpenReminder: () -> Unit,
+    onOpenLegal: () -> Unit,
+    onOpenMode: () -> Unit,
+    onReplayOnboarding: () -> Unit,
     selfTestLines: List<String>,
     selfTestRunning: Boolean,
     onRunSelfTest: () -> Unit,
@@ -226,6 +231,65 @@ internal fun SettingsScreen(
                 BasicComponent(title = "本地模型", summary = modelLine(status), onClick = { navigate(Screen.Models) })
             }
             CompanionPanel()
+            // DS-14：人设编辑面板（自带 SmallTitle("角色人设") + Card，无参数）
+            PersonaEditPanel()
+            // DS-12：联网工具面板（自带 SmallTitle("联网智能") + Card，隐私门已接入 PrivacyConsent）
+            CloudToolsPanel()
+            // RC04 DS-15：主动关怀面板（自带 SmallTitle("主动关怀") + Card，数据存本机 proactive_v1）
+            ProactiveSettingsPanel()
+            SmallTitle("隐私与模式")
+            Card {
+                BasicComponent(
+                    title = "隐私与协议",
+                    summary = privacySummary(context),
+                    onClick = onOpenLegal,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+                BasicComponent(
+                    title = "模式设置",
+                    summary = ModeSettings.summary(context),
+                    onClick = onOpenMode,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+                BasicComponent(
+                    title = "首次引导",
+                    summary = "重新查看欢迎页、隐私提示与运行方式选择",
+                    onClick = onReplayOnboarding,
+                    endActions = {
+                        Icon(
+                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+                // RC04 DS-18：首次朗读前的 AI 语音提示开关（界面「AI 生成」标识始终显示、不可关闭）
+                var voiceNoticeOn by remember { mutableStateOf(AiDisclosure.isVoiceNoticeEnabled(context)) }
+                BasicComponent(
+                    title = "首次播放 AI 语音提示",
+                    summary = if (voiceNoticeOn) {
+                        "首次朗读前播一次「以下内容由人工智能生成」（当前开启）"
+                    } else {
+                        "已关闭（界面「AI 生成」标识始终显示，不可关闭）"
+                    },
+                    onClick = {
+                        voiceNoticeOn = !voiceNoticeOn
+                        AiDisclosure.setVoiceNoticeEnabled(context, voiceNoticeOn)
+                    },
+                )
+            }
             SmallTitle("提醒")
             Card {
                 BasicComponent(
@@ -564,6 +628,18 @@ internal fun SettingsScreen(
     }
 }
 private const val TAG = "LiveSettings"
+/** 设置页「隐私与协议」入口的摘要行（只读小文件，主线程安全）。 */
+private fun privacySummary(context: Context): String =
+    if (PrivacyConsent.isAgreed(context)) {
+        "已同意隐私政策（版本 v${PrivacyConsent.POLICY_VERSION}）· 查看全文 / 撤回同意"
+    } else {
+        val v = PrivacyConsent.agreedVersion(context)
+        if (v.isNotEmpty()) {
+            "隐私政策已更新（已同意 v$v，当前 v${PrivacyConsent.POLICY_VERSION}）· 需重新同意，云端能力已停用"
+        } else {
+            "尚未同意 · 仅本地模式（云端对话 / 联网工具 / 在线语音识别已停用）"
+        }
+    }
 /** 二选一/多选一按钮的选中态配色：选中 = 主色底 + onPrimary，未选中 = pill 底 + 正文色。 */
 @Composable
 private fun choiceColors(selected: Boolean, colors: Colors): TextButtonColors =

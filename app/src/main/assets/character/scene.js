@@ -25,7 +25,13 @@
   var fpsParam = (fpsRaw === null || fpsRaw === '') ? NaN : Number(fpsRaw);
   // 合法档位 0（无上限）/1..240，与 Live2DController.setTargetFps / probe.js 的钳制一致。
   window.androidFps = isNaN(fpsParam) ? 30 : (fpsParam > 0 ? Math.min(240, fpsParam) : 0);
-  window.__probe = {setTargetFps(n) { n = n|0; window.androidFps = (n > 0) ? Math.min(240, n) : 0; }};
+  // Android 宿主每 2s 调一次 __probe.drain()（Live2D 页由 probe.js 提供）；3D 页没有 probe.js，
+  // 缺了这些方法 evaluateJavascript 每 2s 抛一次 TypeError（日志只剩 LIPTRACE null）。
+  // 3D 页没有口型/渲染探针，返回 null 即可，宿主走同一条「无数据」分支。
+  window.__probe = {
+    setTargetFps(n) { n = n|0; window.androidFps = (n > 0) ? Math.min(240, n) : 0; },
+    drain() { return null; }, info() { return null; }, snapshot() { return null; },
+  };
   const pause = b => {window.androidPaused = b;};
   if (a.type.toLowerCase() === 'pmx') {
     const b64 = async path => {

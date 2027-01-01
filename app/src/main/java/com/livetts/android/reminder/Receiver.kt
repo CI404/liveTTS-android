@@ -81,13 +81,41 @@ class ReminderReceiver : BroadcastReceiver() {
     private fun handleOneShot(context: Context, intent: Intent) {
         val title = intent.getStringExtra(ReminderScheduler.EXTRA_TITLE) ?: "LiveTTS · 提醒"
         val text = intent.getStringExtra(ReminderScheduler.EXTRA_TEXT) ?: "时间到啦"
-        // 触发即"已用掉"：从 pending 里删掉（提醒页列表随之消失）
         val seq = intent.getIntExtra(ReminderScheduler.EXTRA_SEQ, -1)
+        val notifySeq: Int
         if (seq >= 0) {
-            ReminderStore.removePending(context, seq)
-            ReminderConfig.log("一次性提醒已触发，移出 pending：seq=$seq \"$text\"")
+            val entry = ReminderStore.load(context).pending.firstOrNull { it.seq == seq }
+            if (entry == null) {
+                // 用户已取消（或条目已被清理）：残留闹钟不响 —— 取消后绝不能再冒出来
+                ReminderConfig.log("一次性提醒 seq=$seq 不在 pending（已取消/已触发），本次不响")
+                return
+            }
+            if (entry.isRepeating) {
+                // 重复提醒：**先续排下一次，再发本次通知**（与槽位同一顺序纪律）。
+                // 用 max(now, 计划时刻) 起算：Doze 晚到/关机错过多次也只补下一次，不连响。
+                val next = ReminderScheduler.nextTriggerAt(entry, maxOf(System.currentTimeMillis(), entry.at))
+                if (next != null) {
+                    val updated = entry.copy(at = next)
+                    if (ReminderScheduler.rescheduleOneShot(context, updated)) {
+                        val err = ReminderStore.addPending(context, updated)
+                        if (err != null) ReminderConfig.log("重复提醒续排成功但没写盘 seq=$seq：$err")
+                        ReminderConfig.log("重复提醒 seq=$seq 已续排下一次 at=$next")
+                    } else {
+                        // 排不上（如精确闹钟权限被撤）：条目保留原样，等开机/提醒页 healPending 重试
+                        ReminderConfig.log("重复提醒 seq=$seq 续排失败（保持原条目，等开机/提醒页补排）")
+                    }
+                } else {
+                    ReminderConfig.log("重复提醒 seq=$seq 算不出下一次（保持原条目）")
+                }
+            } else {
+                // 一次性：触发即"已用掉"，从 pending 删掉（提醒页列表随之消失）
+                ReminderStore.removePending(context, seq)
+                ReminderConfig.log("一次性提醒已触发，移出 pending：seq=$seq \"$text\"")
+            }
+            notifySeq = seq
+        } else {
+            notifySeq = (System.currentTimeMillis() / 1000L % 1000L).toInt()
         }
-        val notifySeq = if (seq >= 0) seq else (System.currentTimeMillis() / 1000L % 1000L).toInt()
         ReminderNotifier.notifyOneShot(context, notifySeq, title, text)
     }
 }

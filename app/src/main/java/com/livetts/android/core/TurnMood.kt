@@ -20,10 +20,11 @@ object TurnMood {
      * 按角色语种选择朗读文本（纯函数）：zh 卡读中文，其余读日语，日语为空则不朗读。
      *
      * ⚠ 这个函数只看 `manifest.language`，**不看本机声线是否真的能合成中文**。
-     * Android 版只移植了日语 kana G2P（见 `tts/VoiceCapability`），zh 卡的声线目前读不出中文
-     * → 直接把中文送进合成链只会得到"文本对了但无声"。需要真实出声的调用方（B3 跟进 /
-     * 任何主动发声）请用 [speechTextForVoice] 并传入声线能力。保留本函数是为了兼容旧调用与
-     * 既有回归断言（`V3AuditFixTest.speechTextFollowsCardLanguage`）。
+     * RC04 DS-11 起本机已移植 zh G2P（`tts/G2P` + `tts/VoiceCapability`），但中文要真出声还要求
+     * 卡内有真实 `.ms` 模型且设备是 arm64 真机（x86_64 模拟器 / 占位卡读不出中文）→ 直接把中文
+     * 送进合成链可能得到"文本对了但无声"。需要真实出声的调用方（B3 跟进 / 任何主动发声）请用
+     * [speechTextForVoice] 并传入声线能力。保留本函数是为了兼容旧调用与既有回归断言
+     * （`V3AuditFixTest.speechTextFollowsCardLanguage`）。
      */
     fun speechTextFor(language: String?, zh: String, jp: String): String = when (language ?: "ja") {
         "zh" -> zh.ifBlank { jp }
@@ -36,12 +37,15 @@ object TurnMood {
      * 规则（宁可不读，也不把读不出的文本送进合成链）：
      *  - `zh` 卡且 [zhVoiceUsable]（`VoiceCapability.supportsLanguage(voiceDir, "zh")`）→ 读中文；
      *    中文为空退回日语；
-     *  - 其余情况（ja 卡 / 内置声线 / zh 卡但本机中文声线不可用）→ 读日语台词 [jp]；
+     *  - 其余情况（ja 卡 / 内置声线 / zh 卡但本机中文声线不可用：无真实 `.ms` 模型、占位卡、
+     *    或 x86_64 模拟器无 MindSpore 原生库）→ 读日语台词 [jp]；
      *    [jp] 为空返回空串 = 跳过朗读（气泡照常显示）。
      *
-     * 为什么 zh 卡读不出中文时要退回日语：Android 的 TTS 只有内置 HK416 日语声线
-     * （zh 卡内声线不兼容会回退到它），气泡用中文、声音用日语是本 App 所有回复的既有形态；
-     * 跟进消息也照此办理才能"真实出声"，而不是只弹一个中文气泡。
+     * 为什么 zh 卡读不出中文时要退回日语：Android 的 TTS 内置声线是 HK416 日语
+     * （zh 卡内声线不可用时 `Voice.fallback()` 会回退到它），气泡用中文、声音用日语是本 App
+     * 所有回复的既有形态；跟进消息也照此办理才能"真实出声"，而不是只弹一个中文气泡。
+     * RC04 DS-11 后 zh 卡在 arm64 真机 + 真实 `.ms` 声线（如 furina_zh_v3）时
+     * `zhVoiceUsable=true` → 朗读中文。
      */
     fun speechTextForVoice(
         language: String?,

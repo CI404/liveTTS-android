@@ -15,6 +15,7 @@ import com.livetts.android.persona.PersonaPrompts
 import com.livetts.android.persona.ReplyParser
 import com.livetts.android.persona.TtsText
 import com.livetts.android.reminder.ReminderScheduler
+import com.livetts.android.reminder.ReminderRepeat
 import com.livetts.android.reminder.ScheduleResult
 import com.livetts.android.tts.AudioOut
 import com.livetts.android.tts.SynthesisResult
@@ -493,6 +494,18 @@ object ConversationController {
     /** 本轮是否已被打断 / 切卡作废（Voice 层与流式回调共用）。 */
     private fun stale(epoch: Int): Boolean = turnEpoch.get() != epoch
 
+    /**
+     * RC04 DS-18：语音会话代次（只在切卡时自增）。
+     *
+     * 角色页连续对话的 200ms 轮询用它发现「切卡」：变化即结束连续对话/续听，
+     * 避免旧角色的连续对话在新角色上自动重新打开麦克风。与 [turnEpoch] 分开：
+     * 用户主动「停止朗读」只动 [turnEpoch]（续听要继续），切卡才动这里（续听必须停）。
+     */
+    private val voiceSession = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** 当前语音会话代次（切卡自增）；只读，供角色页轮询。 */
+    fun voiceSessionId(): Int = voiceSession.get()
+
     val turnMoodEnabled: Boolean get() = turnMood.enabled
 
     /** 启动时从本机偏好恢复开关（默认 false）。 */
@@ -525,6 +538,7 @@ object ConversationController {
      * 清情绪 / 渲染态 / 状态行。可重复调用（幂等）。
      */
     fun onCardChanged() {
+        voiceSession.incrementAndGet()
         turnEpoch.incrementAndGet()
         turnMood.clear()
         activeMoodToken = TurnMoodController.DISABLED
@@ -1180,23 +1194,59 @@ object ConversationController {
             Log.i(TAG, "skill ${if (alarmStyle) "alarm" else "reminder"}: no parseable time in \"$input\"")
             return "何時にするの？" to "几点？"
         }
-        val text = "到时间啦（${parsed.labelZh}）"
-        // 记账版：分配单调递增 seq + 写进 reminders.json 的 pending（提醒页可见可取消、开机可重排）
-        val result = ReminderScheduler.scheduleOneShotRecorded(
-            context = ctx,
-            triggerAtMillis = parsed.triggerAtMillis,
-            title = "角色提醒",
-            text = text,
-            asAlarmClock = alarmStyle,
-        )
+        // RC04 DS-15：重复规则（每天/每周X/工作日/周末/每月X号）——没有重复词 → null → 走原一次性逻辑
+        val rep = ReminderRepeat.parse(input)
+        val result: ScheduleResult
+        var repeatZh = ""
+        var repeatJa = ""
+        if (rep != null) {
+            val z = java.time.Instant.ofEpochMilli(parsed.triggerAtMillis)
+                .atZone(java.time.ZoneId.systemDefault())
+            val hm = String.format("%02d:%02d", z.hour, z.minute)
+            repeatZh = ReminderRepeat.labelZh(rep.repeat, rep.daysOfWeek, rep.monthDay)
+            repeatJa = ReminderRepeat.labelJa(rep.repeat, rep.daysOfWeek, rep.monthDay)
+            result = ReminderScheduler.scheduleRepeatingRecorded(
+                context = ctx,
+                repeat = rep.repeat,
+                hour = z.hour,
+                minute = z.minute,
+                daysOfWeek = rep.daysOfWeek,
+                monthDay = rep.monthDay,
+                title = "角色提醒",
+                text = "到时间啦（$repeatZh $hm）",
+                asAlarmClock = alarmStyle,
+            )
+        } else {
+            val text = "到时间啦（${parsed.labelZh}）"
+            // 记账版：分配单调递增 seq + 写进 reminders.json 的 pending（提醒页可见可取消、开机可重排）
+            result = ReminderScheduler.scheduleOneShotRecorded(
+                context = ctx,
+                triggerAtMillis = parsed.triggerAtMillis,
+                title = "角色提醒",
+                text = text,
+                asAlarmClock = alarmStyle,
+            )
+        }
         return when (result) {
             is ScheduleResult.Ok -> {
-                Log.i(
-                    TAG,
-                    "skill ${if (alarmStyle) "alarm" else "reminder"} OK: " +
-                        "${parsed.labelZh} at=${parsed.triggerAtMillis}（已记账，提醒页可见可取消）",
-                )
-                "${parsed.labelJa}セットしたわ。" to "${parsed.labelZh} 设好了。"
+                if (rep != null) {
+                    val z = java.time.Instant.ofEpochMilli(parsed.triggerAtMillis)
+                        .atZone(java.time.ZoneId.systemDefault())
+                    val hm = String.format("%02d:%02d", z.hour, z.minute)
+                    Log.i(
+                        TAG,
+                        "skill ${if (alarmStyle) "alarm" else "reminder"} OK(repeat=${rep.repeat}): " +
+                            "$repeatZh $hm",
+                    )
+                    "「$repeatZh」$repeatJa にセットしたわ。" to "${repeatZh} $hm 设好了。"
+                } else {
+                    Log.i(
+                        TAG,
+                        "skill ${if (alarmStyle) "alarm" else "reminder"} OK: " +
+                            "${parsed.labelZh} at=${parsed.triggerAtMillis}（已记账，提醒页可见可取消）",
+                    )
+                    "${parsed.labelJa}セットしたわ。" to "${parsed.labelZh} 设好了。"
+                }
             }
             is ScheduleResult.Failed -> {
                 Log.w(TAG, "skill failed: ${result.code} ${result.message}")
@@ -1495,6 +1545,17 @@ object ConversationController {
                     Log.i(TAG, "filler superseded (gen $gen != $speechGen), drop \"$phrase\"")
                     return@execute
                 }
+                // RC04 DS-18：语气词也可能是本机第一次出声 → 先播一次 AI 语音提示（成功播出才落盘）。
+                try {
+                    val tts = ensureLocked(context)
+                    playVoiceNoticeOnce(context, tts, gen)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "voice-notice before filler failed: ${t.message}")
+                }
+                if (gen != speechGen) {
+                    Log.i(TAG, "filler superseded after voice notice (gen $gen != $speechGen), drop \"$phrase\"")
+                    return@execute
+                }
                 // 语气词也是真实朗读：播放期间渲染跟随「动画流畅度」设置，不锁生成帧率。
                 try {
                     setSpeaking(true)
@@ -1619,6 +1680,48 @@ object ConversationController {
             currentOut?.let { runCatching { it.cancel() } }
         }
 
+        /**
+         * RC04 DS-18：首次朗读前播一次「以下内容由人工智能生成」（对齐鸿蒙
+         * `Index.playAiVoiceNoticeOnce`）。
+         *
+         *  - 只在真正出声后写 `ai_voice_notice.txt`（[speakSegment] 返回 true 且本轮代次未被顶掉）；
+         *    合成失败、被 [stopAll] 打断、切卡顶掉都不写 → 下次朗读重试（宁可重复，不可漏播）。
+         *  - 开关关闭（`ai_voice_notice_enabled.txt = off`）时不播也不写标记，重新打开后仍会播一次。
+         *  - 在 voice worker 内、正文之前同步播完（与正文同一串行链，不抢 TTS 上下文）。
+         *  - 屏幕提示：状态行 + Toast 显示中文原句（与鸿蒙 report + showToast 一致）。
+         */
+        private fun playVoiceNoticeOnce(context: Context, tts: TtsEngine, myGen: Int): Boolean {
+            if (myGen != speechGen) return false
+            val app = context.applicationContext
+            val done = AiDisclosure.voiceNoticeDone(app)
+            val enabled = AiDisclosure.isVoiceNoticeEnabled(app)
+            if (!AiDisclosure.shouldPlayVoiceNotice(done, enabled)) return false
+            val zhVoice = VoiceCapability.zhVoiceUsable(voiceDir)
+            val spoken = AiDisclosure.voiceSpoken(zhVoice)
+            Log.i(TAG, "voice-notice: first TTS notice lang=${if (zhVoice) "zh" else "ja"}")
+            main.post {
+                sink?.status(AiDisclosure.AI_VOICE_TEXT)
+                runCatching {
+                    android.widget.Toast.makeText(
+                        app, AiDisclosure.AI_VOICE_TEXT, android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            val played = try {
+                speakSegment(context, tts, spoken, myGen)
+            } catch (t: Throwable) {
+                Log.w(TAG, "voice-notice: playback failed: ${t.message}")
+                false
+            }
+            if (played && myGen == speechGen) {
+                val persisted = AiDisclosure.markVoiceNoticeDone(app)
+                Log.i(TAG, "voice-notice: played, marked=$persisted")
+                return true
+            }
+            Log.i(TAG, "voice-notice: not played (cancelled/failed), will retry next time")
+            return false
+        }
+
         fun speak(context: Context, jp: String) {
             val text = TtsText.normalize(jp)
             if (text.isEmpty()) return
@@ -1636,6 +1739,8 @@ object ConversationController {
             worker.execute {
                 try {
                     val tts = ensureLocked(context)
+                    // RC04 DS-18：首次朗读前先播一次 AI 语音提示（成功播出才写标记；被打断/失败下次重试）
+                    playVoiceNoticeOnce(context, tts, myGen)
                     for (segment in segments) {
                         if (myGen != speechGen) {
                             Log.i(TAG, "speak superseded (gen $myGen != $speechGen), drop \"${segment}\"")
@@ -1663,10 +1768,10 @@ object ConversationController {
             }
         }
 
-        private fun speakSegment(context: Context, tts: TtsEngine, segment: String, myGen: Int) {
+        private fun speakSegment(context: Context, tts: TtsEngine, segment: String, myGen: Int): Boolean {
             if (myGen != speechGen) {
                 Log.i(TAG, "speak superseded before synth (gen $myGen != $speechGen), drop \"$segment\"")
-                return
+                return false
             }
             val t0 = SystemClock.elapsedRealtime()
             val result: SynthesisResult = try {
@@ -1679,7 +1784,7 @@ object ConversationController {
             // 合成期间被切卡 / 打断 / 新一轮顶掉：不建包络、不建 AudioOut、不出声
             if (myGen != speechGen) {
                 Log.i(TAG, "speak superseded after synth (gen $myGen != $speechGen), drop \"$segment\"")
-                return
+                return false
             }
             val synthMs = SystemClock.elapsedRealtime() - t0
             if (result.pcm.isEmpty()) {
@@ -1689,7 +1794,7 @@ object ConversationController {
                 // 600ms 就恢复 neutral（后段还在念），final 情绪晚到也会被当成迟到事件丢弃。
                 // 静默失败检查（lead）：合成空结果时给用户一行提示，别让人以为"她没说话"
                 main.post { sink?.status("没合成出声音（${result.note}）") }
-                return
+                return false
             }
             val env = envelopeOf(result.pcm)
             var envMax = 0f
@@ -1746,6 +1851,8 @@ object ConversationController {
                     "env=${env.size}x${ENVELOPE_STEP_MS}ms envMax=$envMax " +
                     "play=${playMs}ms playWall=${playWall}ms",
             )
+            // RC04 DS-18：真正出过声（playBlocking 走到了播放）且本轮代次没有被 stopAll/新一轮顶掉
+            return playMs > 0L && myGen == speechGen
         }
 
         /** 等 TTS 队列清空（含播放结束）。返回是否真的等到。 */
@@ -1871,7 +1978,12 @@ class Live2DSink(
 ) : ConversationController.Sink {
 
     override fun bubble(jp: String, zh: String) {
-        controller()?.say(jp, zh)
+        val c = controller() ?: return
+        c.say(jp, zh)
+        // RC04 DS-18：气泡内「AI 生成」显式标识。Live2D 页的 app.js 把 1.0 的 aiTag 注释掉了，
+        // 这里在气泡正文之后幂等追加一行小字（PMX 页已有 .bubble-ai → 只统一样式不重复建）。
+        // 与 B3 的「来自任务跟进」正文前缀共存：标签是独立 DOM 子节点，不改正文。
+        c.evalRaw(AiDisclosure.bubbleTagJs())
     }
 
     override fun status(text: String) {

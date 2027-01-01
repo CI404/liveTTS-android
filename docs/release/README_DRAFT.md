@@ -1,6 +1,7 @@
 # README 草稿（面向 GitHub）
 
 > 状态：P0 交付物（A5），2026-12-11
+> **已被取代（2027-01-01，DS-16）**：仓库根 `README.md` 已按 V3 / RC04 重写（当前版本 3.0.0 / versionCode 9，含 RC04 对齐进展与已知差异）。本文是 2026-12-11 的早期草稿，仅保留作历史参考；其中 v2.x 口径（如"不提供预编译 APK"、旧版本号、旧资产路径/命令）以根 `README.md`、`docs/release/RELEASE_NOTES_v3.0.0.md` 与实际 `scripts/` 为准。
 > 说明：本文是**草稿**，定稿前请补齐标记为 `<...>` 的部分（作者名、仓库地址、许可年份）。
 > 复制到仓库根目录时改名 `README.md`，并把 `<你的名字或组织>` 等占位符替换掉。
 > 内容依据：`docs\PLAN.md`、`docs\network\NETWORK_POLICY.md`、`docs\release\OPENSOURCE_COMPLIANCE.md`。

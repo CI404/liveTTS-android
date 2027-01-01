@@ -23,34 +23,96 @@ data class LoadResult(
  *
  * 为什么要落盘：以前只排进 AlarmManager 不记账 —— 界面看不到、也没法取消，
  * 用户设了就只能等它响（真机事故：一条 09:00 的一次性闹钟挂了一整天）。
+ *
+ * P2：同一结构也承载**重复提醒**（[repeat] != none）。`at` 始终表示「下一次触发时刻」：
+ *  - 一次性（none）：固定不变，触发后移出 pending；
+ *  - 重复：每次触发后由 Receiver 重排下一次并回写 `at`；开机/时区变化由 BootReceiver 重排。
+ * 新增字段全部带默认值，老 `reminders.json`（只有 seq/at/title/text）读出来仍是 none，不丢数据。
  */
 data class PendingOneShot(
     val seq: Int,
-    /** 计划触发时刻（epoch ms） */
+    /** 计划触发时刻（epoch ms）；重复提醒 = 下一次触发时刻 */
     val at: Long,
     val title: String,
     val text: String,
+    /** none / daily / weekly / weekdays / weekends / monthly（见 [ReminderRepeat]） */
+    val repeat: String = ReminderRepeat.NONE,
+    /** weekly 用：ISO 1=周一..7=周日（其它类型为空） */
+    val daysOfWeek: List<Int> = emptyList(),
+    /** monthly 用：每月几号 1..31（其它类型为 0） */
+    val monthDay: Int = 0,
+    /** 重复提醒的本地钟面时间（0..23 / 0..59）；-1 = 老数据/一次性，由 `at` 推导 */
+    val hour: Int = -1,
+    val minute: Int = -1,
+    /** 是否用 setAlarmClock（用户说"叫我起床"的闹钟语义；开机重排时保持） */
+    val asAlarmClock: Boolean = false,
 ) {
+    /** 是否重复提醒（未知重复类型按 none 处理） */
+    val isRepeating: Boolean get() = ReminderRepeat.normalize(repeat) != ReminderRepeat.NONE
+
+    /** 重复类型的归一值（写盘/比较用） */
+    val repeatType: String get() = ReminderRepeat.normalize(repeat)
+
+    /** 中文重复标签（"仅一次"/"每天"/"每周一、三"…） */
+    fun repeatLabelZh(): String = ReminderRepeat.labelZh(repeat, daysOfWeek, monthDay)
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("seq", seq)
         put("at", at)
         put("title", title)
         put("text", text)
+        // ---- P2 扩展键（老版本忽略未知键；缺这些键 = none） ----
+        put("repeat", repeatType)
+        if (daysOfWeek.isNotEmpty()) {
+            put("daysOfWeek", org.json.JSONArray().apply { for (d in ReminderRepeat.normalizeDays(daysOfWeek)) put(d) })
+        }
+        if (monthDay in 1..31) put("monthDay", monthDay)
+        if (hour in 0..23) put("hour", hour)
+        if (minute in 0..59) put("minute", minute)
+        if (asAlarmClock) put("asAlarmClock", true)
     }
 
-    /** 已过期（计划时刻已过但没触发：关机/Doze 错过） */
-    fun expired(now: Long = System.currentTimeMillis()): Boolean = at <= now
+    /**
+     * 已过期（计划时刻已过但没触发：关机/Doze 错过）。
+     * 重复提醒永远有下一次，不显示"已过期"（过期后由 Receiver/BootReceiver/提醒页补排）。
+     */
+    fun expired(now: Long = System.currentTimeMillis()): Boolean = !isRepeating && at <= now
 
     companion object {
         fun fromJson(o: JSONObject): PendingOneShot? {
             val seq = o.optInt("seq", -1)
             val at = o.optLong("at", 0L)
             if (seq < 0 || at <= 0L) return null
+            val repeat = ReminderRepeat.normalize(o.optString("repeat", ReminderRepeat.NONE))
+            val days = ArrayList<Int>()
+            o.optJSONArray("daysOfWeek")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val d = arr.optInt(i, 0)
+                    if (d in 1..7 || d == 0) days += d
+                }
+            }
+            val monthDay = if (repeat == ReminderRepeat.MONTHLY) o.optInt("monthDay", 0) else 0
+            val hour = o.optInt("hour", -1).let { if (it in 0..23) it else -1 }
+            val minute = o.optInt("minute", -1).let { if (it in 0..59) it else -1 }
+            // weekly 没选星期 = 无法计算下一次：退回 none（不丢提醒、不崩）
+            val safeRepeat = if (repeat == ReminderRepeat.WEEKLY && ReminderRepeat.normalizeDays(days).isEmpty()) {
+                ReminderRepeat.NONE
+            } else if (repeat == ReminderRepeat.MONTHLY && monthDay !in 1..31) {
+                ReminderRepeat.NONE
+            } else {
+                repeat
+            }
             return PendingOneShot(
                 seq = seq,
                 at = at,
                 title = o.optString("title", "LiveTTS · 提醒"),
                 text = o.optString("text", "时间到啦"),
+                repeat = safeRepeat,
+                daysOfWeek = ReminderRepeat.normalizeDays(days),
+                monthDay = monthDay,
+                hour = hour,
+                minute = minute,
+                asAlarmClock = o.optBoolean("asAlarmClock", false),
             )
         }
     }

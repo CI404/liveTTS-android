@@ -7,7 +7,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import com.livetts.android.core.Companion as Memory
 import com.livetts.android.core.CardStore
+import com.livetts.android.core.Dialogue
 import kotlinx.coroutines.*
+import java.time.Instant
+import java.time.ZoneId
 import java.time.LocalTime
 
 /** 清空日记的确认步骤：当前角色一次确认，全部角色两次独立确认。 */
@@ -41,6 +44,62 @@ internal fun executeDiaryClear(ctx: android.content.Context, id: String?, all: B
         Memory.clearDiary(ctx, null)
         CardStore.list(ctx).forEach { Memory.clearDiary(ctx, it.id) }
     } else Memory.clearDiary(ctx, id)
+}
+
+/** 清空最近对话的确认步骤（DS-14）：当前角色一次确认，全部角色两次独立确认（与清空日记同口径）。 */
+internal enum class RecentClearStep { NONE, CURRENT, ALL_FIRST, ALL_SECOND }
+
+internal object RecentClearFlow {
+    fun request(step: RecentClearStep, all: Boolean): RecentClearStep = when {
+        all -> if (step == RecentClearStep.ALL_FIRST) RecentClearStep.ALL_SECOND else RecentClearStep.ALL_FIRST
+        else -> RecentClearStep.CURRENT
+    }
+    /** 只有当前角色的一次确认或全部角色的第二次确认才允许执行清空。 */
+    fun confirmed(step: RecentClearStep): Boolean =
+        step == RecentClearStep.CURRENT || step == RecentClearStep.ALL_SECOND
+    fun title(step: RecentClearStep): String = when (step) {
+        RecentClearStep.CURRENT -> "清空当前角色的最近对话？"
+        RecentClearStep.ALL_FIRST -> "清空全部角色的最近对话？"
+        RecentClearStep.ALL_SECOND -> "再次确认：清空全部角色的最近对话？"
+        RecentClearStep.NONE -> ""
+    }
+    fun body(step: RecentClearStep, name: String): String = when (step) {
+        RecentClearStep.CURRENT ->
+            "将删除「$name」保存在本机的最近对话记录，之后角色不再引用这些内容接话。已记住的事实与记忆、每日日记、角色状态、计划和提醒都会保留；此操作无法撤销。"
+        RecentClearStep.ALL_FIRST, RecentClearStep.ALL_SECOND ->
+            "危险操作：这将删除所有角色保存在本机的最近对话记录，操作不可撤销；每个角色已记住的事实与记忆、每日日记、角色状态、计划和提醒都会保留。"
+        RecentClearStep.NONE -> ""
+    }
+}
+
+/**
+ * 清空最近对话（只删 `companion_<card>` 的 `chat` 键 + 该角色的内存会话 turns/context）。
+ * 绝不调用 Companion.clear / clearDiary：事实与记忆、日记、角色状态、计划（space_v1）、提醒（reminders）原样保留。
+ * @param all true = 全部角色（含内置角色 .builtin 与卡目录下的所有角色）；false = 仅 id（null = 内置角色）
+ */
+internal fun executeRecentClear(ctx: android.content.Context, id: String?, all: Boolean) {
+    if (all) {
+        Dialogue.forgetAll()
+        val cardIds = CardStore.list(ctx).map { it.id } +
+            (runCatching { CardStore.cardsDir(ctx).listFiles() }.getOrNull() ?: emptyArray())
+                .filter { it.isDirectory && !it.name.startsWith(".") }.map { it.name }
+        (listOf<String?>(null) + cardIds).distinct().forEach { Memory.clearRecent(ctx, it) }
+    } else {
+        Dialogue.forget(id)
+        Memory.clearRecent(ctx, id)
+    }
+}
+
+/** 最近对话展示用时间格式：`2027/1/1  15:04`（非法/非正时间戳返回空串）。 */
+internal object RecentChatFormat {
+    fun timeLabel(at: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+        if (at <= 0L) return ""
+        return runCatching {
+            val t = Instant.ofEpochMilli(at).atZone(zone)
+            "${t.year}/${t.monthValue}/${t.dayOfMonth}  " +
+                t.hour.toString().padStart(2, '0') + ":" + t.minute.toString().padStart(2, '0')
+        }.getOrDefault("")
+    }
 }
 
 @Composable internal fun Memories(id:String?,name:String) {
@@ -89,6 +148,7 @@ internal fun executeDiaryClear(ctx: android.content.Context, id: String?, all: B
             Pill("清空全部角色的日记"){clear=DiaryClearFlow.request(clear,true)}
         }
     }
+    RecentChatPanel(id, name)
     if(clear!=DiaryClearStep.NONE) Confirm(DiaryClearFlow.title(clear),DiaryClearFlow.body(clear,name),
         {clear=DiaryClearStep.NONE}) {
         if(!DiaryClearFlow.confirmed(clear)) {

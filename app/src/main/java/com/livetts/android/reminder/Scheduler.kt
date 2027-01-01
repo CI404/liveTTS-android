@@ -144,6 +144,20 @@ object ReminderScheduler {
     }
 
     /**
+     * 一条待触发提醒（一次性或重复）的下一次触发时刻（epoch ms）。纯函数，可单测。
+     *
+     *  - none：固定 `at`，已过返回 null（过期一次性，不补发）；
+     *  - 重复：严格晚于 [nowMillis] 的下一次（错过多次只补下一次，不连响），
+     *    钟面时间用条目里存的 hour/minute（时区变化后仍按本地钟点响），
+     *    算法与槽位 [nextTriggerAt] 同一套 `LocalDate.atTime().atZone(zone)`（RC03 时区修复）。
+     */
+    fun nextTriggerAt(
+        entry: PendingOneShot,
+        nowMillis: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Long? = ReminderRepeat.nextTriggerAt(entry, nowMillis, zone)
+
+    /**
      * 注册一个槽位的下一次提醒。
      *
      * **就地写回** slot 的 enabled / registered / nextTriggerAt / lastError —— 调用方负责
@@ -375,7 +389,7 @@ object ReminderScheduler {
         )
         if (r is ScheduleResult.Ok) {
             val err = ReminderStore.addPending(
-                context, PendingOneShot(seq, triggerAtMillis, title, text),
+                context, PendingOneShot(seq, triggerAtMillis, title, text, asAlarmClock = asAlarmClock),
             )
             if (err != null) {
                 ReminderConfig.log("一次性提醒排上了但没记账：$err（界面看不到，重启会丢）")
@@ -384,6 +398,150 @@ object ReminderScheduler {
             }
         }
         return r
+    }
+
+    /**
+     * P2：排一条**重复提醒**并记账（每天/每周X/工作日/周末/每月X日）。
+     *
+     * 与一次性 [scheduleOneShotRecorded] 的区别：
+     *  - 首次触发由 [ReminderRepeat.nextAt] 从 `nowMillis` 起算（严格晚于现在），
+     *    **不受一次性 7 天上限约束**（重复提醒每次触发后只排下一次，永远落在近期，与槽位同理）；
+     *  - 写进 `pending` 的条目带 repeat/daysOfWeek/monthDay/hour/minute，触发后由 Receiver 续排。
+     *
+     * 返回 Ok(首次触发时刻) 或 Failed（规则无法计算 / 精确闹钟权限 / 系统异常）。
+     */
+    fun scheduleRepeatingRecorded(
+        context: Context,
+        repeat: String,
+        hour: Int,
+        minute: Int,
+        daysOfWeek: List<Int> = emptyList(),
+        monthDay: Int = 0,
+        title: String,
+        text: String,
+        asAlarmClock: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): ScheduleResult {
+        val r = ReminderRepeat.normalize(repeat)
+        if (r == ReminderRepeat.NONE) {
+            return ScheduleResult.Failed(E_UNKNOWN, "重复规则为空（应使用一次性提醒）")
+        }
+        val days = if (r == ReminderRepeat.WEEKLY) ReminderRepeat.normalizeDays(daysOfWeek) else emptyList()
+        val md = if (r == ReminderRepeat.MONTHLY) monthDay else 0
+        if (r == ReminderRepeat.WEEKLY && days.isEmpty()) {
+            return ScheduleResult.Failed(E_UNKNOWN, "每周重复需要至少选一个星期（例如每周一）")
+        }
+        if (r == ReminderRepeat.MONTHLY && md !in 1..31) {
+            return ScheduleResult.Failed(E_UNKNOWN, "每月重复需要 1–31 之间的日期（例如每月 15 日）")
+        }
+        val first = ReminderRepeat.nextAt(r, hour, minute, days, md, nowMillis, zone)
+            ?: return ScheduleResult.Failed(E_UNKNOWN, "重复规则算不出下一次触发时间")
+
+        val seq = ReminderStore.allocateSeq(context)
+        val res = setAlarm(
+            context, requestCodeForOneShot(seq), first, title, text, asAlarmClock, seq,
+        )
+        if (res is ScheduleResult.Ok) {
+            val entry = PendingOneShot(
+                seq = seq, at = first, title = title, text = text,
+                repeat = r, daysOfWeek = days, monthDay = md,
+                hour = hour, minute = minute, asAlarmClock = asAlarmClock,
+            )
+            val err = ReminderStore.addPending(context, entry)
+            if (err != null) {
+                ReminderConfig.log("重复提醒排上了但没记账：$err（界面看不到，重启会丢）")
+            } else {
+                ReminderConfig.log("重复提醒已排定并记账：seq=$seq repeat=$r at=$first \"$text\"")
+            }
+        }
+        return res
+    }
+
+    /**
+     * 修改一条 pending 的重复类型（提醒页编辑用；保持同一 seq / requestCode）。
+     *
+     * 先算新规则（[ReminderRepeat.retarget]），算不出/排不上都不改盘、不取消旧闹钟；
+     * 成功才把新条目写回 pending。返回 Ok(下一次触发时刻) 或 Failed。
+     */
+    fun updatePendingRepeat(
+        context: Context,
+        entry: PendingOneShot,
+        newRepeat: String,
+        nowMillis: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): ScheduleResult {
+        val updated = ReminderRepeat.retarget(entry, newRepeat, nowMillis, zone)
+            ?: return ScheduleResult.Failed(E_UNKNOWN, "这个提醒已经过期，或重复规则算不出下一次时间")
+        val res = setAlarm(
+            context, requestCodeForOneShot(updated.seq), updated.at,
+            updated.title, updated.text, updated.asAlarmClock, updated.seq,
+        )
+        if (res is ScheduleResult.Ok) {
+            val err = ReminderStore.addPending(context, updated)
+            if (err != null) {
+                ReminderConfig.log("重复规则已改但没写盘：$err（重启会丢这次修改）")
+                return ScheduleResult.Failed(E_UNKNOWN, "已排定新时间但保存失败：$err")
+            }
+            ReminderConfig.log(
+                "重复规则已更新：seq=${updated.seq} repeat=${updated.repeatType} at=${updated.at}",
+            )
+        }
+        return res
+    }
+
+    /** [healPending] 的结果。 */
+    data class PendingHealResult(
+        /** 本次重新排进系统的条数（一次性未来条目 + 重复条目） */
+        val rescheduled: Int = 0,
+        val failed: Int = 0,
+        /** 已过期的一次性条目（保留在列表里显示，由用户取消；不补发） */
+        val expired: Int = 0,
+    )
+
+    /**
+     * 开机 / 时区变化 / 提醒页打开时，把 `pending` 里的条目重新对账到 AlarmManager：
+     *  - 重复提醒：按当前时区重算下一次（严格晚于 now），更新 `at` 后重排（错过的多次只补下一次）；
+     *  - 一次性且未来：按原 `at` 重排（保持同一 seq，身份不变）；
+     *  - 一次性且已过：只计数，不重排、不补发（界面显示"已过期"，用户可取消）。
+     *
+     * 不抛异常（单条失败只记日志/计数，不影响其它条目）。
+     */
+    fun healPending(
+        context: Context,
+        nowMillis: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): PendingHealResult {
+        val loaded = ReminderStore.load(context)
+        var ok = 0
+        var failed = 0
+        var expired = 0
+        for (p in loaded.pending) {
+            try {
+                if (p.isRepeating) {
+                    val next = ReminderRepeat.nextTriggerAt(p, nowMillis, zone)
+                    if (next == null) {
+                        failed++
+                        continue
+                    }
+                    val updated = p.copy(at = next)
+                    if (rescheduleOneShot(context, updated)) {
+                        ReminderStore.addPending(context, updated)
+                        ok++
+                    } else {
+                        failed++
+                    }
+                } else if (p.at > nowMillis) {
+                    if (rescheduleOneShot(context, p)) ok++ else failed++
+                } else {
+                    expired++
+                }
+            } catch (t: Throwable) {
+                failed++
+                ReminderConfig.log("重排 pending seq=${p.seq} 异常：${t.javaClass.simpleName} ${t.message}")
+            }
+        }
+        return PendingHealResult(ok, failed, expired)
     }
 
     /** 取消一条一次性提醒（PendingIntent 用同一个 requestCode 撤销）并删除记账。 */
@@ -419,13 +577,14 @@ object ReminderScheduler {
 
     /** 开机/升级后重排未来的一次性提醒（保持同一个 seq，身份不变）。 */
     fun rescheduleOneShot(context: Context, entry: PendingOneShot): Boolean {
-        val r = scheduleOneShot(
+        val r = setAlarm(
             context,
             requestCodeForOneShot(entry.seq),
             entry.at,
             entry.title,
             entry.text,
-            seq = entry.seq,
+            entry.asAlarmClock,
+            entry.seq,
         )
         return when (r) {
             is ScheduleResult.Ok -> {
@@ -438,6 +597,54 @@ object ReminderScheduler {
             }
         }
     }
+
+    /**
+     * 底层：把一条 pending 排进 AlarmManager（不做 7 天/最小提前量校验 —— 那是一次性提醒的产品规则）。
+     *
+     * 关键：Intent 里必须带 EXTRA_SEQ（seq >= 0 时）。此前只在 cancel 的 Intent 里带，
+     * 触发时 `handleOneShot` 永远读到 -1 → `pending` 条目触发后不会被移除（列表里一直挂着）。
+     * PendingIntent 身份只看 action+requestCode（不看 extras），所以补这个 extra 不影响取消/覆盖。
+     */
+    private fun setAlarm(
+        context: Context,
+        requestCode: Int,
+        triggerAtMillis: Long,
+        title: String,
+        text: String,
+        asAlarmClock: Boolean,
+        seq: Int,
+    ): ScheduleResult {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return ScheduleResult.Failed(E_UNKNOWN, "拿不到 AlarmManager")
+        if (!canScheduleExact(context)) {
+            return ScheduleResult.Failed(E_NO_EXACT_PERM, "系统还没允许本应用设置精确闹钟")
+        }
+        val i = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_FIRE_ONESHOT
+            putExtra(EXTRA_TITLE, title)
+            putExtra(EXTRA_TEXT, text)
+            if (seq >= 0) putExtra(EXTRA_SEQ, seq)
+        }
+        return try {
+            val pi = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                i,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (asAlarmClock) {
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMillis, null), pi)
+            } else {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+            }
+            ScheduleResult.Ok(triggerAtMillis)
+        } catch (se: SecurityException) {
+            ScheduleResult.Failed(E_SECURITY, se.message ?: "SecurityException")
+        } catch (t: Throwable) {
+            ScheduleResult.Failed(E_UNKNOWN, "设置一次性提醒失败：${t.message}")
+        }
+    }
+
     fun scheduleOneShot(
         context: Context,
         requestCode: Int,
@@ -458,35 +665,6 @@ object ReminderScheduler {
         if (triggerAtMillis - nowMillis < ReminderConfig.ONESHOT_MIN_AHEAD_MS) {
             return ScheduleResult.Failed(E_TOO_SOON, "这个时间已经过去（或太近）了")
         }
-
-        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            ?: return ScheduleResult.Failed(E_UNKNOWN, "拿不到 AlarmManager")
-        if (!canScheduleExact(context)) {
-            return ScheduleResult.Failed(E_NO_EXACT_PERM, "系统还没允许本应用设置精确闹钟")
-        }
-
-        val i = Intent(context, ReminderReceiver::class.java).apply {
-            action = ACTION_FIRE_ONESHOT
-            putExtra(EXTRA_TITLE, title)
-            putExtra(EXTRA_TEXT, text)
-        }
-        return try {
-            val pi = PendingIntent.getBroadcast(
-                context,
-                requestCode,
-                i,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            if (asAlarmClock) {
-                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMillis, null), pi)
-            } else {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
-            }
-            ScheduleResult.Ok(triggerAtMillis)
-        } catch (se: SecurityException) {
-            ScheduleResult.Failed(E_SECURITY, se.message ?: "SecurityException")
-        } catch (t: Throwable) {
-            ScheduleResult.Failed(E_UNKNOWN, "设置一次性提醒失败：${t.message}")
-        }
+        return setAlarm(context, requestCode, triggerAtMillis, title, text, asAlarmClock, seq)
     }
 }

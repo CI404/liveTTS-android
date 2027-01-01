@@ -104,7 +104,40 @@ internal object CloudChat {
         val startedNanos: Long,
         val partial: (String) -> Unit,
         val abort: Abort,
+        /** 可选：流式/非流式 `tool_calls` 增量收集器（旧假 transport 不写它 = 无工具调用）。 */
+        val toolCalls: ToolCallCollector? = null,
     )
+
+    /** OpenAI tool_calls 增量（index 合并；name/id 取首个非空，arguments 累加）。 */
+    internal data class ToolCallDelta(val index: Int, val id: String?, val name: String?, val arguments: String?)
+
+    internal data class ToolCall(val id: String, val name: String, val arguments: String)
+
+    /** 一轮响应里模型请求的工具调用收集器（HttpsTransport 的 parseRound 写入；假 transport 可直接 add）。 */
+    internal class ToolCallCollector {
+        private val deltas = ArrayList<ToolCallDelta>()
+
+        @Synchronized fun add(d: ToolCallDelta) {
+            deltas.add(d)
+        }
+
+        @Synchronized fun hasCalls(): Boolean = deltas.isNotEmpty()
+
+        /** 按 index 合并增量（与鸿蒙 mergeToolCallDelta 语义一致；单轮最多保留 33 个槽位）。 */
+        @Synchronized fun merged(): List<ToolCall> {
+            val acc = ArrayList<ToolCall>()
+            for (d in deltas) {
+                var idx = if (d.index >= 0) d.index else acc.size
+                if (idx > 32) idx = 32
+                while (acc.size <= idx) acc.add(ToolCall("", "", ""))
+                val cur = acc[idx]
+                val id = if (!d.id.isNullOrEmpty()) d.id else cur.id
+                val name = if (!d.name.isNullOrEmpty()) d.name else cur.name
+                acc[idx] = ToolCall(id, name, cur.arguments + (d.arguments ?: ""))
+            }
+            return acc
+        }
+    }
 
     internal class ProbeRequest(
         val session: Session,
@@ -311,6 +344,9 @@ internal object CloudChat {
     // ------------------------------------------------------------------
 
     @Synchronized fun restore(ctx: Context) {
+        // 联网工具设置与全局隐私同意（DS-13 PrivacyConsent）在同一启动 IO 路径初始化；
+        // 失败不影响云端配置恢复（CloudTools 保持默认关闭）。
+        runCatching { CloudTools.init(ctx) }
         // Keystore 暂时不可用（设备锁定策略/瞬时故障）时允许下次启动重试恢复；
         // 只有确认密文损坏才清理。audit DS-06：不可误删仍可恢复的配置。
         if (restored && !keystoreUnavailable) return
@@ -951,6 +987,13 @@ internal object CloudChat {
         current?.abort?.cancel()
     }
 
+    /** 仅供 JVM 单测：切回本地（清运行时会话，不触盘），用于验证 IntentRouter 的在线门控。 */
+    @Synchronized internal fun useLocalForTests() {
+        invalidateInFlight()
+        session = null
+        saved = false
+    }
+
     /** 仅供 JVM 单测重置进程级内存态，模拟进程重启；同时清掉 busy / 取消令牌 / 传输层等可残留状态。 */
     @Synchronized internal fun resetStateForTests() {
         generation.incrementAndGet()
@@ -968,20 +1011,52 @@ internal object CloudChat {
         transport = HttpsTransport
         externalBusy = { false }
         observers.clear()
+        // 联网工具进程级状态（配置/注入 transport/日志/地区/城市缓存）一并复位，避免测试顺序污染
+        runCatching { CloudTools.resetForTests() }
     }
 
-    fun parse(reader: BufferedReader, stream: Boolean, partial: (String) -> Unit): String {
+    fun parse(reader: BufferedReader, stream: Boolean, partial: (String) -> Unit): String =
+        parseRound(reader, stream, partial, null)
+
+    /**
+     * 解析一轮响应（流式 SSE 或整包 JSON）：content 增量走 [partial]（累积全文），
+     * `choices[0].(delta|message).tool_calls` 增量写入 [toolCalls]（index 合并）。
+     * 纯工具调用轮（content 为空但有 tool_calls）返回 ""；既无内容也无 tool_calls 仍按旧语义抛错（FORMAT）。
+     */
+    internal fun parseRound(
+        reader: BufferedReader,
+        stream: Boolean,
+        partial: (String) -> Unit,
+        toolCalls: ToolCallCollector?,
+    ): String {
         val answer = StringBuilder()
         fun consume(payload: String) {
             val root = JSONObject(payload)
             if (root.has("error")) throw IOException("API error")
             val item = root.optJSONArray("choices")?.optJSONObject(0) ?: return
             val message = item.optJSONObject("delta") ?: item.optJSONObject("message") ?: return
-            val part = message.opt("content") as? String ?: return
-            require(answer.length + part.length <= 16384)
-            if (part.isNotEmpty()) {
-                answer.append(part)
-                partial(answer.toString())
+            val part = message.opt("content") as? String
+            if (part != null) {
+                require(answer.length + part.length <= 16384)
+                if (part.isNotEmpty()) {
+                    answer.append(part)
+                    partial(answer.toString())
+                }
+            }
+            val calls = message.optJSONArray("tool_calls")
+            if (calls != null && toolCalls != null) {
+                for (i in 0 until calls.length()) {
+                    val tc = calls.optJSONObject(i) ?: continue
+                    val fn = tc.optJSONObject("function")
+                    toolCalls.add(
+                        ToolCallDelta(
+                            index = if (tc.has("index")) tc.optInt("index", i) else i,
+                            id = tc.optString("id", "").ifEmpty { null },
+                            name = fn?.optString("name", "")?.ifEmpty { null },
+                            arguments = fn?.optString("arguments", "") ?: "",
+                        ),
+                    )
+                }
             }
         }
         if (!stream) consume(reader.readText()) else {
@@ -997,17 +1072,84 @@ internal object CloudChat {
                 } else if (line.startsWith("data:")) data += line.removePrefix("data:").trimStart()
             }
         }
-        return answer.toString().also { require(it.isNotBlank()) }
+        val text = answer.toString()
+        if (text.isBlank() && toolCalls?.hasCalls() != true) require(text.isNotBlank())
+        return text
     }
 
+    private fun msg(role: String, text: String) = JSONObject().put("role", role).put("content", text)
+
+    private const val FORMAT_SUFFIX = "\n只输出一句日语和中文翻译，格式：日本語|||中文。"
+    private const val MAX_TOOL_ROUNDS = 2
+    private const val MAX_CALLS_PER_ROUND = 6
+
     private fun buildChatBody(model: String, system: String, user: String): ByteArray {
-        fun msg(role: String, text: String) = JSONObject().put("role", role).put("content", text)
         val messages = JSONArray()
-            .put(msg("system", system + "\n只输出一句日语和中文翻译，格式：日本語|||中文。"))
+            .put(msg("system", system + FORMAT_SUFFIX))
             .put(msg("user", user))
         return JSONObject().put("model", model).put("messages", messages)
             .put("stream", true).put("max_tokens", 384).toString().toByteArray(Charsets.UTF_8)
     }
+
+    /** 带 tools / tool 消息的请求体（tools 仅在 function calling 模式传入；不含任何 Key）。 */
+    private fun buildToolBody(model: String, messages: JSONArray, tools: JSONArray?): ByteArray {
+        val root = JSONObject().put("model", model).put("messages", messages).put("stream", true).put("max_tokens", 384)
+        if (tools != null && tools.length() > 0) root.put("tools", tools)
+        return root.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    /** 提示词注入模式的消息：system（人设+格式+工具说明）→ 工具 system 消息（tool 转 system）→ user。 */
+    private fun buildPromptMessages(baseSystem: String, ctx: CloudToolLlmContext?, user: String): JSONArray {
+        val arr = JSONArray()
+        arr.put(msg("system", baseSystem + "\n\n" + CloudTools.buildToolPromptBlock(CloudTools.TOOL_MODE_PROMPT, true)))
+        if (ctx != null) {
+            for (m in ctx.messages) {
+                val role = if (m.role == "tool") "system" else m.role
+                arr.put(JSONObject().put("role", role).put("content", m.content))
+            }
+        }
+        arr.put(msg("user", user))
+        return arr
+    }
+
+    /** 首轮带 tools 请求失败且尚未吐字时，是否值得降级为提示词注入模式（端点不支持 tools 的常见表现）。 */
+    private fun shouldDegradeToolsFailure(e: TransportException): Boolean = when (e.kind) {
+        TransportException.Kind.HTTP -> e.httpCode == 400 || e.httpCode == 404 || e.httpCode == 422 || e.httpCode == 500 || e.httpCode == 501
+        TransportException.Kind.FORMAT -> true
+        else -> false
+    }
+
+    private fun toolDiag(msg: String) {
+        // 只记工具名/轮次/成功与否：不记参数（城市/词条/算式/金额）与工具结果内容；也不记 Key
+        runCatching { CloudTools.debugLog(msg) }
+    }
+
+    private fun streamRound(
+        req: Request,
+        body: ByteArray,
+        collector: ToolCallCollector?,
+        start: Long,
+        onPartial: (String) -> Unit,
+    ): String = transport.stream(
+        StreamRequest(
+            session = req.session,
+            body = body,
+            connectTimeoutMs = CONNECT_TIMEOUT_MS,
+            readTimeoutMs = READ_TIMEOUT_MS,
+            totalTimeoutMs = TOTAL_TIMEOUT_MS,
+            startedNanos = start,
+            partial = { text ->
+                // 切换 / 停止后到达的旧 partial 直接丢弃（抛 CANCELLED 让传输层尽快结束）
+                if (!isCurrent(req)) throw TransportException(TransportException.Kind.CANCELLED)
+                if ((System.nanoTime() - start) / 1_000_000 > TOTAL_TIMEOUT_MS) {
+                    throw TransportException(TransportException.Kind.TIMEOUT_TOTAL)
+                }
+                onPartial(text)
+            },
+            abort = req.abort,
+            toolCalls = collector,
+        ),
+    )
 
     @Synchronized fun generate(system: String, user: String, listener: LlmSession.GenerateListener): Boolean {
         val config = session ?: return false
@@ -1026,31 +1168,149 @@ internal object CloudChat {
         var result = ""
         var failure: String? = null
         try {
-            val body = buildChatBody(req.session.model, system, user)
-            result = transport.stream(
-                StreamRequest(
-                    session = req.session,
-                    body = body,
-                    connectTimeoutMs = CONNECT_TIMEOUT_MS,
-                    readTimeoutMs = READ_TIMEOUT_MS,
-                    totalTimeoutMs = TOTAL_TIMEOUT_MS,
-                    startedNanos = start,
-                    partial = { text ->
-                        // 切换 / 停止后到达的旧 partial 直接丢弃（抛 CANCELLED 让传输层尽快结束）
-                        if (!isCurrent(req)) throw TransportException(TransportException.Kind.CANCELLED)
-                        if (elapsed() > TOTAL_TIMEOUT_MS) throw TransportException(TransportException.Kind.TIMEOUT_TOTAL)
-                        if (first == 0L) first = elapsed()
-                        req.listener.onPartial(text)
-                    },
-                    abort = req.abort,
-                ),
-            )
-            if (!isCurrent(req)) {
-                result = ""
-                failure = STOPPED
-            } else if (elapsed() > TOTAL_TIMEOUT_MS) {
-                result = ""
-                failure = generateFailureMessage(TransportException(TransportException.Kind.TIMEOUT_TOTAL))
+            val baseSystem = system + FORMAT_SUFFIX
+            val mode = CloudTools.toolMode()
+            val toolDefs = if (CloudTools.isEnabled() && mode != CloudTools.TOOL_MODE_OFF) CloudTools.enabledToolDefinitions() else JSONArray()
+            val toolsAvailable = toolDefs.length() > 0
+            fun forward(text: String) {
+                if (first == 0L) first = elapsed()
+                req.listener.onPartial(text)
+            }
+            if (!toolsAvailable) {
+                // 未开启联网工具 / 模式 off / 无启用工具：完全保持旧行为（不带 tools、不注入工具上下文）
+                val body = buildChatBody(req.session.model, system, user)
+                result = streamRound(req, body, null, start) { forward(it) }
+                if (!isCurrent(req)) {
+                    result = ""
+                    failure = STOPPED
+                } else if (elapsed() > TOTAL_TIMEOUT_MS) {
+                    result = ""
+                    failure = generateFailureMessage(TransportException(TransportException.Kind.TIMEOUT_TOTAL))
+                }
+            } else if (mode == CloudTools.TOOL_MODE_PROMPT) {
+                // 仅提示词注入：不发送 tools，先在 worker 线程执行工具，把 system/tool 文本插到 user 之前
+                val ctx = runCatching { CloudTools.prepareLlmContext(user) }.getOrNull()
+                val body = buildToolBody(req.session.model, buildPromptMessages(baseSystem, ctx, user), null)
+                result = streamRound(req, body, null, start) { forward(it) }
+                if (!isCurrent(req)) {
+                    result = ""
+                    failure = STOPPED
+                } else if (elapsed() > TOTAL_TIMEOUT_MS) {
+                    result = ""
+                    failure = generateFailureMessage(TransportException(TransportException.Kind.TIMEOUT_TOTAL))
+                }
+            } else {
+                // auto：OpenAI tools（function calling）循环；最多 2 轮工具，之后发不带 tools 的最终回答请求；
+                // 首轮 tools 请求失败且尚未吐字 → 降级为提示词注入重试一次。
+                val messages = JSONArray()
+                    .put(msg("system", baseSystem + "\n\n" + CloudTools.buildToolPromptBlock(CloudTools.TOOL_MODE_AUTO, true)))
+                    .put(msg("user", user))
+                var roundsLeft = MAX_TOOL_ROUNDS
+                var roundIndex = 0
+                while (true) {
+                    if (!isCurrent(req)) {
+                        result = ""
+                        failure = STOPPED
+                        break
+                    }
+                    val useTools = roundsLeft > 0
+                    val collector = ToolCallCollector()
+                    val roundBody = buildToolBody(req.session.model, messages, if (useTools) toolDefs else null)
+                    val roundText: String
+                    try {
+                        roundText = streamRound(req, roundBody, collector, start) { forward(it) }
+                    } catch (e: TransportException) {
+                        if (!isCurrent(req) || e.kind == TransportException.Kind.CANCELLED) {
+                            result = ""
+                            failure = STOPPED
+                            break
+                        }
+                        if (roundIndex == 0 && first == 0L && shouldDegradeToolsFailure(e)) {
+                            // 降级：提示词注入模式重试一次（不带 tools）
+                            val ctx = runCatching { CloudTools.prepareLlmContext(user) }.getOrNull()
+                            val body = buildToolBody(req.session.model, buildPromptMessages(baseSystem, ctx, user), null)
+                            result = streamRound(req, body, null, start) { forward(it) }
+                            if (!isCurrent(req)) {
+                                result = ""
+                                failure = STOPPED
+                            } else if (elapsed() > TOTAL_TIMEOUT_MS) {
+                                result = ""
+                                failure = generateFailureMessage(TransportException(TransportException.Kind.TIMEOUT_TOTAL))
+                            }
+                            break
+                        }
+                        throw e
+                    }
+                    if (!isCurrent(req)) {
+                        result = ""
+                        failure = STOPPED
+                        break
+                    }
+                    if (elapsed() > TOTAL_TIMEOUT_MS) {
+                        result = ""
+                        failure = generateFailureMessage(TransportException(TransportException.Kind.TIMEOUT_TOTAL))
+                        break
+                    }
+                    val calls = collector.merged()
+                    if (!useTools || calls.isEmpty()) {
+                        if (roundText.isBlank()) {
+                            if (roundIndex == 0 && first == 0L) {
+                                // 首轮既无内容也无 tool_calls：按“端点不支持 tools/空回复”降级为提示词注入
+                                val ctx = runCatching { CloudTools.prepareLlmContext(user) }.getOrNull()
+                                val body = buildToolBody(req.session.model, buildPromptMessages(baseSystem, ctx, user), null)
+                                result = streamRound(req, body, null, start) { forward(it) }
+                                if (!isCurrent(req)) {
+                                    result = ""
+                                    failure = STOPPED
+                                } else if (elapsed() > TOTAL_TIMEOUT_MS) {
+                                    result = ""
+                                    failure = generateFailureMessage(TransportException(TransportException.Kind.TIMEOUT_TOTAL))
+                                }
+                                break
+                            }
+                            throw TransportException(TransportException.Kind.FORMAT)
+                        }
+                        result = roundText
+                        break
+                    }
+                    // 执行工具（单轮最多 MAX_CALLS_PER_ROUND 个；参数/结果不进日志）
+                    val executed = JSONArray()
+                    val toolMsgs = ArrayList<JSONObject>()
+                    val limit = minOf(calls.size, MAX_CALLS_PER_ROUND)
+                    var stopped = false
+                    for (i in 0 until limit) {
+                        val call = calls[i]
+                        val name = call.name.trim()
+                        val id = call.id.ifEmpty { "call_${roundIndex}_$i" }
+                        executed.put(
+                            JSONObject().put("id", id).put("type", "function")
+                                .put("function", JSONObject().put("name", name).put("arguments", call.arguments)),
+                        )
+                        val toolResult: CloudToolChatResult? = try {
+                            CloudTools.executeToolCall(name, call.arguments)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val content = when {
+                            toolResult == null -> "工具不可用或参数无效（${name.ifEmpty { "unknown" }}）；请如实说明无法查询，不要编造。"
+                            toolResult.ok -> toolResult.summary + "\n来源: " + toolResult.source
+                            else -> "工具查询失败: " + (toolResult.error.ifEmpty { "unknown" }) + "\n用户中文提示: " + toolResult.zh
+                        }
+                        toolMsgs.add(JSONObject().put("role", "tool").put("tool_call_id", id).put("content", content))
+                        toolDiag("cloudllm: tool round=$roundIndex name=${name.ifEmpty { "unknown" }} ok=${toolResult != null && toolResult.ok}")
+                        if (!isCurrent(req)) {
+                            result = ""
+                            failure = STOPPED
+                            stopped = true
+                            break
+                        }
+                    }
+                    if (stopped) break
+                    messages.put(JSONObject().put("role", "assistant").put("content", "").put("tool_calls", executed))
+                    for (m in toolMsgs) messages.put(m)
+                    roundsLeft--
+                    roundIndex++
+                }
             }
         } catch (e: TransportException) {
             result = ""
@@ -1136,13 +1396,13 @@ internal object CloudChat {
                 if (code !in 200..299) throw TransportException(TransportException.Kind.HTTP, httpCode = code)
                 try {
                     return conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                        parse(reader, conn.contentType.orEmpty().contains("event-stream", true)) { text ->
+                        parseRound(reader, conn.contentType.orEmpty().contains("event-stream", true), { text ->
                             if (request.abort.cancelled) throw TransportException(TransportException.Kind.CANCELLED)
                             if ((System.nanoTime() - request.startedNanos) / 1_000_000 > request.totalTimeoutMs) {
                                 throw TransportException(TransportException.Kind.TIMEOUT_TOTAL)
                             }
                             request.partial(text)
-                        }
+                        }, request.toolCalls)
                     }
                 } catch (e: TransportException) {
                     throw e

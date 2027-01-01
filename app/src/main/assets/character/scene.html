@@ -2,8 +2,11 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <style>
 body {margin:0;background:#0e1016;color:#f6f8ff;overflow:hidden;font:16px/1.5 system-ui}
-canvas {width:100vw;height:100vh;touch-action:none}
-#message {position:absolute;top:6%;left:50%;transform:translateX(-50%);max-width:80%;padding:10px 16px;background:#1b2437ed;border-radius:18px;white-space:pre-wrap;pointer-events:none}
+/* Android WebView：100vh 恒为 0（见 pmx.html 的同款注释），canvas 用 fixed + 100% 才能拿到视口尺寸，
+   同时 fixed 才能让 WebGL canvas 参与合成（与 assets/live2d/index.html 的 #stage 同款修复）。 */
+canvas {position:fixed;left:0;top:0;width:100%;height:100%;display:block;touch-action:none}
+/* top:6% 在高度 0 的包含块里会变成 0（压在顶栏按钮上）；改 px 落在按钮行之下。 */
+#message {position:fixed;top:64px;left:50%;transform:translateX(-50%);max-width:80%;padding:10px 16px;background:#1b2437ed;border-radius:18px;white-space:pre-wrap;pointer-events:none}
 #message:empty {display:none}
 </style>
 <canvas></canvas><div id="message">正在准备角色…</div>

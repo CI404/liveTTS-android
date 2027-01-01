@@ -1,6 +1,7 @@
 # 仓库内容边界（REPO CONTENTS）
 
 > 状态：P0 交付物（A5），2026-12-11
+> **同步说明（2027-01-01，DS-16）**：本文的规则（哪些路径可提交 / 禁止提交第三方资产）仍然有效；以下事实性描述已随仓库演进而过时，以实际仓库为准：① Gradle wrapper（`gradlew`、`gradlew.bat`、`gradle/wrapper/**`）**现已入库**；② `.gitignore` 已扩充为覆盖构建产物、第三方资产（Live2D Cubism Core、角色模型/卡/语音、GGUF/ONNX 等）、本地工具链、签名密钥等（见仓库根 `.gitignore`，本文 §2 为早期建议稿）；③ 仓库根 **`LICENSE` 已落盘**（Apache-2.0 官方原文，2027-01-01，DS-16），`NOTICE` 尚未落盘（可选）；④ 当前版本 3.0.0 / versionCode 9，第三方组件清单见 `docs/release/THIRD_PARTY_NOTICES.md`（已更新 MindSpore Lite / ONNX Runtime / Miuix 等）。本文 §3 起的其余内容保留作历史参考。
 > 结论依据见 `OPENSOURCE_COMPLIANCE.md`。本文只回答一个问题：**哪些路径可以 `git add`，哪些绝对不行。**
 > 一句话：**仓库 = 我们自己写的代码 + 文档 + 空卡模板；其余全部靠"用户自备 / 构建期获取"。**
 

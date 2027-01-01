@@ -3,6 +3,9 @@ package com.livetts.android.space
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 internal data class Fact(val text:String, val locked:Boolean=false, val source:String="manual",
@@ -134,5 +137,76 @@ internal object Facts {
             val pinned=list.filter { it.locked }
             pinned+list.filterNot { it.locked }.takeLast(40-pinned.size)
         }
+    }
+}
+
+/**
+ * 今日简报的「重要日子」（DS-14，对齐鸿蒙 `DailyBriefing.occasions` / `lines`）。
+ *
+ * 数据来源：当前角色的事实记忆（`Companion.facts`）里 kind=birthday 的生日，以及 kind=date 的
+ * 重要日子（文本形如「用户的考试是6月5日」「用户生日是6月1日」「用户的结婚纪念日是2001年5月1日」）。
+ * 这些条目可由 B1 规则/LLM 抽取（「我生日是6月1日」「我的考试是6月5日」…）或手动编辑产生；
+ * 只读事实，不写日记、不注册通知、不联网。
+ *
+ * 日期规则（与鸿蒙一致）：
+ *  - 生日 / 结婚纪念日 / 纪念日 每年重复；
+ *  - 考试 / 面试 / 体检 / 答辩 / 出差 / 旅行 / 搬家 / 毕业 / 报到 / 入职 / 开学 只在当年生效
+ *    （写了年份按年份；没写年份按事实创建年份）；
+ *  - 支持阿拉伯数字与中文数字月份/日期（如「六月一日」）；
+ *  - 2 月 30 日这类不存在的日期、未来年份不命中；同一天多个同类标签只列一次。
+ */
+internal object DailyBriefing {
+    private val occasionRe = Regex(
+        "^用户的?(生日|结婚纪念日|纪念日|考试|面试|体检|答辩|出差|旅行|搬家|毕业|报到|入职|开学)是" +
+            "(?:(\\d{4})年)?([0-9一二三四五六七八九十]{1,3})月([0-9一二三四五六七八九十]{1,3})日$"
+    )
+    private val chineseRe = Regex("^(?:[一二三]?十[一二三四五六七八九]?|[一二三四五六七八九])$")
+
+    /** 阿拉伯数字或中文数字（一…三十一）；非法返回 -1。 */
+    fun calendarNumber(value: String): Int {
+        if (Regex("^\\d+$").matches(value)) return value.toIntOrNull() ?: -1
+        if (!chineseRe.matches(value)) return -1
+        val digits = "零一二三四五六七八九"
+        val parts = value.split("十")
+        if (parts.size == 1) return digits.indexOf(value)
+        val tens = if (parts[0].isNotEmpty()) digits.indexOf(parts[0]) else 1
+        val ones = digits.indexOf(parts[1])
+        return tens * 10 + ones
+    }
+
+    /** 今天命中的重要日子标签（按事实顺序、去重）；没有返回空列表。 */
+    fun occasions(facts: List<Fact>, today: LocalDate): List<String> {
+        val result = mutableListOf<String>()
+        var birthday: Fact? = null
+        for (f in facts) {
+            if (f.kind != "birthday") continue
+            val cur = birthday
+            if (cur == null || (f.locked && !cur.locked) || (f.locked == cur.locked && f.updated > cur.updated)) birthday = f
+        }
+        for (f in facts) {
+            if (f.kind != "date" && (birthday == null || f.id != birthday!!.id)) continue
+            val m = occasionRe.matchEntire(f.text.trim()) ?: continue
+            val label = m.groupValues[1]
+            if (calendarNumber(m.groupValues[3]) != today.monthValue || calendarNumber(m.groupValues[4]) != today.dayOfMonth) continue
+            val annual = label == "生日" || label.endsWith("纪念日")
+            val yearText = m.groupValues[2]
+            val year = if (yearText.isNotEmpty()) (yearText.toIntOrNull() ?: -1)
+                else Instant.ofEpochMilli(f.created).atZone(ZoneId.systemDefault()).year
+            if (year < 0 || year > today.year) continue
+            if (!annual && year != today.year) continue
+            if (yearText.isNotEmpty()) {
+                // 2 月 30 日这类不存在的日期会溢出到别的月份 → 跳过
+                val date = runCatching { LocalDate.of(year, today.monthValue, today.dayOfMonth) }.getOrNull() ?: continue
+                if (date.monthValue != today.monthValue) continue
+            }
+            if (label !in result) result.add(label)
+        }
+        return result
+    }
+
+    /** 今日简报的一行文案：「今天是你的生日、纪念日」；没有命中返回空串。 */
+    fun line(facts: List<Fact>, today: LocalDate): String {
+        val o = occasions(facts, today)
+        return if (o.isEmpty()) "" else "今天是你的" + o.joinToString("、")
     }
 }

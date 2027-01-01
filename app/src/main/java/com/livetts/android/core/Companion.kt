@@ -2,10 +2,14 @@ package com.livetts.android.core
 
 import androidx.core.content.edit
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.BatteryManager
+import org.json.JSONArray
+import org.json.JSONObject
 import java.math.BigDecimal
 import java.math.MathContext
 import java.time.LocalDateTime
+import com.livetts.android.PersonaEdit
 import com.livetts.android.space.Fact
 import com.livetts.android.space.Facts
 
@@ -13,8 +17,18 @@ internal object Companion {
     /** 记忆文件损坏或含不合规内容时的显式提示（不删旧数据、不静默覆盖）。 */
     @Volatile var lastFactsError:String?=null
         private set
-    private fun prefs(ctx: Context, id: String?) = ctx.getSharedPreferences(
-        "companion_" + (id ?: ".builtin"), Context.MODE_PRIVATE)
+    /**
+     * 最近一次与业务入口（Companion.*）一起传入的应用 Context。
+     *
+     * Dialogue.record 没有 Context 参数，而「最近对话落盘 + 记忆抽取」只能写本机偏好，
+     * 所以在 prefs() 里顺手记住应用 Context（每次调用都刷新，生产里始终是同一个 app context）。
+     * 测试里未绑定 Context 时 onTurnRecorded 直接跳过，不会写盘。
+     */
+    @Volatile private var appContext: Context? = null
+    private fun prefs(ctx: Context, id: String?): SharedPreferences {
+        appContext = ctx.applicationContext ?: ctx
+        return ctx.getSharedPreferences("companion_" + (id ?: ".builtin"), Context.MODE_PRIVATE)
+    }
     fun memory(ctx: Context, id: String?) = prefs(ctx,id).getString("memory", "").orEmpty()
     fun cardKey(id:String?)=id ?: ".builtin"
     @Synchronized fun facts(ctx:Context,id:String?):List<Fact> {
@@ -108,6 +122,121 @@ internal object Companion {
     fun clear(ctx: Context, id: String) { prefs(ctx,id).edit { clear() } }
     fun normalize(notes: String) = notes.lines().map { it.trim().take(60) }.filter { it.isNotEmpty() }
         .distinct().takeLast(40).joinToString("\n")
+
+    // ------------------------------------------------------------------
+    // 最近对话（DS-14）：companion_<card> 偏好里的 "chat" 键，按角色隔离，最多 20 轮
+    // ------------------------------------------------------------------
+    const val RECENT_KEY = "chat"
+    const val RECENT_MAX_TURNS = 20
+    const val RECENT_MAX_CHARS = 120
+
+    /** 只读：当前角色保存在本机的最近对话（损坏时返回空列表，不删除原文）。 */
+    fun recentChat(ctx: Context, id: String?): List<Dialogue.Turn> =
+        RecentChatCodec.decode(prefs(ctx, id).getString(RECENT_KEY, null))
+
+    /** 追加一轮到最近对话；损坏的旧值先隔离到 chat_quarantine 再写新值（不静默丢弃）。 */
+    @Synchronized fun appendRecent(ctx: Context, id: String?, turn: Dialogue.Turn) {
+        val p = prefs(ctx, id)
+        val existing = p.getString(RECENT_KEY, null)
+        val decoded = RecentChatCodec.decodeResult(existing)
+        val next = RecentChatCodec.append(decoded.turns, turn)
+        p.edit {
+            if (existing != null && !decoded.ok) putString("chat_quarantine", existing)
+            putString(RECENT_KEY, RecentChatCodec.encode(next))
+        }
+    }
+
+    /** 只移除当前角色的 "chat" 键（记忆/日记/状态/人设覆盖等其它键一律保留）。 */
+    @Synchronized fun clearRecent(ctx: Context, id: String?) { prefs(ctx, id).edit { remove(RECENT_KEY) } }
+
+    // ------------------------------------------------------------------
+    // 人设本机覆盖（DS-14）：companion_<card> 偏好里的 "persona_override" 键
+    // 不改角色卡目录内的 persona.txt / manifest.json；删卡时随 Companion.clear 一起清除。
+    // ------------------------------------------------------------------
+    fun personaOverride(ctx: Context, id: String?): String? =
+        prefs(ctx, id).getString("persona_override", null)?.trim()?.takeIf { it.isNotEmpty() }
+    fun savePersonaOverride(ctx: Context, id: String?, text: String) {
+        prefs(ctx, id).edit { putString("persona_override", text) }
+    }
+    fun clearPersonaOverride(ctx: Context, id: String?) { prefs(ctx, id).edit { remove("persona_override") } }
+
+    /**
+     * 每轮对话记录后的统一钩子（Dialogue.record 调用）：
+     *  1) 最近对话落盘（只写本机偏好）；
+     *  2) B1 记忆抽取：默认仅本地规则（0 额外模型调用）；若注入了 LLM 生成器则放后台线程，不阻塞对话。
+     * 全部失败静默，绝不影响本轮对话。
+     */
+    fun onTurnRecorded(id: String?, turn: Dialogue.Turn) {
+        val ctx = appContext ?: return
+        runCatching { appendRecent(ctx, id, turn) }
+        val input = turn.user
+        if (input.isBlank()) return
+        // 「记住：xxx」已由 Companion.local 显式保存，不再重复抽取
+        if (input.startsWith("记住：") || input.startsWith("記住：")) return
+        val gen = MemoryExtractor.generator
+        if (gen == null) runCatching { MemoryExtractor.processTurn(ctx, id, input, null) }
+        else MemoryExtractor.processTurnAsync(ctx, id, input, gen)
+    }
+
+    /**
+     * 把抽取出的候选事实并进当前角色的记忆（DS-14 / B1）。
+     *
+     * 安全边界（与手动编辑/导入共用同一套 Facts 校验）：
+     *  - 磁盘已有 facts 但解码失败（损坏）→ 不写、不覆盖，返回 0 并保留原数据；
+     *  - 逐条走 Facts.valid / 敏感词 / kind / id / key 校验；不合规直接跳过；
+     *  - 按 text 与 key 去重（已有条目原样保留，不刷新、不覆盖）；
+     *  - 上限 40 条：满了就不再新增，绝不淘汰/覆盖已有（尤其是锁定）条目；
+     *  - 写盘前先 Facts.encode 行级校验 + 回读 decode；写 facts 与 memory 两个键，不重置对话上下文。
+     * @return 实际新增条数（失败/无新增均为 0）
+     */
+    @Synchronized fun applyExtracted(ctx: Context, id: String?, candidates: List<Fact>, now: Long = System.currentTimeMillis()): Int {
+        if (candidates.isEmpty()) return 0
+        val p = prefs(ctx, id)
+        val existingRaw = p.getString("facts", null)
+        val base: List<Fact> = if (existingRaw != null) {
+            try {
+                Facts.decode(cardKey(id), existingRaw, false)
+            } catch (_: Exception) {
+                lastFactsError = "记忆文件损坏，已保留原数据；本次未写入自动提取"
+                return 0
+            }
+        } else facts(ctx, id)
+        val merged = base.toMutableList()
+        val texts = merged.map { it.text }.toMutableSet()
+        val keys = merged.map { it.key }.toMutableSet()
+        val ids = merged.map { it.id }.toMutableSet()
+        var added = 0
+        for (c in candidates) {
+            if (merged.size >= 40) break
+            if (!candidateOk(c)) continue
+            if (c.text in texts || c.key in keys || c.id in ids) continue
+            val row = c.copy(locked = false, created = now, updated = now)
+            merged.add(row); texts.add(row.text); keys.add(row.key); ids.add(row.id); added++
+        }
+        if (added == 0) return 0
+        return try {
+            val raw = Facts.encode(cardKey(id), merged)
+            Facts.decode(cardKey(id), raw, false)
+            p.edit {
+                putString("facts", raw)
+                putString("memory", merged.joinToString("\n") { it.text })
+            }
+            lastFactsError = Facts.lastReport?.message
+            added
+        } catch (e: Exception) {
+            lastFactsError = e.message ?: "自动记忆未保存"
+            0
+        }
+    }
+    private val factKinds = listOf("name","like","dislike","birthday","date","habit","other")
+    private val factIdRe = Regex("f_[a-zA-Z0-9_-]{1,48}")
+    private fun candidateOk(c: Fact): Boolean {
+        if (c.kind !in factKinds) return false
+        if (!Facts.valid(c.text)) return false
+        if (!factIdRe.matches(c.id)) return false
+        if (Facts.privateText(c.key) || c.key.length > 160) return false
+        return c.key == c.kind + ":" + c.text || c.key.startsWith(c.kind + ":")
+    }
     /** 记忆注入的用户前缀：锁定优先、≤150 字；指代/归属类问题接入完整标题识别，避免误折叠主体。 */
     private val questionPronouns=Regex("""[他它牠祂]|喜欢什么|讨厌什么|生日|名字|叫什么|最爱|是谁""")
     private val specialPronouns=Regex("""[牠祂]""")
@@ -150,6 +279,7 @@ internal object Companion {
         return out.toString()
     }
     fun prompt(ctx: Context, id: String?, text: String): String {
+        PersonaEdit.applyOnTurn(ctx, id)
         val memory = promptMemory(facts(ctx,id), text)
         return if (memory.isBlank() || CloudChat.enabled) text else "关于用户的记忆：$memory\n$text"
     }
@@ -189,6 +319,7 @@ internal object Companion {
         }.stripTrailingZeros().toPlainString()
     }
     @Synchronized fun local(ctx: Context,id: String?,input: String): String? {
+        PersonaEdit.applyOnTurn(ctx, id)
         calculate(input)?.let { return "计算结果为 $it" }
         if (input.startsWith("记住：") || input.startsWith("記住：")) {
             val note = input.substring(3).trim()
@@ -207,5 +338,335 @@ internal object Companion {
     fun battery(ctx: Context): String {
         val value = ctx.getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         return if (value != null && value in 0..100) "当前电量 $value%" else "无法读取当前电量"
+    }
+}
+
+/**
+ * B1 记忆抽取（DS-14）：对齐鸿蒙 `MemoryRules` 的 `llmPrompt` / `parseLlmCandidates` /
+ * `factFromLlm` / `extractCandidates`（规则）/ `extractWithLlm`。
+ *
+ * 全部是纯函数：不读写磁盘、不调用模型。LLM 路径由调用方注入 `invoke: (prompt) -> 原始回复`；
+ * 不注入（默认）时就是纯本地规则抽取 —— 与鸿蒙默认链路一致（0 额外模型调用、离线可用）。
+ * 隐私：输入命中敏感词规则时绝不调用 `invoke`（生成器可能是云端/外部模型）。
+ */
+internal object MemoryExtraction {
+    const val MAX_INPUT_CHARS = 400
+    const val MAX_CANDIDATES = 12
+    const val MAX_FACT_CHARS = 60
+    const val MAX_PAYLOAD_CHARS = 24
+    private val NOISE = listOf("你","妳","您","他","她","它","什么","啥","这个","那个","这样","那样","吗","嘛","呢","怎样","如何","一下")
+    private val NOISE_RE = Regex("什么|啥|吗$|呢$|^(你|您|他|她|它|不|没|别)")
+    private val HABIT_RE = Regex("^(习惯|经常|总是|通常|一般|偏爱|偏好|平时)")
+    private val USER_PREFIX_RE = Regex("^用户(叫|喜欢|不喜欢|生日是|习惯|经常|总是|通常|一般|偏爱|偏好|平时)?")
+
+    fun cleanInput(text: String): String {
+        var s = text.replace('\u3000', ' ').trim()
+        if (s.length > MAX_INPUT_CHARS) s = s.substring(0, MAX_INPUT_CHARS)
+        return s
+    }
+
+    /** 给 LLM 的抽取提示词（一行 JSON 数组；无事实时 []）。逐字对齐鸿蒙 `MemoryRules.llmPrompt`。 */
+    fun llmPrompt(userText: String): String =
+        "你是记忆抽取器。从用户这句话里抽取值得长期记住的、关于用户本人的事实。\n" +
+            "只输出一个 JSON 数组，每项 {\"kind\":\"...\",\"value\":\"...\"}，没有就输出 []。\n" +
+            "kind 只能是 name（称呼）/ like（喜欢）/ dislike（不喜欢）/ birthday（生日）/ date（重要日子）/ habit（习惯偏好）。\n" +
+            "不要抽取密码、验证码、证件、银行卡、手机号、住址、工资等敏感信息；不要编造。\n" +
+            "用户：" + cleanInput(userText)
+
+    fun normalizeKind(kind: String): String {
+        val k = kind.trim().lowercase()
+        return when (k) {
+            "preference", "prefer" -> "like"
+            "name", "like", "dislike", "birthday", "date", "habit" -> k
+            else -> ""
+        }
+    }
+
+    /** 与鸿蒙 `MemoryRules.hashKey` 同一算法（h=7; h=(h*31+code)%2147483647; base36）。 */
+    fun hashKey(s: String): String {
+        var h = 7L
+        for (ch in s) h = (h * 31 + ch.code) % 2147483647L
+        return java.lang.Long.toString(h, 36)
+    }
+
+    private fun clamp(text: String, max: Int): String = if (text.length <= max) text else text.substring(0, max)
+
+    private fun isNoisePayload(payload: String): Boolean {
+        if (payload.isEmpty()) return true
+        if (payload in NOISE) return true
+        return NOISE_RE.containsMatchIn(payload)
+    }
+
+    /** 清洗抽出来的值：去首尾标点/助词、压缩空白；返回空串表示不可用。 */
+    fun cleanPayload(raw: String, maxChars: Int = MAX_PAYLOAD_CHARS): String {
+        var s = raw.trim()
+        s = s.replace(Regex("^[的地得\\s:：]+"), "")
+        s = s.replace(Regex("\\s+"), " ")
+        s = s.replace(Regex("[了啊呀吧呢啦嘛哈哟喔哦~～]+$"), "")
+        s = s.replace(Regex("[，,、。.!！?？;；:：]+$"), "")
+        s = s.trim()
+        val cap = if (maxChars > 0) maxChars else MAX_PAYLOAD_CHARS
+        if (s.length > cap) s = s.substring(0, cap).trim()
+        if (isNoisePayload(s)) return ""
+        return s
+    }
+
+    fun cleanName(raw: String): String {
+        var s = raw.trim()
+        s = s.replace(Regex("(今年|现在|住在|来自|喜欢|爱吃|爱喝|的|是|已经|刚|在读).*$"), "").trim()
+        s = s.replace(Regex("[了啊呀吧呢啦嘛哈哟喔哦~～]+$"), "").trim()
+        if (s.isEmpty() || s.length > 12) return ""
+        if (s in NOISE || Regex("什么|啥|吗|呢").containsMatchIn(s)) return ""
+        return s
+    }
+
+    private val dateFull = Regex("([0-9]{1,4})\\s*[年/.\\-]\\s*([0-9]{1,2})\\s*[月/.\\-]\\s*([0-9]{1,2})\\s*[日号]?")
+    private val dateMd = Regex("([0-9一二三四五六七八九十]{1,3})\\s*月\\s*([0-9一二三四五六七八九十]{1,3})\\s*[日号]?")
+
+    /** 从一段话里抽日期表达式（归一成「5月1日」「2001年5月1日」）；没有返回空串。 */
+    fun extractDateToken(text: String): String {
+        val full = dateFull.find(text)
+        if (full != null) {
+            val y = full.groupValues[1].toIntOrNull() ?: -1
+            val m = full.groupValues[2].toIntOrNull() ?: -1
+            val d = full.groupValues[3].toIntOrNull() ?: -1
+            if (m in 1..12 && d in 1..31) {
+                return if (full.groupValues[1].length >= 3 || full.value.contains('年')) "${y}年${m}月${d}日" else ""
+            }
+            return ""
+        }
+        val md = dateMd.find(text) ?: return ""
+        return md.groupValues[1] + "月" + md.groupValues[2] + "日"
+    }
+
+    private fun push(
+        out: MutableList<Fact>, kind: String, payload: String, text: String,
+        source: String, now: Long,
+    ) {
+        val p = payload.trim()
+        if (p.isEmpty()) return
+        val body = clamp(text, MAX_FACT_CHARS)
+        if (body.isEmpty() || Facts.privateText(body) || Facts.privateText(p)) return
+        val key = "$kind:" + p.lowercase()
+        if (key.length > 160 || Facts.privateText(key)) return
+        if (out.any { it.key == key }) return
+        out.add(Fact(body, false, source, "f_" + hashKey(key), kind, key, now, now))
+    }
+
+    private fun pushParsed(out: MutableList<Fact>, f: Fact) {
+        if (out.any { it.key == f.key }) return
+        out.add(f)
+    }
+
+    /** 把 LLM 给的 kind/value 归一成候选事实；不合规/敏感返回 null。对齐鸿蒙 `factFromLlm`。 */
+    fun fromLlm(kindRaw: String, valueRaw: String, now: Long): Fact? {
+        val kind = normalizeKind(kindRaw)
+        if (kind.isEmpty()) return null
+        var value = valueRaw.trim()
+        if (value.startsWith("用户")) value = value.replace(USER_PREFIX_RE, "").trim()
+        value = cleanPayload(value)
+        if (value.isEmpty()) return null
+        val text = when (kind) {
+            "name" -> "用户叫$value"
+            "like" -> "用户喜欢$value"
+            "dislike" -> "用户不喜欢$value"
+            "birthday" -> "用户生日是$value"
+            "date" -> "用户提到：$value"
+            "habit" -> if (HABIT_RE.containsMatchIn(value)) "用户$value" else "用户习惯：$value"
+            else -> ""
+        }
+        if (text.isEmpty() || !Facts.valid(text)) return null
+        val key = "$kind:" + value.lowercase()
+        if (key.length > 160 || Facts.privateText(key)) return null
+        return Fact(text, false, "llm", "f_" + hashKey(key), kind, key, now, now)
+    }
+
+    /**
+     * 解析 LLM 返回的 JSON 数组 `[{"kind":"like","value":"猫"}]`；解析失败再按行 `kind:value` 兜底。
+     * 输出仍会做敏感词/噪声过滤与长度上限（最多 12 条，同 key 去重）。
+     */
+    fun parseLlmCandidates(raw: String?, now: Long = 0L): List<Fact> {
+        val t = if (now > 0) now else System.currentTimeMillis()
+        val out = mutableListOf<Fact>()
+        if (raw == null) return out
+        val text = raw.replace(Regex("```(?:json)?", RegexOption.IGNORE_CASE), "").replace("```", "").trim()
+        if (text.isEmpty()) return out
+        val left = text.indexOf('[')
+        val right = text.lastIndexOf(']')
+        if (left >= 0 && right > left) {
+            try {
+                val arr = JSONArray(text.substring(left, right + 1))
+                var i = 0
+                while (i < arr.length() && i < MAX_CANDIDATES) {
+                    val item = arr.optJSONObject(i)
+                    if (item != null) {
+                        val kind = item.optString("kind", "")
+                        val value = when {
+                            item.opt("value") is String -> item.optString("value")
+                            item.opt("text") is String -> item.optString("text")
+                            else -> ""
+                        }
+                        fromLlm(kind, value, t)?.let { pushParsed(out, it) }
+                    }
+                    i++
+                }
+                if (out.isNotEmpty()) return out
+            } catch (_: Exception) { /* 落到行解析兜底 */ }
+        }
+        for (line0 in text.split(Regex("\\r?\\n")).take(MAX_CANDIDATES)) {
+            val line = line0.replace(Regex("^[\\s\\-*]+"), "").trim()
+            val c1 = line.indexOf(':')
+            val c2 = if (c1 >= 0) c1 else line.indexOf('：')
+            if (c2 <= 0) continue
+            val kindRaw = line.substring(0, c2).trim()
+            val valRaw = line.substring(c2 + 1).trim()
+            fromLlm(kindRaw, valRaw, t)?.let { pushParsed(out, it) }
+        }
+        return out
+    }
+
+    private fun addAll(
+        re: Regex, sentence: String, out: MutableList<Fact>, kind: String,
+        builder: (String) -> String, source: String, now: Long, limit: Int = 8,
+    ) {
+        var n = 0
+        for (m in re.findAll(sentence)) {
+            if (n >= limit) break
+            n++
+            val payload = cleanPayload(m.groupValues.getOrNull(1).orEmpty())
+            if (payload.isEmpty()) continue
+            var body = builder(payload)
+            if (!body.startsWith("用户")) body = "用户$body"
+            push(out, kind, payload, body, source, now)
+        }
+    }
+
+    private fun extractSentence(sentence: String, out: MutableList<Fact>, source: String, now: Long) {
+        if (sentence.isBlank()) return
+        // 1) 称呼：我叫X / 我的名字是X / 你可以叫我X / my name is X
+        Regex("我(?:叫|的名字(?:是|叫)?)\\s*([\\u4e00-\\u9fa5A-Za-z·]{1,14})").find(sentence)?.let { m ->
+            val name = cleanName(m.groupValues[1])
+            if (name.isNotEmpty()) push(out, "name", name, "用户叫$name", source, now)
+        }
+        Regex("你(?:可以|以后|就|直接|平时|一直)?(?:就|直接)?叫我\\s*([\\u4e00-\\u9fa5A-Za-z·]{1,14})").find(sentence)?.let { m ->
+            val name = cleanName(m.groupValues[1])
+            if (name.isNotEmpty()) push(out, "name", name, "用户叫$name", source, now)
+        }
+        Regex("(?:my name is|call me)\\s+([A-Za-z][A-Za-z .'\\-]{0,20})", RegexOption.IGNORE_CASE).find(sentence)?.let { m ->
+            val name = cleanName(m.groupValues[1])
+            if (name.isNotEmpty()) push(out, "name", name, "用户叫$name", source, now)
+        }
+        // 2) 生日（必须在通用「重要日子」之前）
+        Regex("(?:我的?生日|(?:^|[，,])\\s*生日)\\s*(?:是|在|为|：|:)?\\s*([0-9一二三四五六七八九十][^，,；;。！？\\n]{1,23})").find(sentence)?.let { m ->
+            val date = extractDateToken(m.groupValues[1])
+            if (date.isNotEmpty()) push(out, "birthday", date, "用户生日是$date", source, now)
+        }
+        // 3) 不喜欢（先于「喜欢」跑）
+        addAll(
+            Regex("我(?:也|很|最|特别|比较|真的|一直|挺|超级)?(?:不喜欢|讨厌|不爱吃|不爱喝|不爱看|不爱听|不爱玩|受不了)(?:吃|喝|看|听|玩|去|做)?\\s*([^，。！？,!?；;:：\\n]{1,24})"),
+            sentence, out, "dislike", { "不喜欢$it" }, source, now,
+        )
+        addAll(
+            Regex("\\bi\\s+(?:really\\s+)?(?:don't|do not)\\s+(?:like|love)\\s+([^.,!?;:\\n]{1,30})", RegexOption.IGNORE_CASE),
+            sentence, out, "dislike", { "不喜欢$it" }, source, now,
+        )
+        // 4) 喜欢
+        addAll(
+            Regex("我(?:也|还|又|很|最|超|超级|特别|比较|非常|真的|一直|挺|更|平时|平时也)?喜欢(?:吃|喝|看|听|玩|去|做|用)?\\s*([^，。！？,!?；;:：\\n]{1,24})"),
+            sentence, out, "like", { "喜欢$it" }, source, now,
+        )
+        addAll(
+            Regex("我(?:也|还|又|很|最|超|超级|特别|比较|更)?爱(?:吃|喝|看|听|玩|去|做)\\s*([^，。！？,!?；;:：\\n]{1,24})"),
+            sentence, out, "like", { "喜欢$it" }, source, now,
+        )
+        addAll(
+            Regex("\\bi\\s+(?:really\\s+|also\\s+)?(?:like|love)\\s+([^.,!?;:\\n]{1,30})", RegexOption.IGNORE_CASE),
+            sentence, out, "like", { "喜欢$it" }, source, now,
+        )
+        // 5) 重要日子：我的(纪念日|考试|面试|…)是<日期/相对时间>
+        val imp = Regex("我(?:的)?(结婚纪念日|纪念日|考试|面试|体检|答辩|出差|旅行|搬家|毕业|报到|入职|开学)(?:是|在|为|：|:)?\\s*([^，。！？,!?；;\\n]{2,24})")
+        var n = 0
+        for (m in imp.findAll(sentence)) {
+            if (n >= 4) break
+            n++
+            val label = m.groupValues[1]
+            val rawVal = m.groupValues[2].trim()
+            var v = extractDateToken(rawVal)
+            if (v.isEmpty()) {
+                Regex("(下周[一二三四五六日天]|这周[一二三四五六日天]|周[一二三四五六日天]|明天|后天|今晚|下个月|月底|月初)").find(rawVal)?.let { v = it.value }
+            }
+            if (v.isNotEmpty()) push(out, "date", "$label:$v", "用户的${label}是$v", source, now)
+        }
+        // 6) 习惯 / 偏好：我习惯早睡 / 我经常熬夜 / 我偏爱猫
+        addAll(
+            Regex("我((?:通常|一般|习惯|经常|总是|偏爱|偏好|平时)[^，。！？,!?；;:：\\n]{1,20})"),
+            sentence, out, "habit", { it }, source, now,
+        )
+    }
+
+    /**
+     * 规则抽取候选事实（纯函数，不读写文件）。只看用户输入，模型回复不参与（避免把幻觉存成事实）。
+     * 对齐鸿蒙 `MemoryRules.extractCandidates` 的六类规则：称呼/生日/不喜欢/喜欢/重要日子/习惯。
+     */
+    fun ruleCandidates(text: String, now: Long = 0L): List<Fact> {
+        val t = if (now > 0) now else System.currentTimeMillis()
+        val input = cleanInput(text)
+        val out = mutableListOf<Fact>()
+        if (input.isEmpty()) return out
+        for (sentence in input.split(Regex("[。！？!?\\n；;]+"))) {
+            if (sentence.isBlank()) continue
+            extractSentence(sentence, out, "rule", t)
+        }
+        return out.take(MAX_CANDIDATES)
+    }
+
+    /**
+     * 规则结果 +（若提供 invoke）LLM 结果，按 key 去重（规则优先）。
+     * 失败 / 超时 / 返回空都由这里兜住，**绝不因 LLM 失败丢掉规则结果**。
+     * 隐私：输入命中敏感词规则时不调用 invoke（不把敏感内容送给外部模型）。
+     */
+    fun extract(text: String, invoke: ((String) -> String)?, now: Long = 0L): List<Fact> {
+        val t = if (now > 0) now else System.currentTimeMillis()
+        val out = ruleCandidates(text, t).toMutableList()
+        if (invoke == null) return out
+        if (Facts.privateText(text)) return out
+        val raw = try { invoke(llmPrompt(text)) } catch (_: Throwable) { null }
+        if (raw != null) for (f in parseLlmCandidates(raw, t)) pushParsed(out, f)
+        return out.take(MAX_CANDIDATES)
+    }
+}
+
+/**
+ * B1 运行时入口：对话后把抽取结果写进当前角色记忆。
+ *
+ * 默认 [generator] = null → 仅本地规则抽取（对齐鸿蒙默认链路：0 额外模型调用、离线可用）。
+ * 如需 LLM 抽取，由集成方注入一个「prompt → 模型原始回复」的生成器：
+ *  - 本地 LlmSession 不适合每轮默认调用（不同 system 会重建 A9 warm 快照，下一轮首字明显变慢）；
+ *  - CloudChat.generate 固定追加双语回复指令并占用对话 busy 标志，不能直接复用；
+ * 因此真实 LLM 提取作为注入点保留，质量/云端请求列待验（见 DS-14 报告）。
+ */
+internal object MemoryExtractor {
+    /** prompt → 模型原始回复；抛异常/返回 null 时自动降级为规则结果。 */
+    @Volatile var generator: ((String) -> String)? = null
+
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "livetts-memory").apply { isDaemon = true }
+    }
+
+    /** 处理一轮对话的用户输入（同步；测试可直接调用）。返回新增条数；任何失败都静默返回 0。 */
+    fun processTurn(
+        ctx: Context, id: String?, input: String,
+        invoke: ((String) -> String)? = generator,
+        now: Long = System.currentTimeMillis(),
+    ): Int {
+        if (input.isBlank()) return 0
+        return try {
+            val candidates = MemoryExtraction.extract(input, invoke, now)
+            if (candidates.isEmpty()) 0 else Companion.applyExtracted(ctx, id, candidates, now)
+        } catch (_: Throwable) { 0 }
+    }
+
+    fun processTurnAsync(ctx: Context, id: String?, input: String, invoke: (String) -> String) {
+        runCatching { worker.execute { runCatching { processTurn(ctx, id, input, invoke, System.currentTimeMillis()) } } }
     }
 }

@@ -127,7 +127,10 @@ class TtsEngine private constructor(
             }
 
             val g2p = G2P(meta.symbols, meta.addBlank)
-            if (voiceDir == null) g2p.load(context.assets, meta) else g2p.loadCard(voiceDir, meta)
+            // RC04 DS-11：zh 卡（如 furina_zh_v3）卡内不自带 zh_dict.json，词典从 APK assets
+            // （vits/tts/zh_dict.json，由 stageExternalAssets 打包）读取；卡内有 tts/zh_dict.json
+            // 时优先用卡内的（G2P.loadCard 内部处理）。
+            if (voiceDir == null) g2p.load(context.assets, meta) else g2p.loadCard(voiceDir, meta, context.assets)
             val onnx = OnnxTts(context, effective, encoderOnly = voiceDir != null)
             val audio = audioOut ?: AudioOut(context)
             return TtsEngine(context, meta, effective, g2p, onnx, voiceDir?.let { CardVoice(it, meta, onnx) }, audio)

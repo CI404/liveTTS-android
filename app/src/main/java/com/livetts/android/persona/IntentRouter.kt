@@ -1,5 +1,7 @@
 package com.livetts.android.persona
 
+import com.livetts.android.core.CloudChat
+import com.livetts.android.core.CloudTools
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.random.Random
@@ -297,11 +299,14 @@ object IntentRouter {
      * @param text 用户输入。
      * @param clock 时钟（默认取当前时刻；单测传固定值）。
      * @param random 变体选择用的随机源（默认 `Random.Default`；单测传定种子）。
+     * @param weatherViaCloud 在线且联网工具已开启并同意隐私时，天气意图交给云端 LLM 的工具循环
+     *   （CloudChat 在 `generate()` 内带 tools 调用 weather 工具）；否则保留原来的诚实占位。
      */
     fun route(
         text: String,
         clock: ClockSnapshot = ClockSnapshot.now(),
         random: Random = Random.Default,
+        weatherViaCloud: Boolean = CloudTools.isEnabled() && CloudChat.enabled,
     ): RouteResult {
         val t = text.trim()
         if (t.isEmpty()) {
@@ -356,6 +361,12 @@ object IntentRouter {
 
         // ---- 天气 ----
         if (WEATHER_RE.containsMatchIn(t)) {
+            // DS-12：在线（云端已启用）且联网工具已开启 + 已同意隐私 → 不抢答，交给云端 LLM 的
+            // OpenAI tools 工具循环（weather 工具，结果标明来源）；本函数同步、不触网、不阻塞。
+            if (weatherViaCloud) {
+                logger?.invoke("[intent] -> WEATHER (cloud tools)")
+                return RouteResult.MISS
+            }
             // 纯单机（无 INTERNET、无定位权限），天气能力已整体移除。
             // 必须**明确说看不见**：不能落回「正在查」（假承诺），
             // 也不能交给 LLM（模型只会编一个温度出来）。

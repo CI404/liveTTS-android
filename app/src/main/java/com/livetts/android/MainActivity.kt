@@ -60,6 +60,12 @@ enum class Screen(val parent: Screen?) {
     /** 二级：设置（齿轮进入） */
     Settings(Character), Cards(Character), Models(Character),
 
+    /** 三级：隐私与协议（设置页入口） */
+    Legal(Settings),
+
+    /** 三级：模式设置（设置页入口） */
+    ModeSettings(Settings),
+
     /** 三级：提醒（从设置页进入） */
     Reminder(Settings),
 }
@@ -82,6 +88,18 @@ class MainActivity : ComponentActivity() {
 
     /** 当前界面（一级默认角色页） */
     private val screen = mutableStateOf(Screen.Character)
+
+    /**
+     * 首次引导（DS-13）：
+     *  - [forceOnboarding]：强制显示引导（设置页「首次引导」/ 调试 intent）；为 true 时系统返回键只关闭引导。
+     *  - [debugBypassGate]：仅 debuggable 调试 intent 使用 —— 本次运行跳过首启门（旧自动化脚本兼容）。
+     *  - [gateEpoch]：调试 `livetts.debug.gate reset` 清掉同意/引导记录后递增，让组合重新读取首启状态。
+     *  - [legalInitialDoc]：调试直接打开某份法律全文（privacy / agreement）。
+     */
+    private val forceOnboarding = mutableStateOf(false)
+    private val debugBypassGate = mutableStateOf(false)
+    private val gateEpoch = mutableStateOf(0)
+    private val legalInitialDoc = mutableStateOf<String?>(null)
 
     /** 常驻 Live2D 的控制器（composition 的 onController 里写入；调试通道用） */
     @Volatile
@@ -161,13 +179,56 @@ class MainActivity : ComponentActivity() {
                 var ready by remember { mutableStateOf(CloudChat.restored) }
                 if(!ready) {
                     LaunchedEffect(Unit) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        // 启动恢复云端配置；**未同意隐私政策时**立即降级为本地：
+                        // 云端对话不自动启用（已保存的配置仍加密保留），在线语音识别强制仅离线。
+                        val degraded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             CloudChat.restore(applicationContext)
+                            var cloudDegraded = false
+                            if (!PrivacyConsent.isAgreed(applicationContext)) {
+                                if (CloudChat.enabled) {
+                                    runCatching { CloudChat.useLocal(applicationContext) }
+                                        .onFailure { Log.w(TAG, "privacy gate: useLocal failed: ${it.message}") }
+                                    cloudDegraded = !CloudChat.enabled
+                                }
+                                runCatching {
+                                    SpeechInput.setOfflineOnly(applicationContext, true)
+                                    SpeechInput.setAllowOnline(applicationContext, false)
+                                }.onFailure { Log.w(TAG, "privacy gate: asr offline failed: ${it.message}") }
+                            }
+                            cloudDegraded
                         }
                         ready=true
+                        if (degraded) android.widget.Toast.makeText(applicationContext,
+                            "隐私政策尚未同意：已停用云端对话，仅使用本地模式。", android.widget.Toast.LENGTH_LONG).show()
                         if(CloudChat.failed) android.widget.Toast.makeText(applicationContext,
                             "云端设置无法读取，已切回本地。请在设置中重新配置。",android.widget.Toast.LENGTH_LONG).show()
                     }
+                    return@LivettsTheme
+                }
+                // ---- 首启门（DS-13）：未完成首次引导 / 政策版本变更 / 设置页重看 ----
+                val appCtx = applicationContext
+                var onboarded by remember(gateEpoch.value) {
+                    mutableStateOf(PrivacyConsent.isOnboardingDone(appCtx))
+                }
+                var staleConsent by remember(gateEpoch.value) {
+                    mutableStateOf(onboarded && PrivacyConsent.needsReconsent(appCtx))
+                }
+                if (forceOnboarding.value || (!onboarded && !debugBypassGate.value) || staleConsent) {
+                    if (forceOnboarding.value) {
+                        BackHandler { forceOnboarding.value = false }
+                    }
+                    OnboardingFlow(
+                        replay = onboarded,
+                        staleConsent = staleConsent && !forceOnboarding.value,
+                        onFinished = { notice ->
+                            onboarded = true
+                            staleConsent = false
+                            forceOnboarding.value = false
+                            if (!notice.isNullOrBlank()) {
+                                android.widget.Toast.makeText(appCtx, notice, android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        },
+                    )
                     return@LivettsTheme
                 }
                 val current = screen.value
@@ -263,7 +324,11 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(resumed, current, active?.id, phase) {
                     if (resumed && current == Screen.Character && phase == Live2DPhase.READY) {
                         kotlinx.coroutines.delay(1800)
-                        ConversationController.greet(context,active?.id)
+                        // RC04 DS-15：主动关怀（ProactiveRuntime）默认开启时段问候时由 60s 循环统一负责；
+                        // 旧 Companion.greetings 仅在 Proactive 问候关闭时保留，避免双问候。
+                        if (!ProactiveRuntime.config(context).greetingEnabled) {
+                            ConversationController.greet(context,active?.id)
+                        }
                     }
                 }
                 LaunchedEffect(current) {
@@ -303,6 +368,25 @@ class MainActivity : ComponentActivity() {
                         )
                         withContext(kotlinx.coroutines.Dispatchers.IO) {
                             FollowUpCoordinator.check(appCtx, state, tasks)
+                            // RC04 DS-15：主动关怀与 B3 跟进共用同一 60s 前台循环/门集；
+                            // 命中后 ProactiveRuntime 自己在主线程 sayProactive 上屏+朗读。
+                            ProactiveRuntime.check(
+                                appCtx,
+                                com.livetts.android.core.Proactive.Input(
+                                    foreground = true,
+                                    busy = ConversationController.busy || ConversationController.voiceBusy,
+                                    speaking = ConversationController.voiceBusy,
+                                    recording = SpeechInput.listening,
+                                    focus = focusActive,
+                                    panel = screen.value != Screen.Character,
+                                    drafting = ConversationController.composerDrafting,
+                                    modelLoading = LlmSession.status.state == LlmSession.State.LOADING,
+                                    switchingCard = ConversationController.switchingCard,
+                                ),
+                                lang = "zh",
+                                cardId = FollowUpCoordinator.activeCardKey(appCtx),
+                                trigger = com.livetts.android.core.Proactive.TRIGGER_TIMER,
+                            )
                         }
                         kotlinx.coroutines.delay(60_000)
                     }
@@ -393,6 +477,27 @@ class MainActivity : ComponentActivity() {
 
                         Screen.Reminder -> ReminderScreen(onBack = { screen.value = reminderParent })
 
+                        Screen.Legal -> LegalCenterScreen(
+                            initialDoc = legalInitialDoc.value,
+                            onBack = {
+                                legalInitialDoc.value = null
+                                screen.value = Screen.Settings
+                            },
+                            onOpenMode = {
+                                legalInitialDoc.value = null
+                                screen.value = Screen.ModeSettings
+                            },
+                        )
+
+                        Screen.ModeSettings -> ModeSettingsScreen(
+                            onBack = { screen.value = Screen.Settings },
+                            onOpenCloudSettings = { screen.value = Screen.Settings },
+                            onOpenPrivacy = {
+                                legalInitialDoc.value = null
+                                screen.value = Screen.Legal
+                            },
+                        )
+
                         Screen.Settings, Screen.Cards, Screen.Models -> androidx.compose.runtime.key(current) { SettingsScreen(
                             page = current,
                             navigate = ::openLibrary,
@@ -403,6 +508,12 @@ class MainActivity : ComponentActivity() {
                                 reminderParent = Screen.Settings
                                 screen.value = Screen.Reminder
                             },
+                            onOpenLegal = {
+                                legalInitialDoc.value = null
+                                screen.value = Screen.Legal
+                            },
+                            onOpenMode = { screen.value = Screen.ModeSettings },
+                            onReplayOnboarding = { forceOnboarding.value = true },
                             selfTestLines = selfTestLines.value,
                             selfTestRunning = selfTestRunning.value,
                             onRunSelfTest = { runTtsSelfTest() },
@@ -451,12 +562,66 @@ class MainActivity : ComponentActivity() {
      */
     private fun handleDebugIntent(intent: Intent?) {
         if (!isDebuggable()) return
+        // 首启门调试通道（仅 debuggable）：
+        //   --es livetts.debug.gate reset  清掉同意/引导/运行方式记录，模拟全新安装后的首启
+        //   --es livetts.debug.gate bypass 本次运行跳过首启门（旧自动化脚本兼容；重启失效）
+        //   --es livetts.debug.gate show   强制显示首次引导（等同于设置页「首次引导」）
+        //   --es livetts.debug.gate off    关闭上述调试标记
+        val gateCmd = intent?.getStringExtra(EXTRA_DEBUG_GATE)
+        if (!gateCmd.isNullOrBlank()) {
+            when (gateCmd.trim().lowercase()) {
+                "reset" -> {
+                    PrivacyConsent.resetForDebug(this)
+                    debugBypassGate.value = false
+                    forceOnboarding.value = false
+                    gateEpoch.value += 1
+                    Log.i(TAG, "debug: gate reset (consent/onboarding/mode cleared)")
+                }
+                "bypass" -> {
+                    debugBypassGate.value = true
+                    forceOnboarding.value = false
+                    Log.i(TAG, "debug: gate bypass enabled for this session")
+                }
+                "show" -> {
+                    forceOnboarding.value = true
+                    Log.i(TAG, "debug: force onboarding")
+                }
+                "off" -> {
+                    forceOnboarding.value = false
+                    debugBypassGate.value = false
+                    Log.i(TAG, "debug: gate debug flags cleared")
+                }
+            }
+        }
         val page = intent?.getStringExtra(EXTRA_DEBUG_SCREEN)
         if (!page.isNullOrBlank()) {
-            val target = when (page.trim().lowercase()) {
+            val wanted = page.trim().lowercase()
+            if (wanted != "onboarding") {
+                // 直接打开某页时本次运行绕过首启门（仅 debuggable；不写盘、重启后仍按真实状态走引导）
+                debugBypassGate.value = true
+                forceOnboarding.value = false
+            }
+            val target = when (wanted) {
                 "character", "home" -> Screen.Character
                 "chat" -> Screen.Chat
                 "settings" -> Screen.Settings
+                "legal" -> {
+                    legalInitialDoc.value = null
+                    Screen.Legal
+                }
+                "privacy" -> {
+                    legalInitialDoc.value = "privacy"
+                    Screen.Legal
+                }
+                "agreement" -> {
+                    legalInitialDoc.value = "agreement"
+                    Screen.Legal
+                }
+                "mode", "modesettings", "mode_settings" -> Screen.ModeSettings
+                "onboarding" -> {
+                    forceOnboarding.value = true
+                    null
+                }
                 "reminder" -> {
                     reminderParent = Screen.Settings
                     Screen.Reminder
@@ -471,6 +636,8 @@ class MainActivity : ComponentActivity() {
         val text = intent?.getStringExtra(EXTRA_DEBUG_CHAT)
         if (!text.isNullOrBlank()) {
             Log.i(TAG, "debug: submit text=\"$text\"")
+            debugBypassGate.value = true
+            forceOnboarding.value = false
             screen.value = Screen.Character
             pendingChatText.value = text
         }
@@ -816,6 +983,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_NOONDEV = "livetts.debug.noondev"
         const val EXTRA_DEBUG_ASR_LOC = "livetts.debug.asr"
         const val EXTRA_DEBUG_ASR_LANG = "livetts.debug.asrlang"
+        const val EXTRA_DEBUG_GATE = "livetts.debug.gate"
 
         /**
          * 提醒台词最多等 120 s。
