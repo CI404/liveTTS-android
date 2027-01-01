@@ -5,7 +5,7 @@
 
 **当前版本：`3.0.0`（versionCode `9`）** · 包名 `com.livetts.android` · Android 8.0+（minSdk 26）· `arm64-v8a` + `x86_64` · 签名证书与旧版相同（可覆盖升级）。
 
-> **文档状态（2027-01-01，RC04 定稿）**：本 README 已更新为 **RC04 最终状态**（冻结 `dda7fe55b0434c19fb920b5bbbd441ecfe8fbcbe` / tree `2bf48d1a3636ea694f988addae9c94bcdc90921b`）。RC04 已补齐 DS-09 对齐审计的 P1 功能缺口（中文语音合成、云端联网工具、首次引导/隐私同意/法律页）与多项 P2（B1 记忆提取、最近对话、人设编辑、今日简报、主动关怀、提醒重复、PMX 生命感、连续语音续听、AI 标识/首次朗读提示），并修复了用户反馈的 3D 模型不加载问题；独立复审（DS-09-rc04）对齐度 **A−（15 行 13 对齐 / 2 部分 / 0 缺失 = 14/15 ≈ 93%；按主仓 Joint-03 功能面约 90%）**。**真机仍为 0 项（设备被取走用于其他项目）**；模拟器实测与残余差异见下。本文不宣称「与鸿蒙完全对齐」。
+> **文档状态（2027-01-01，RC04 定稿）**：本 README 已更新为 **RC04 最终状态**（冻结 `dda7fe55b0434c19fb920b5bbbd441ecfe8fbcbe` / tree `2bf48d1a3636ea694f988addae9c94bcdc90921b`）。RC04 已补齐 DS-09 对齐审计的 P1 功能缺口（中文语音合成、云端联网工具、首次引导/隐私同意/法律页）与多项 P2（B1 记忆提取、最近对话、人设编辑、今日简报、主动关怀、提醒重复、PMX 生命感、连续语音续听、AI 标识/首次朗读提示），并修复了用户反馈的 3D 模型不加载问题；独立复审（DS-09-rc04）对齐度 **A−（15 行 13 对齐 / 2 部分 / 0 缺失 = 14/15 ≈ 93%；按主仓 Joint-03 功能面约 90%）**。**真机冒烟已完成（2027-01-01 晚，小米 24129PN74G / Android 17 / HyperOS 4.0.1）**：同签名覆盖安装保数据、隐私 v3 重同意/本地模式、Live2D 与 PMX 真实渲染、主动关怀问候与真实 TTS 合成播放日志、本地 GGUF 生成、最近对话持久化、假云端配置 Keystore 强杀恢复/清除；测后已恢复原设置与用户角色。**听感、真实麦克风/连续语音续听、zh 卡真实 `.ms` 中文出声、真实云端 function calling/外部 API、通知/重复提醒触发、120FPS 真实帧率等仍未验**。模拟器与真机证据、残余差异见 [真机验证记录](docs/REAL_DEVICE_RC04.md) 与下文。本文不宣称「与鸿蒙完全对齐」。
 > **本仓库不含任何角色资产、模型权重、语音模型与 Live2D Cubism Core**（详见[你需要自己准备](#你需要自己准备)与[许可](#许可)），clone 后需要自备资产才能构建出可用的 APK；构建产物含内置示例角色 HK416（Live2D）与内置语音合成模型（构建期从 `-PlivettsSourceRoot` 同步，非仓库内容）。
 
 ---
@@ -16,7 +16,7 @@ liveTTS-Android 把「端侧 AI 角色伴侣」搬到 Android：**对话、语�
 
 - **本地优先**：默认本地 GGUF 推理 + 本机语音合成 + WebView 渲染立绘；无遥测、无统计、无广告 SDK。
 - **对齐口径**：以鸿蒙主仓 **Joint-03**（2027-01-01，219 文件）为对齐基线；鸿蒙 Joint-04/05/06 为**未合并候选**（Joint-06 被 P1-01 阻断），不计入「鸿蒙已交付能力」，仅在差异中提及。
-- **如实表述**：RC03 独立核实（DS-09）15 行 **8 对齐 / 7 部分 / 0 缺失**（≈77%，功能面约 70%）→ RC04 复审（DS-09-rc04）**13 对齐 / 2 部分 / 0 缺失**（14/15 ≈ 93%，功能面约 90%）；剩余差异主要是**真机未验**与 P2/P3 残余，而非功能缺失。请勿把本 README 理解为「与鸿蒙完全对齐」的承诺。
+- **如实表述**：RC03 独立核实（DS-09）15 行 **8 对齐 / 7 部分 / 0 缺失**（≈77%，功能面约 70%）→ RC04 复审（DS-09-rc04）**13 对齐 / 2 部分 / 0 缺失**（14/15 ≈ 93%，功能面约 90%）；剩余差异主要是**部分真机深项未验**与 P2/P3 残余，而非功能缺失。请勿把本 README 理解为「与鸿蒙完全对齐」的承诺。
 
 ## 当前版本与主线
 
@@ -29,14 +29,14 @@ liveTTS-Android 把「端侧 AI 角色伴侣」搬到 Android：**对话、语�
 | RC04 冻结提交 / 源码树 | `dda7fe55b0434c19fb920b5bbbd441ecfe8fbcbe` / `2bf48d1a3636ea694f988addae9c94bcdc90921b`（工作区 clean，无 remote；基线 RC03 `7ce0584…`，共同基线 `13f53a3`） |
 | 自动化测试（RC04） | **35 个测试类 / 527 项 / 0 失败 / 0 错误 / 0 跳过**（RC03 22 类 298 项全部保留 + RC04 新增 13 类 229 项）；六时区（UTC / Asia/Shanghai / America/Los_Angeles / Asia/Tokyo / Europe/London / Pacific/Auckland）每区 **35 类 527/527** |
 | 独立复核（RC04） | DS-09-rc04 只读复审 **A−**（14/15 ≈ 93%；功能面约 90%）；独立核对 HEAD/tree/clean、产物 SHA-256、dex 来源、35 套 527 项、source.zip 650 条目、changes.patch 102 文件、APK 资产；未复跑 Gradle/六时区/模拟器/真机。DS-07 式独立审计（`audit-rc04-0101`）日志已全绿、最终报告待 DS-07/Lead 发布：已见 verify-apk 21/21 PASS、APK 对比稳定条目 0 差异、RC04 探针全 PASS、独立 JUnitCore 矩阵全绿（顺序/反序/shuffle/隔离/六区各 527/0 + 逐类独立 JVM 0 失败）；官方 `-PlivettsTestTz` Gradle 六区矩阵 六区全部 527/0；结论以 Lead 最终发布为准 |
-| 设备验证（RC04） | 仅模拟器 AVD livetts_test（Android 13 / x86_64 / SwiftShader）release APK 实测（首启 Onboarding 三步、首页 AI 标识/主动关怀问候/首次朗读提示、设置各新面板、隐私与协议中心、模式设置、对话页 AI 标识、最近对话面板；冷启 418ms / 覆盖后 392ms）；PMX/glTF/Spine/Live2D 渲染与 PMX 生命感模拟器实测；**真机未验：设备被取走用于其他项目** |
-| 发布状态 | RC04 已冻结（2027-01-01），未发布 / 未上传；发布说明见 `docs/release/RELEASE_NOTES_v3.0.0.md` |
+| 设备验证（RC04） | **真机冒烟（小米 24129PN74G，Android 17 / HyperOS 4.0.1，2027-01-01）**：同签名覆盖安装 Success 且 firstInstallTime 保持 2026-12-12；隐私 v3 重新同意→本地模式；Live2D READY 396/454ms；PMX 测试卡 READY 92ms 且 3D 完整渲染；主动关怀问候真实 TTS `synth=1109ms`、`samples=55808`、`audio=2.53s` 与 AudioTrack 播放日志；本地 GGUF `first token 2894ms / n=20 / total 5212ms`；最近对话重启持久化；假云端配置 `RealTestA` 保存启用、强杀重启恢复，随后切回本地并清除；测试 PMX 卡/导入文件已删，HK416/星野爱与设置恢复。**未验**：听感、真实麦克风/连续语音续听、zh 卡真实 `.ms` 中文出声、真实云端/function calling/外部 API、通知/重复提醒触发、120FPS 实际帧率/耗电、折叠/大字号/横屏/浅色、glTF/Spine 真机渲染等（见[真机验证记录](docs/REAL_DEVICE_RC04.md)）。模拟器 release/ debug 实测见交付文档 |
+| 发布状态 | RC04 已冻结（2027-01-01）并完成真机冒烟；发布资产见 GitHub Release（tag `v3.0.0-rc04`）与下载页；发布说明见 `docs/release/RELEASE_NOTES_v3.0.0.md` |
 
 ### RC04 对齐完成内容（2027-01-01 定稿；以 DS-10..DS-18 报告与交付文档为准）
 
 | 线 | 内容 | 状态 |
 |---|---|---|
-| DS-10 | **3D 模型不加载修复**（用户反馈）：新增 `assets/character/style.css`（鸿蒙同源 2,029 B）；`pmx.html` `#stage-wrap` fixed/`#loading`/`#bubble` 兜底/`__probe` 空实现；`scene.html` canvas fixed+100%；`scene.js` `__probe` 补方法；`CharacterAssetTest` 6 项。根因：APK 从未打包 `pmx.html` 引用的 `./style.css`；Android WebView `html/body height:100%` 与 `100vh` 均=0 → canvas CSS 高度 0（WebGL 在画但不可见，glTF/Spine 同受影响）；3D 页缺 `__probe.drain/info/snapshot` 每 2s JS 报错。**非 RC03 回归**（RC02 同样失败） | **已修复**；模拟器实测 PMX（`pmx_clukay_v3` READY 172ms）/glTF（152ms）/Spine（51ms）/内置 Live2D（1143ms）正常、无 JS ERROR；真机 WebView 158 未复测 |
+| DS-10 | **3D 模型不加载修复**（用户反馈）：新增 `assets/character/style.css`（鸿蒙同源 2,029 B）；`pmx.html` `#stage-wrap` fixed/`#loading`/`#bubble` 兜底/`__probe` 空实现；`scene.html` canvas fixed+100%；`scene.js` `__probe` 补方法；`CharacterAssetTest` 6 项。根因：APK 从未打包 `pmx.html` 引用的 `./style.css`；Android WebView `html/body height:100%` 与 `100vh` 均=0 → canvas CSS 高度 0（WebGL 在画但不可见，glTF/Spine 同受影响）；3D 页缺 `__probe.drain/info/snapshot` 每 2s JS 报错。**非 RC03 回归**（RC02 同样失败） | **已修复**；模拟器实测 PMX（`pmx_clukay_v3` READY 172ms）/glTF（152ms）/Spine（51ms）/内置 Live2D（1143ms）正常、无 JS ERROR；**真机 PMX READY 92ms 完整渲染（2027-01-01）**；glTF/Spine 真机未验 |
 | DS-11 | **中文语音合成**：`G2P.kt` 移植鸿蒙 zh 前端（`zh-pinyin-dict`、`zhToTokens`/`emitZhSyllable`、combined/separate 声调模式）；`zh_dict.json`（1,406,199 B，words 45,966 / chars 20,901 / syllables 414）打进 `assets/vits/tts/`；`VoiceCapability` `routeFor`/`zhVoiceUsable`（真实 `.ms` >1MB + `MSL2` + zh G2P + 拼音符号 + arm64）；`TtsEngine` zh 路由；`ZhTtsTest` 10/10（14 样本与独立 Python 移植的鸿蒙 G2P 逐字一致） | **已实现（代码/JVM/打包）**；**真机 arm64 + 真实 `.ms` 中文实际出声未验**；x86_64 模拟器/占位卡回退日语台词 + 内置日语 ONNX |
 | DS-12 | **云端联网工具**：`core/CloudTools.kt`（weather/time/wiki/fx/calc/unit 6 工具、分类优先级、和风/高德国内源 + Open-Meteo/OSM Nominatim/Wikipedia/Frankfurter 海外源、来源偏好 auto/domestic/overseas、白名单 transport、版本化专项同意、错误分类/脱敏日志、OpenAI tools 定义）；`CloudChat` 工具循环（auto 2 轮×6 / prompt / off、首轮失败降级、请求隔离）；`CloudToolsPanel` + 设置页接入；`IntentRouter` 天气分流；`CloudToolsTest` 47/47 | **已实现（代码/JVM/模拟器面板）**；**真实 function calling / 外部 API 真实网络未验**；默认关闭，需专项同意 + 全局隐私同意 + 总开关 |
 | DS-13 | **首次引导 + 隐私同意 + 法律页 + 模式设置**：`PrivacyConsent`（`POLICY_VERSION="3"`，agree/decline/needsReconsent/withdraw，fail-closed；撤回 = 清同意 + 切回本地 + ASR 仅离线）；`Onboarding` 三步（欢迎 → 隐私提示含《隐私政策》《用户协议》→ 运行方式）；`LegalScreen`（隐私与协议中心 + 两份全文，`assets/legal/*.md` Android 适配版 v2.1）；`ModeSettings`（本地/云端/仅本次 + 模式设置页）；`MainActivity` 首启门/未同意降级/重看；`SettingsScreen` 隐私与模式分组；`PrivacyConsentTest` 17 + `LegalTextTest` 9 | **已实现（代码/JVM/模拟器）**；Lead 模拟器首启三步→同意并进入→首页、隐私与协议中心、模式设置页、设置页隐私与模式分组实测；真机 UI/大字号未验 |

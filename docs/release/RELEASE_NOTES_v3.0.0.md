@@ -4,7 +4,7 @@
 >
 > 包名 `com.livetts.android` · versionName `3.0.0` · versionCode `9`（未改版本号）· 签名证书与旧版相同（可覆盖升级）· Android 8.0+（minSdk 26）· `arm64-v8a` + `x86_64` · 与鸿蒙端 V3.0.0（3000000）对齐的 Android 端（对齐进展与已知差异见下）。
 >
-> **RC04 对齐进展**：补齐 DS-09 对齐审计的 P1 功能缺口（中文语音合成、云端联网工具、首次引导/隐私同意/法律页）与多项 P2（B1 记忆提取、最近对话、人设编辑、今日简报、主动关怀、提醒重复、PMX 生命感、连续语音续听、AI 标识/首次朗读提示），并修复用户反馈的 **3D 模型不加载**问题。独立复审（DS-09-rc04）对齐度 **A−：15 行 13 对齐 / 2 部分 / 0 缺失 = 14/15 ≈ 93%；按主仓 Joint-03 功能面约 90%**（RC03：B 级 11.5/15 ≈ 77% / 约 70%）。**真机仍为 0 项（设备被取走用于其他项目）**；模拟器 release 实测见下。**不宣称「与鸿蒙完全对齐」**；剩余差异见「已知限制与未验项」。
+> **RC04 对齐进展**：补齐 DS-09 对齐审计的 P1 功能缺口（中文语音合成、云端联网工具、首次引导/隐私同意/法律页）与多项 P2（B1 记忆提取、最近对话、人设编辑、今日简报、主动关怀、提醒重复、PMX 生命感、连续语音续听、AI 标识/首次朗读提示），并修复用户反馈的 **3D 模型不加载**问题。独立复审（DS-09-rc04）对齐度 **A−：15 行 13 对齐 / 2 部分 / 0 缺失 = 14/15 ≈ 93%；按主仓 Joint-03 功能面约 90%**（RC03：B 级 11.5/15 ≈ 77% / 约 70%）。**真机冒烟已完成（2027-01-01 晚，小米 24129PN74G / Android 17 / HyperOS 4.0.1）**：同签名覆盖安装保数据、隐私 v3 重同意/本地模式、Live2D/PMX 真实渲染、真实 TTS 合成播放日志、本地 GGUF 生成、最近对话持久化、假云端配置 Keystore 强杀恢复/清除；测后恢复原设置。**听感、真实麦克风/连续语音续听、zh 卡真实 `.ms` 中文出声、真实云端 function calling/外部 API、通知/重复提醒触发、120FPS 真实帧率等仍未验**。模拟器 release 实测见下；真机详细记录见 [REAL_DEVICE_RC04.md](../REAL_DEVICE_RC04.md)。**不宣称「与鸿蒙完全对齐」**；剩余差异见「已知限制与未验项」。
 
 ## 下载
 
@@ -13,10 +13,10 @@
 | `app-release.apk`（RC04 正式签名发布包；Release 资产文件名以发布页为准） | **241,531,460 B** | `5a7dfe1b6a49782d27b3e05bac33bae7104a269752ca4f1b805abb47258859dc` |
 | `app-debug.apk`（RC04 debug 包，debug 签名，**不可**覆盖正式包） | 247,417,354 B | `17a328e61f04c8823978d4d6d97a538e8bfd56881ae0fc14dfb0399b33e57603` |
 
-- GitHub Release: <https://github.com/CI404/liveTTS-android/releases/tag/v3.0.0>
+- GitHub Release: <https://github.com/CI404/liveTTS-android/releases/tag/v3.0.0-rc04>
 - 正式签名证书 SHA-256：`93472e06a46509b6762ff995ecdd008d3a81585859e26f54b1ee9b39fe436635`（与 v1.0.1 / v2.0.0 / v2.1.0 / v2.2.0 / v2.3.0 / 3.0.0 相同；apksigner verify Verifies，v2 单签名）；debug 证书 `17a803fd…fd0e`（≠ 正式）
-- 下载后请核对 Release 里的 `SHA256SUMS.txt`（162 B，两 APK）；源码包 `source.zip`（121,615,785 B，650 条目 = 541 文件 + 109 目录，SHA-256 `e27ea44b72a08308204a6cc0d0f70b43d1af2bb33a2b307349c79c7f4100fc08`）、`source.sha256`（77 B）、`changes.patch`（3,068,426 B，102 文件，UTF-8 无 BOM，首 3 字节 `dif`，13f53a3..HEAD，SHA-256 `7E5521A4CFFD868D69137EDD19C1A8D58D7935FB1242DA7A28BB467593965F32`）。
-- **源码包重建注意（EOL）**：`source.zip` 在 Windows 默认 `core.autocrlf=true` 下生成时，`app/src/main/assets/character/pmx-life.js` 等文本资产可能为 CRLF（`pmx-life.js` 在 `source.zip` 中为 18,898 B，工作树/git blob 为 18,535 B LF）；解包后直接重建可能触发 `PmxLifeAssetTest` 等按字节/锚点断言的失败（交付 release APK 在工作树 LF 上构建，APK 内 `pmx-life.js` 为 18,535 B，不受影响）。建议 `git -c core.autocrlf=false archive` 重新归档，或解包后把文本资产转回 LF 再构建。
+- 下载后请核对 Release 里的 `SHA256SUMS.txt`（162 B，两 APK）；源码包 `source.zip`（650 条目 = 541 文件 + 109 目录，`git -c core.autocrlf=false archive HEAD`；含 RC04 文档与真机记录）、`source.sha256`、`changes.patch`（13f53a3..HEAD，UTF-8 无 BOM，首 3 字节 `dif`）同列 Release 资产，其 SHA-256/大小以 Release 资产与 `source.sha256` 为准（源码包内含自身哈希会循环，故不在仓库文档内写死）。
+- **源码包换行符（已修复）**：`source.zip` 使用 `git -c core.autocrlf=false archive HEAD` 生成，`app/src/main/assets/character/pmx-life.js` 为 LF 18,535 B；Windows 默认环境解包重建可复现 35 类 527 项全绿（旧默认 archive 的 CRLF 问题已关闭）。建议自行重建时同样用 `git -c core.autocrlf=false archive` 或直接解包。
 
 ## 摘要
 
@@ -101,14 +101,14 @@
 
 | 线 | 内容 | 状态 |
 |---|---|---|
-| DS-10 | 3D 模型不加载修复（style.css + WebView height + `__probe`） | **已修复**；模拟器 PMX/glTF/Spine/Live2D 正常；真机 WebView 158 未复测 |
+| DS-10 | 3D 模型不加载修复（style.css + WebView height + `__probe`） | **已修复**；模拟器 PMX/glTF/Spine/Live2D 正常；**真机 PMX READY 92ms 完整渲染（2027-01-01）**；glTF/Spine 真机未验 |
 | DS-11 | 中文语音合成（zh G2P + zh VITS / 卡内 zh 语音） | **已实现（代码/JVM/打包）**；真机 arm64 实际出声未验 |
 | DS-12 | 云端联网工具（6 工具 + 隐私同意 + 设置页 + 工具循环） | **已实现（代码/JVM/模拟器面板）**；真实 function calling / 外部 API 未验 |
-| DS-13 | 首次引导 + 隐私同意 + 法律页 + 模式设置 | **已实现（代码/JVM/模拟器）**；真机 UI/大字号未验 |
+| DS-13 | 首次引导 + 隐私同意 + 法律页 + 模式设置 | **已实现（代码/JVM/模拟器）**；真机首启隐私 v3 重新同意/本地模式已实测（2027-01-01）；大字号未验 |
 | DS-14 | B1 记忆提取、最近对话、人设编辑、今日简报 | **已实现（代码/JVM/模拟器面板）**；真实 LLM 质量/隐藏语料/设备点击流未验 |
 | DS-15 | 主动关怀事件系统 + 设置页、提醒重复类型 | **已实现（代码/JVM；主动关怀模拟器面板/问候气泡实测）**；AlarmManager/通知/广播未验；天气/LLM 润色未接 |
 | DS-17 | PMX 生命感（pmx-life.js 逐字节） | **已实现（代码/Node/JVM/模拟器）**；`liveConversation` 宿主未接；真机视觉/性能未验 |
-| DS-18 | 连续语音续听、AI 生成标识、首次朗读提示 | **已实现（代码/JVM；模拟器可见 AI 标识/首次提示）**；真机听感/视觉未验；预取/后台释放未移植 |
+| DS-18 | 连续语音续听、AI 生成标识、首次朗读提示 | **已实现（代码/JVM；模拟器可见 AI 标识/首次提示）**；真机 AI 标识常驻与首次朗读提示入口已见（2027-01-01）；听感/真实麦克风续听未验；预取/后台释放未移植 |
 | DS-16 | 发布文档与许可 | **已完成**（LICENSE/README/RELEASE_NOTES/THIRD_PARTY_NOTICES/交付文档 9 份） |
 
 ## RC03 已验收内容（冻结 `7ce0584` / tree `f1daff40`；全部保留在 RC04 中）
@@ -203,3 +203,13 @@
 | 验证数据 | 35 类 527 项 0/0/0；六时区各 527/527；DS-09-rc04 只读复审 A−（14/15 ≈ 93%）；`audit-rc04-0101` 独立审计日志全绿、最终报告待 DS-07/Lead 发布（verify-apk 21/21 PASS、APK 对比稳定条目 0 差异、探针全 PASS、JUnitCore 矩阵全绿：顺序/反序/shuffle/隔离/六区各 527/0 + 逐类独立 JVM 0 失败；官方 Gradle 六区矩阵六区全部 527/0） |
 
 > 构建可复现性口径：同一 commit 两次构建 APK 字节不同属预期（`BUILD_TIME`、VCS 信息、`baseline.prof`）；交付身份由 `SHA256SUMS` + 签名证书 + `SOURCE_COMMIT`/`SOURCE_TREE_HASH` + `source.zip`/`changes.patch` 对应冻结树共同锁定（N32）。`source.zip` 内 README/RELEASE_NOTES/THIRD_PARTY_NOTICES 为 DS-16 早先草稿版，最终文档以本文件、仓库根 README 与 RC04 `delivery/` 交付文档为准；`source.zip` 内 `pmx-life.js` 为 CRLF（18,898 B），APK 内为 18,535 B LF（见「源码包重建注意（EOL）」）。
+
+## 真机验证（2027-01-01 晚，小米 24129PN74G / Android 17 / HyperOS 4.0.1）
+
+- 同签名 `adb install -r` 覆盖安装 **Success**；`firstInstallTime` 保持 `2026-12-12 05:23:10`，`lastUpdateTime` 更新为 `2027-01-01 21:25:51`；原有 HK416、星野爱卡、本地 GGUF（2323 MB）与设置保留；冷启 TotalTime 118/139/130 ms，无 FATAL/VerifyError/UnsatisfiedLinkError。
+- 隐私 v3 首次引导重新同意 → 本地模式；首页 Live2D READY 396/454ms、AI 标识常驻、主动关怀问候气泡与停止朗读；TTS 日志 `speak seg ... synth=1109ms samples=55808 audio=2.53s`，AudioTrack `played 55808 samples (2.531s) in 2557ms`（仅日志证明合成/播放链路，不代表听感验收）。
+- **3D 修复真机确认**：导入 `pmx_clukay_v3`，切卡后 `pmx.html` READY 92ms，PMX 模型完整可见，无 JS ERROR；强杀重启保留 active card。
+- 本地 GGUF 对话：`promptTokens=281`、warm snapshot 263/281、`first token 2894ms`、`n=20`、`total 5212ms`、rss 2657MB；最近 1 轮对话重启后仍在记忆页可见。
+- 假云端配置 `RealTestA`（`https://api.example.test/v1` / `demo-a` / 假 Key）保存启用，强杀重启后设置页显示“本机加密保存 · 重启自动启用”、对话页显示“云端配置 RealTestA · api.example.test · 已加密保存”；随后“切回本地并清除配置”恢复本地模式与 0 条配置。
+- 测试 PMX 卡及导入文件已删除，active card 恢复 builtin HK416；动画流畅度恢复“无上限”、语音识别恢复“仅离线”、Gboard 恢复“拼音”；星野爱卡保留。
+- **仍未验**：听感/真实麦克风/连续语音打断续听、zh 卡真实 `.ms` 中文出声、真实云端 function calling/外部 API、通知/重复提醒触发、120FPS 实际帧率/耗电、折叠/大字号/横屏/浅色、glTF/Spine 真机渲染、PMX 生命感长时性能、人设/清空点击流等。详见 `docs/REAL_DEVICE_RC04.md`。
