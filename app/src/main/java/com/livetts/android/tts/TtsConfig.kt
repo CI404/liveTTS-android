@@ -10,10 +10,9 @@ import java.io.InputStream
  * Numbers and asset paths for the HK416 two-stage VITS pipeline.
  *
  * Every numeric value below is either
- *   (a) read back from the ONNX graphs / reference tensors by `probe\inspect_onnx.py`, or
- *   (b) recorded in `E:\liveTTS\vits\meta.json`, or
- *   (c) measured by `probe\run_tts.py` on the reference sentence.
- * The evidence column in `docs\tts\SPEC.md` section 2 maps each one to its source.
+ *   (a) read back from the ONNX graphs / reference tensors, or
+ *   (b) recorded in the HarmonyOS `vits/meta.json`, or
+ *   (c) measured on the reference sentence with the reference probe.
  *
  * Do NOT replace these with "looks about right" values. In particular:
  *  - SAMPLE_RATE / HOP_LENGTH are a hard integer contract: audio_len == frames * 256.
@@ -40,7 +39,7 @@ object TtsConfig {
     /** Standard VITS noise_scale, matches the HarmonyOS engine default. 0 = deterministic. */
     const val NOISE_SCALE: Float = 0.667f
 
-    /** Seed used by probe\run_tts.py so PC output can be compared with the device. */
+    /** Seed used by the reference probe so PC output can be compared with the device. */
     // TODO(product): decide whether every utterance should use the same seed.
     // Fixed seed = reproducible output (good for debugging), but identical noise
     // pattern across sentences. SPEC section 5.3 does not settle this.
@@ -55,7 +54,7 @@ object TtsConfig {
     /** SPEC section 6.7: fewer than 2 real phonemes is noise, not speech. */
     const val MIN_SPEAKABLE_TOKENS: Int = 2
 
-    /** probe\run_tts.py parity: y_len below this triggers VitsEngine.ets' heuristic. */
+    /** Reference parity: y_len below this triggers VitsEngine.ets' heuristic. */
     const val SHORT_INPUT_FRAMES: Int = 16
 
     /** TtsText.split hard limit (TtsText.ets MAX_CHARS). */
@@ -79,7 +78,7 @@ object TtsConfig {
     // This differs from the card-oriented layout proposed in SPEC section 0.3
     // (`onnx/<cardId>/{text2dur,mel2wav}.onnx`).
     // TODO(multi-card): once the .lcard reader lands, resolve these paths from
-    // the card's meta.json instead of these constants (see INTEGRATION.md).
+    // the card's meta.json instead of these constants.
     // ---------------------------------------------------------------------
     const val ASSET_META: String = "vits/meta.json"
     const val ASSET_ACCENT_DICT: String = "vits/tts/accent_dict.json"
@@ -237,7 +236,7 @@ data class TtsRuntimeConfig(
 open class TtsSetupException(message: String, cause: Throwable? = null) :
     IllegalStateException(message, cause)
 
-/** ORT threw, or an output tensor violated the contract in docs/tts/ONNX_IO.md. */
+/** ORT threw, or an output tensor violated the TTS ONNX IO contract. */
 open class TtsSynthesisException(message: String, cause: Throwable? = null) :
     RuntimeException(message, cause)
 
@@ -253,7 +252,7 @@ internal object Assets {
         } catch (e: FileNotFoundException) {
             throw TtsSetupException(
                 "APK asset '$path' is missing. Stage it in app/build.gradle.kts " +
-                    "`stageExternalAssets` (see docs/tts/kotlin/GRADLE_SNIPPET.md section 5) " +
+                    "`stageExternalAssets` " +
                     "and rebuild. The current staging only copies vits/onnx/*.onnx.",
                 e
             )

@@ -1,9 +1,12 @@
-﻿# ============================================================
+# ============================================================
 # liveTTS-Android .gitignore
 #
-# 鍘熷垯锛氫粨搴撳彧鏀俱€屾簮鐮?+ 鏂囨。 + 閰嶇疆銆嶃€?# 涓嬪垪鍐呭涓€寰嬩笉鍏ュ簱 鈥斺€?瀹冧滑瑕佷箞鍙鐜颁笅杞斤紝瑕佷箞鍚涓夋柟鏉冨埄锛?# 瑕佷箞浣撶Н瓒?GitHub 鍗曟枃浠?100 MiB 纭笂闄愶紙瓒呬簡 push 浼氱洿鎺ュけ璐ワ級銆?# 璇﹁ docs/release/REPO_CONTENTS.md銆?# ============================================================
+# 原则：仓库只放「源码 + 文档 + 配置」。
+# 下列内容一律不入库：可复现下载的工具链、含第三方权利的大资产、
+# 以及会超出 GitHub 单文件 100 MiB 上限的文件。
+# ============================================================
 
-# ---- 鏋勫缓浜х墿 ----
+# ---- 构建产物 ----
 build/
 .gradle/
 local.properties
@@ -19,7 +22,7 @@ local.properties
 captures/
 .cxx/
 
-# ---- 鏈満宸ュ叿閾撅紙浣撶Н澶с€佸彲瀹樼綉閲嶄笅锛岀粷涓嶅叆搴擄級----
+# ---- 本机工具链（体积大、可官网重下，绝不入库）----
 tools/
 jdk/
 *.zip
@@ -32,27 +35,28 @@ ndk/
 cmake/
 *.msi
 
-# ---- NDK / Gradle 涓嬭浇缂撳瓨 ----
+# ---- NDK / Gradle 下载缓存 ----
 .android/
 ndk-cache/
 gradle-dist/
 
-# ---- 澶ц祫浜э紙鐢?Gradle sourceSets 鎸傝浇锛屼笉鍏ュ簱锛?---
+# ---- 大资产（用 Gradle sourceSets 挂载，不入库）----
 assets-link/**
 app/src/main/assets/web/
 app/src/main/assets/onnx/
 app/src/main/assets/models/
 
-# ---- 绗笁鏂规潈鍒╄祫浜э紙涓嶅彲鍒嗗彂锛?---
-# Live2D Cubism SDK锛堜笓鏈夎鍙紝绂佹鍐嶅垎鍙戯級
+# ---- 第三方权利资产（不可分发）----
+# Live2D Cubism SDK（专有许可，禁止再分发）
 live2dcubismcore.min.js
 cubism4.min.js
-# 銆婂皯濂冲墠绾裤€婬K416 娲剧敓璧勪骇锛圠ive2D 妯″瀷 / 璇煶 / 鍗″寘锛?model_data.js
+# 角色派生资产（Live2D 模型 / 语音 / 卡包）
+model_data.js
 *.lcard
 *.moc3
 *.ms
 
-# ---- 妯″瀷鏉冮噸锛圙B 绾э紝鐢ㄦ埛鑷锛?---
+# ---- 模型权重（GB 级，用户自备）----
 *.gguf
 *.onnx
 *.bin
@@ -63,20 +67,27 @@ cubism4.min.js
 .DS_Store
 .vscode/
 
-# ---- 瀛愰」鐩复鏃跺尯 ----
-probe/.venv/
-probe/.pylibs/
-probe/out/
+# ---- 子项目临时区 ----
 native/llama.cpp/
 
-# ---- 鏃ュ織涓庝复鏃?----
+# ---- 日志与临时 ----
 *.log
 scripts/logs/
 *.tmp
 *.bak
+__pycache__/
+*.pyc
 
-# UI dump 涓棿浜х墿锛堣皟璇曠敤锛屼笉鍏ュ簱锛?docs/ui/*.xml
-docs/ui/shots/*.xml
+# ---- 内部过程文档 / 证据（不随公开仓库分发）----
+docs/HANDOFF*.md
+docs/ANDROID_HANDOFF*.md
+docs/REPORT.md
+docs/PLAN.md
+docs/REAL_DEVICE*.md
+docs/*/evidence/
+docs/*/screenshots/
+probe/
+scripts/artifacts/
 
 # 发布签名密钥（只在本机备份，绝不入库）
 keystore/

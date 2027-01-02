@@ -30,7 +30,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Pinned by A1; change here and in scripts\NOTES-A1.md together.
+# Pinned NDK version; keep in sync with the llama build settings.
 $NdkVersion = '27.0.12077973'
 $CmakeVersion = '3.22.1'
 $ApiLevel = 26

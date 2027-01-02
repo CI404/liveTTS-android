@@ -160,8 +160,7 @@ class Live2DController internal constructor(private val web: WebView) {
      * 暂停 / 恢复渲染（幂等，重复调用不会报错）。
      *
      * 暂停 = PIXI ticker stop()：不再 requestAnimationFrame、不再更新模型、不再 draw，
-     * CPU 占用回到接近 0；**画面保留最后一帧**（实测截图见 docs/live2d/screenshots/
-     * 16_paused_keeps_frame.png）。恢复后口型/表情继续按当前状态驱动。
+     * CPU 占用回到接近 0；**画面保留最后一帧**。恢复后口型/表情继续按当前状态驱动。
      *
      * 编排层可以在「LLM 生成期间」调用 `setRenderPaused(true)`、生成结束再 `false`。
      * JS 侧优先走正式接口 `window.vits.setRenderPaused`；页面没有这个入口时退回

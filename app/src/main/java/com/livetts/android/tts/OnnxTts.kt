@@ -30,7 +30,7 @@ import kotlin.math.sqrt
  * ONNX Runtime wrapper for the two-stage HK416 pipeline.
  *
  * Contract, verified bit-exact on PC against the exporter's v2_io.npz
- * (`probe\validate_ref.py`: 7 tensors, max_abs_err = 0.0):
+ * (7 tensors, max_abs_err = 0.0):
  *
  *   text2dur: x[1,T] int64, x_lengths[1] int64, sid[1] int64
  *             -> m_p[1,192,T], logs_p[1,192,T], x_mask[1,1,T], logw[1,1,T]  (all float32)
@@ -90,7 +90,7 @@ class OnnxTts(
 
         // ORT's official Android build contains 1DS telemetry, on by default
         // (docs/Privacy.md). The APK also gets the AAR's TelemetryInitializer
-        // provider, see GRADLE_SNIPPET.md section 4. Turn it off explicitly.
+        // provider in the merged manifest. Turn it off explicitly.
         try {
             env.setTelemetry(false)
         } catch (e: Exception) {
@@ -697,8 +697,8 @@ object VitsAlign {
     fun samplesFor(frames: Int): Long = frames.toLong() * TtsConfig.HOP_LENGTH.toLong()
 
     /**
-     * 1:1 port of the xorshift32 + Box-Muller generator used by VitsEngine.ets and
-     * probe\run_tts.py (class Gauss). Do not swap in java.util.Random: the point of
+     * 1:1 port of the xorshift32 + Box-Muller generator used by VitsEngine.ets
+     * (class Gauss). Do not swap in java.util.Random: the point of
      * this generator is that a fixed seed reproduces the same sequence on PC and
      * device, so a numeric mismatch means a layout bug rather than noise.
      *

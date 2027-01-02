@@ -534,7 +534,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 点通知进来时读槽位 key（INTEGRATION.md S7）。
+     * 点通知进来时读槽位 key。
      * key 的取值是 "morning"/"evening"/"custom"；from_reminder=true 表示
      * "用户是点了提醒通知进来的"。这里只做两件事：记一行日志、打开提醒页。
      */
@@ -911,7 +911,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * TTS 设备自检（A7）：在后台线程按 INTEGRATION.md §3 的顺序跑
+     * TTS 设备自检：在后台线程按以下顺序跑
      * onnx-only -> g2p -> end-to-end(no audio) -> say(文本)。
      * `say()` 会阻塞到播放结束，不能放主线程；每行结果都追加到界面（现在在设置页），
      * 同时由 [TtsDeviceSelfTest] 写进 logcat（TAG=LivettsTts）。

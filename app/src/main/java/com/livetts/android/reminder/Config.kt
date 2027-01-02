@@ -7,7 +7,7 @@ package com.livetts.android.reminder
  * （图标资源 id、MainActivity、人格引擎回调）都从这里注入，
  * 于是其余 8 个文件没有一处硬编码 App 结构 —— 换包名/换 Activity 时只改注入点。
  *
- * 设计依据：docs/reminder/ANDROID_DESIGN.md（下称 DESIGN）、SPEC.md。
+ * 设计依据：见 docs/ARCH.md 的 ADR-005（提醒用 AlarmManager）。
  */
 object ReminderConfig {
 

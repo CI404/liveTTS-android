@@ -9,7 +9,7 @@ import java.io.File
  * 脱离 UI 直接跑 —— 用 `app_process` 加一个 dex 就能在真实 ARM 设备上验证路由与解析，
  * 不用等接线、也不用抢 UI 操作。
  *
- * 运行方式（见 docs/persona/A11-NOTES.md 的"真机抽验"一节）：
+ * 运行方式：
  * ```
  * adb push a11-persona.jar /data/local/tmp/a11/
  * adb shell app_process -Djava.class.path=/data/local/tmp/a11/a11-persona.jar \

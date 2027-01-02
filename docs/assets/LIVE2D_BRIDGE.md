@@ -172,7 +172,7 @@ javaScriptProxy({
 3. `JSON.stringify` 整份 → base64 → `data:application/json;base64,…`（`:141-143`）
 4. 宿主用 `runJavaScript` 注入：`window.vits.reloadModel("<dataUrl>", "<hint>")`
 
-实测数据：切卡时该字符串长度 **12,733,141 字符**（≈12.1 MB，见 `KNOWLEDGE.md:612`）。
+实测数据：切卡时该字符串长度 **12,733,141 字符**（≈12.1 MB，见）。
 HK416 那套（单 4096 贴图 5.38 MB）也是同量级。
 
 **取舍**：
@@ -207,7 +207,7 @@ HK416 那套（单 4096 贴图 5.38 MB）也是同量级。
 实测它整份就是一行：`window.LIVE2D_MODEL_URL = "data:application/json;base64,…"`。
 它把 HK416 整套模型（moc3 + 贴图 + motion3）内联成「data URL 套 data URL」。
 
-- 若走模式 B 且不内置角色模型（`KNOWLEDGE.md` 记录「上架版不再内置任何角色模型」），
+- 若走模式 B 且不内置角色模型（移植期记录：「上架版不再内置任何角色模型」），
   **可以直接不放 `model_data.js`**：`modelUri()` 返回空串 → `boot()` 静默返回等宿主注入。
   需要同步去掉 `index.html` 里那行 `<script src="./model_data.js">`，否则首屏白等一次 10 MB 解析。
 - 若要保留（首屏即出角色），注意它和 `live2d/hk416/` 目录是**重复的两份资产**。
@@ -218,7 +218,7 @@ HK416 那套（单 4096 贴图 5.38 MB）也是同量级。
 
 ### 6.1 `modelGen` 生成计数 —— 防两次 `addChild` 叠加
 
-**现象**：切卡后 HK416 与星野爱**同时出现在屏幕上**（`KNOWLEDGE.md:616`）。
+**现象**：切卡后 HK416 与星野爱**同时出现在屏幕上**（移植期实测记录）。
 
 **根因**：模型加载是异步的，入口有两个（首次开机 / 切卡）。先发起的可能**后完成**，
 先 `addChild` 一次，新模型再 `addChild` 一次。
@@ -244,14 +244,14 @@ function loadModelInto(url, onLoaded) {
 
 **两条硬约束**：
 1. **唯一的加载入口**：首次开机与切卡都必须走 `loadModelInto`，别处不许再调
-   `Live2DModel.from`（`KNOWLEDGE.md:631`）。
+   `Live2DModel.from`（移植期实测记录）。
 2. `reloadModel` 里 `loadModelInto(..., null).then(m => { if (m === null) return true; … })`
    —— 过期加载**不能**再动舞台与取景（`app.js:308-311`）。
 
 ### 6.2 `installGestures` 必须放在 PIXI 初始化里（**不能**放模型加载回调）
 
 **现象**：首次加载若被切卡抢占（`myGen !== modelGen`），`onLoaded` 不执行 →
-**手势从未装上 → 轻点/长按全部失效**，看起来像「App 卡死」（`KNOWLEDGE.md:635`）。
+**手势从未装上 → 轻点/长按全部失效**，看起来像「App 卡死」（移植期实测记录）。
 
 **实现**：`app.js:535-539`，在 `new PIXI.Application(...)` 之后、`patchUrlResolve()` 之前：
 
@@ -267,7 +267,7 @@ installGestures(app.view);
 
 ### 6.3 切模必须重置 `view.scale / offX / offY`
 
-**现象**：从全身立绘卡（`hint=full`）切到半身像卡（`hint=bust`）后**脑袋爆表**（`KNOWLEDGE.md:640`）。
+**现象**：从全身立绘卡（`hint=full`）切到半身像卡（`hint=bust`）后**脑袋爆表**（移植期实测记录）。
 
 **根因**：`computeBase()` 只算模型自身基准（`app.js:124-155`），
 `applyTransform()` 会再乘用户手势累积的 `view.scale`（`:157-163`）。
@@ -449,7 +449,7 @@ webView.post {
 | 换卡 | `window.vits && window.vits.reloadModel("<url>", "<hint>")`，且**必须 await 结果**——原实现注释：「注入失败时 `runJavaScript` 只会 reject，不等就完全不知道」（`Index.ets:1880`） |
 | 返回类型 | 只有 `reloadModel` 有返回值（`true/false`），其余都 `undefined`。若需要成功信号，用 `evaluateJavascript(..., callback)` 拿 `"true"`/`"false"` 字符串 |
 
-**背压问题**（原实现的已知隐患，`KNOWLEDGE.md:654`）：口型是 `setInterval(40ms)` 无背压地
+**背压问题**（原实现的已知隐患，移植期实测记录）：口型是 `setInterval(40ms)` 无背压地
 `evaluateJavascript`。Android 上 `evaluateJavascript` 走跨进程到 renderer，
 塞满会拖慢主线程与帧率。建议改成 **Web 侧自驱**：一次性把包络数组推给 JS
 （`window.vits.setEnvelope([...], 20)`），由 `requestAnimationFrame` 自己按时序写参数，
@@ -498,7 +498,7 @@ Android 对应做法：**以 `vitsHost.onReady()` 为准**，`onPageFinished` �
 
 ### 7.6 模拟器（x86_64）上的额外注意点
 
-A1 以**模拟器 x86_64** 作为主验证路径，下列差异必须在实现时写进注释：
+本项目以**模拟器 x86_64** 为主验证路径，下列差异必须在实现时写进注释：
 
 | 风险 | 具体表现 | 对策 |
 |---|---|---|
@@ -539,6 +539,6 @@ A1 以**模拟器 x86_64** 作为主验证路径，下列差异必须在实现�
 | 1 | `app.js` 文件头注释：`网页 → ArkTS：vitsHost.onReady() / onTap(zone) / onModelEvent(name)` | `onModelEvent` **不存在**；实际 4 个方法 `onReady/onTap/onLongPress/onError`（`Index.ets:2038`） | 照注释在 Android 桥里加 `onModelEvent` 是白写；漏 `onLongPress` 则长按失效 |
 | 2 | `ASSET_MAP.md` §3：「原样放进 Android `assets/web/`」 | `<local-path>` 是 **324 行旧版**；权威是 `rawfile\web\app.js`（686 行） | 直接拷贝 → 切卡/口型/双语气泡全失效（§1） |
 | 3 | `app.js:590` 注释「用 beforeModelUpdate 钩子，保证在物理/动作计算之后覆盖」 | 实际用的是 `app.ticker.add(...)`，**且这段永远不执行**（§6.7） | 口型不动；注释描述的机制也不存在 |
-| 4 | `KNOWLEDGE.md:612`「ArkWeb 加载沙箱文件：`file://` 和 `resource://rawfile` 都不行，必须 data URL」 | 这是 **ArkWeb 的限制**，Android WebView **不成立**：`file:///android_asset/` 是标准用法 | 无脑照搬会多扛一次 12 MB 字符串（模式 A 可跑，但不是唯一解） |
+| 4 |「ArkWeb 加载沙箱文件：`file://` 和 `resource://rawfile` 都不行，必须 data URL」 | 这是 **ArkWeb 的限制**，Android WebView **不成立**：`file:///android_asset/` 是标准用法 | 无脑照搬会多扛一次 12 MB 字符串（模式 A 可跑，但不是唯一解） |
 | 5 | `LCARD_FORMAT.md:364`「`app.js` 的 `reloadModel(dataUrl, hint)` 已支持第二参数，ArkTS 侧还没有调用方传它」 | ArkTS **已经传了**（`Index.ets:1881-1882`，hint 来自 `card.viewHint`） | 以为没接的人会重复接一遍 |
 | 6 | `ARCH.md` ADR-001 说「JS 桥必须与 HarmonyOS 版协议一致（`rawfile/web/app.js` 为权威）」 | 正确 | 无（本文与它一致，只是把「哪份文件」写细了） |

@@ -7,8 +7,7 @@ import org.json.JSONArray
 /**
  * Japanese + Chinese G2P: text -> phoneme/token string -> symbol ids.
  *
- * This is a 1:1 port of `probe\g2p.py`, which is itself a 1:1 port of the
- * shipped HarmonyOS `entry/src/main/ets/services/G2P.ets`. The method names and
+ * This is a 1:1 port of the shipped HarmonyOS `entry/src/main/ets/services/G2P.ets`. The method names and
  * branch order are kept identical on purpose, so the three files can be diffed
  * by eye. Behavioural reference (8 sentences from the card's durations.json):
  * 6/8 identical ignoring spaces, mean character agreement 95.7 percent.

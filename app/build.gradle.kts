@@ -27,7 +27,7 @@ plugins {
 // Canonical URL for the WebView: file:///android_asset/web/index.html
 //
 // GGUF models are deliberately NOT mounted here: they are 2.4 GB and are
-// imported into filesDir at first run instead (see scripts/NOTES-A1.md).
+// imported into filesDir at first run instead.
 //
 // Flags:
 //   -PlivettsSourceRoot=<path>       where the HarmonyOS project lives
@@ -77,7 +77,7 @@ val onnxSrcDir: File? =
 // Source chosen after checking every candidate on 2026-12-11:
 //   - E:/liveTTS/entry/src/main/resources/rawfile/models/hk416/  <- USED
 //     the very tree the HarmonyOS build consumes; sizes/SHA256 match the values
-//     A2 recorded in docs/tts/kotlin/GRADLE_SNIPPET.md section 4.1:
+//     recorded during integration:
 //       meta.json            960 B  D187EA8E...A39AA
 //       accent_dict.json  13,713 B  3901C195...C7D
 //       kana_phoneme.json  9,371 B  BC536CF0...BC
@@ -334,7 +334,7 @@ dependencies {
     // Same version as the PC probe that produced the bit-exact reference values.
     // The AAR also merges INTERNET / ACCESS_NETWORK_STATE permissions and a
     // telemetry ContentProvider into the manifest; AndroidManifest.xml removes
-    // both, see docs/tts/kotlin/GRADLE_SNIPPET.md section 3.
+    // both, see the comments in AndroidManifest.xml.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     // A6 (Miuix UI): BOM moved 2024.12.01 -> 2026.03.00 on purpose.

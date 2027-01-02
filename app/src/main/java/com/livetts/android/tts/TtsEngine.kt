@@ -67,7 +67,7 @@ class SynthesisResult(
  * concurrently (SPEC section 9 pitfall 6).
  *
  * `say()` synthesises the whole string in one model call, matching
- * `probe\run_tts.py`. `saySentences()` is the streaming-oriented variant:
+ * the PC reference implementation. `saySentences()` is the streaming-oriented variant:
  * TtsText.split() + GAP_MS silence between chunks, also played as one block.
  */
 class TtsEngine private constructor(
@@ -136,7 +136,7 @@ class TtsEngine private constructor(
             return TtsEngine(context, meta, effective, g2p, onnx, voiceDir?.let { CardVoice(it, meta, onnx) }, audio)
         }
 
-        // Short-input heuristic: probe\run_tts.py mirrors VitsEngine.ets and gives
+        // Short-input heuristic: the reference probe mirrors VitsEngine.ets and gives
         // every token round(3*length_scale) frames when the model predicts < 16.
         // That path produces about 0.1 s of noise for input like "   ". The
         // product rule (SPEC section 6.7) is to refuse such input before inference

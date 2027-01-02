@@ -263,11 +263,10 @@ class ReplyParserTest {
 
     @Test
     fun realModelTrailingBracketResidueIsDropped() {
-        // 2026-12-12 模拟器（qwen3.5-2b-q4km）实测原始输出，见
-        // docs/persona/evidence/a11-chat-logcat-emulator.txt：
+        // 2026-12-12 模拟器（qwen3.5-2b-q4km）实测原始输出：
         //   raw=<<<ふん、遅いわよ。|||哼，好慢啊。(>>>
         // 模型在句末多吐了一个左括号。按首句截断后两侧都干净
-        // （App 自己的 splitBilingual 会把它留在中文里，见同一目录的截图）。
+        // （App 自己的 splitBilingual 会把它留在中文里）。
         val r = ReplyParser.parse("ふん、遅いわよ。|||哼，好慢啊。(")
         assertEquals("ふん、遅いわよ。", r.jp)
         assertEquals("哼，好慢啊。", r.zh)

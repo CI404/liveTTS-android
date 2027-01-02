@@ -65,7 +65,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  *
  * 这不是完整产品界面：只提供"看状态 / 改时间 / 开开关 / 重试 / 重新同步"这几条
  * 让提醒真的能设上、真的会响的路径。所有状态判定都走 [ReminderUi] / [ReminderScheduler] /
- * [ReminderCapability]，页面里不重复实现任何业务规则（见 INTEGRATION.md §5.1）。
+ * [ReminderCapability]，页面里不重复实现任何业务规则。
  *
  * 刻意没有：台词编辑、闹钟模式勾选、SAF 导入导出 —— 这些属于界面层后续迭代，
  * 与"提醒到底响不响"无关；P2 的 TODO() 在 Store.kt 里原样保留。
@@ -130,7 +130,7 @@ fun ReminderScreen(onBack: () -> Unit) {
     fun setEnabled(slot: ReminderSlot, on: Boolean) {
         val next = slot.copy()
         if (on) {
-            // 铁律 1（INTEGRATION.md §5.1）：能力门只拦"从关变开"，开关不许假装变开
+            // 铁律 1：能力门只拦"从关变开"，开关不许假装变开
             val cap = ReminderCapability.read(context)
             if (!cap.allOk) {
                 message = capabilityBanner(cap)

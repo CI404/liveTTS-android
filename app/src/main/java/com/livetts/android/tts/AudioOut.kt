@@ -14,8 +14,7 @@ import kotlin.math.round
  * Blocking 22050 Hz mono 16-bit playback.
  *
  * Why 16-bit: the task fixes this format, and it is 44,100 B/s for 22050 mono,
- * half the traffic of ENCODING_PCM_FLOAT. The conversion mirrors the PC reference
- * `probe\run_tts.py` exactly:
+ * half the traffic of ENCODING_PCM_FLOAT. The conversion mirrors the PC reference implementation exactly:
  *
  *     clip(x, -1, 1); round(x * 32767); cast to int16
  *

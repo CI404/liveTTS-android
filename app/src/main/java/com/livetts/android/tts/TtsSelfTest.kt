@@ -12,7 +12,7 @@ import kotlin.math.abs
  *
  *  - [runOnnxOnly] needs ONLY the two ONNX assets. It reproduces the PC probe's
  *    reference input from ids, checks the encoder output against the values
- *    recorded by `probe\run_tts.py` (ORT 1.32.0, noise_scale=0), then runs the
+ *    recorded on PC (ORT 1.32.0, noise_scale=0), then runs the
  *    vocoder and checks the sample count and loudness. No G2P, no dictionaries,
  *    no audio output. This is the first thing to run after integration: session
  *    creation is where a missing ONNX kernel throws, and the numeric checks catch
@@ -45,7 +45,7 @@ object TtsSelfTest {
         0, 50, 0, 24, 0, 22, 0, 26, 0, 15, 0, 49, 0, 38, 0, 10, 0, 32, 0, 15, 0, 2, 0,
     )
 
-    /** probe\run_tts.py default sentence; ids verified against probe\g2p.py (33 phonemes). */
+    /** Reference sentence; ids verified against the reference G2P (33 phonemes). */
     private const val REFERENCE_G2P_TEXT = "おはよう、今日も一緒に頑張ろうね"
     private val REFERENCE_G2P_IDS = intArrayOf(
         0, 28, 0, 50, 0, 21, 0, 15, 0, 36, 0, 28, 0, 28, 0, 1, 0, 24, 0, 36, 0, 28,
@@ -175,7 +175,7 @@ object TtsSelfTest {
     }
 
     /**
-     * G2P-only checks against the expected output of probe\g2p.py on this card.
+     * G2P-only checks against the expected reference G2P output on this card.
      * Requires meta.json + accent_dict.json + kana_phoneme.json in assets.
      */
     fun runG2p(context: Context): List<Step> {

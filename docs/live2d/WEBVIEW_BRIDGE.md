@@ -1,6 +1,7 @@
-# Android Live2D 接入（A10）：WebView 承载 + JS 桥 + 合成黑屏修复
+# Android Live2D 接入：WebView 承载 + JS 桥 + 合成黑屏修复
 
-> 负责人：A10。前置阅读：`docs/assets/LIVE2D_BRIDGE.md`（JS⇄原生协议、6 个已修坑）。
+> 前置阅读：`docs/assets/LIVE2D_BRIDGE.md`（JS⇄原生协议、6 个已修坑）。
+> 注：本文引用的截图、日志为移植期本机证据，未随仓库分发。
 > 本文只写 Android 侧新增的东西、移植时踩到的一个新坑（WebGL canvas 不合成），
 > 以及取景（bust/full）的实测取舍。
 >
@@ -33,7 +34,7 @@
 
 ## 1. 文件清单
 
-新增（全部由 A10 负责）：
+新增：
 
 | 路径 | 行数 | 作用 |
 |---|---|---|
@@ -45,7 +46,6 @@
 | `app/src/main/assets/live2d/index.html` | 40 | Android 薄入口页：脚本路径指回 `../web/`，修 canvas 合成，插探针，气泡位置兜底 |
 | `app/src/main/assets/live2d/probe.js` | 528 | 只读诊断探针（帧计数 / 参数回读 / 渲染快照 / DOM 状态 / hint / fps / 暂停 / 气泡布局） |
 | `docs/live2d/WEBVIEW_BRIDGE.md` | 本文件 | 设计、坑、实测数据、复现命令 |
-| `docs/live2d/screenshots/*.png` | 30 张 | 证据图（见各节引用） |
 
 修改（只有一处，且已在提交 ca18667 里）：
 
@@ -80,13 +80,13 @@ ParamMouthOpenY: 761ms=0.0  889ms=0.2  1220ms=0.45  1566ms=0.7  1919ms=1.0  2266
 ### 2.2 我们实际做的「覆盖层」：两个新文件，不碰资产
 
 ```
-APK 内布局（A1 的 stageExternalAssets 打的只读资产 + A10 的覆盖层）：
+APK 内布局（`stageExternalAssets` 打包的只读资产 + 覆盖层）：
   assets/web/app.js              ← 原样，744 行
   assets/web/lib/*.js            ← 原样
   assets/web/live2d/hk416/**     ← 原样
   assets/web/model_data.js       ← 原样（10.5 MB，base64 内联模型）
-  assets/live2d/index.html       ← A10 新增：入口页，脚本路径指向 ../web/
-  assets/live2d/probe.js         ← A10 新增：只读探针 + 读 hint
+  assets/live2d/index.html       ← 新增：入口页，脚本路径指向 ../web/
+  assets/live2d/probe.js         ← 新增：只读探针 + 读 hint
 ```
 
 入口页为什么不直接用 `web/index.html`：探针必须**抢在 app.js 之前**执行才能包住
@@ -259,7 +259,7 @@ Android WebView（真机 WebView 158 / Adreno，模拟器 WebView 101 / SwiftSha
 
 | | 真机 | 模拟器 |
 |---|---|---|
-| 设备 | Xiaomi 24129PN74G | sdk_phone64_x86_64 |
+| 设备 | `<device>` | 模拟器 |
 | Android | 16（API 36） | 13（API 33） |
 | WebView | 158.0.8127.92 | 101.0.4951.61 |
 | GPU | Adreno（硬件） | SwiftShader（软件） |
@@ -267,7 +267,7 @@ Android WebView（真机 WebView 158 / Adreno，模拟器 WebView 101 / SwiftSha
 
 ### 6.2 口型（`ParamMouthOpenY` 数值序列）
 
-`setMouth()` 阶梯（真机，`docs/live2d/screenshots/real_device_all.log`）：
+`setMouth()` 阶梯（真机，移植期日志）：
 
 ```
 TRACE[mouth-sweep] n=6 lip={min:0, max:1, samples:241}
@@ -282,7 +282,7 @@ TRACE[envelope] n=53 lip={min:0, max:0.987}
          9640ms:0.717  9663ms:0.5  9679ms:0.283  9696ms:0.109  9721ms:0.013 ...
 ```
 
-模拟器同一套（`emulator_all.log`）：
+模拟器同一套（移植期日志）：
 
 ```
 TRACE[mouth-sweep] n=5 lip={min:0, max:1, samples:29}
@@ -376,7 +376,7 @@ TRACE[mouth-sweep] n=5 lip={min:0, max:1, samples:29}
 | 头部/帽子 | 完整可见，头顶留白充足 | 完整可见，但角色整体偏下 |
 | 适合 | 角色伴侣主界面：头顶留白放气泡/状态，底部留白可放输入框 | 需要角色贴近底部、上方留给内容的布局 |
 
-**推荐默认 `full`**（已按 lead 要求设为默认）：竖屏 1080x2400 下角色完整、居中、头顶有余量，
+**推荐默认 `full`**（默认）：竖屏 1080x2400 下角色完整、居中、头顶有余量，
 气泡（top 8%）不会压住帽子；`bust` 只是把角色整体下移，并没有更"特写"（两种取景的模型宽度
 都是 92-94% 屏宽）。若某张卡本身就是全身立绘（canvas 高/宽 ≥ 1.65），资产的 `bust` 分支会
 放大取上半身 —— 那才是真正需要 `bust` 的场景，留给角色卡级别配置。
@@ -433,7 +433,7 @@ extract: opaqueSamples=239225, bbox=(0,11)-(1120,1690)
    `Live2DView` 观察 `fpsState` 立刻生效，不重建 WebView。
 
 接口归属：正式接口挂在 **`window.vits.setRenderPaused` / `setTargetFps`**（Kotlin 侧同名方法），
-`window.__probe.*` 与 `__probe.app` 是**诊断/兜底通道**（A12 依赖，删改前先问）。
+`window.__probe.*` 与 `__probe.app` 是**诊断/兜底通道**（对话编排层依赖，删改前先问）。
 
 **实测（真机 小米 15，app 进程 `top -b -n 2 -d 1`）**：
 
@@ -516,7 +516,7 @@ extract: opaqueSamples=239225, bbox=(0,11)-(1120,1690)
 6. 只做竖屏取景验证；横屏/分屏未测（资产的 `layout()` 有 1.5 s 轮询兜底，理论上可用）。
 7. `hint=full` 在 1080x2400 上角色完整但两侧长发贴边；需要更多留白时用 `setScale(0.9)`。
 8. 正式 App 接入时建议删掉 `AndroidManifest.xml` 里的 `Live2DTestActivity`（exported=true 的测试入口）。
-9. **`window.__probe.*` 与 `__probe.app` 是诊断/兜底通道**：A12 的编排层在正式接口缺席时会退回
+9. **`window.__probe.*` 与 `__probe.app` 是诊断/兜底通道**：对话编排层在正式接口缺席时会退回
    `__probe.app.ticker.stop()/start()`，删/改名前先确认没人依赖（2026-12-12 已发生过一次）。
 10. 气泡默认「下沿 20.5%（贴模型头顶上方）」是按 1080x2400 竖屏调的；换屏幕比例要重调
     `probe.js` 的 `bubbleBottomPct`（必要时 `bubbleWidthVw`），设置页/`index.html` 的兜底值同步。
@@ -527,7 +527,7 @@ extract: opaqueSamples=239225, bbox=(0,11)-(1120,1690)
 ## 8. 复现命令
 
 ```powershell
-# 构建（沿用 A1 的脚本，资产自动 stage）
+# 构建（资产自动 stage）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-apk.ps1
 
 # 装包（真机 <device-serial> / 模拟器 emulator-5554）
@@ -537,7 +537,7 @@ adb -s <device-serial> install -r -d app\build\outputs\apk\debug\app-debug.apk
 #         --es hint full|bust   --ei fps 30   --es bubble 54|58|64   --ez long true
 adb -s <device-serial> shell am start -n com.livetts.android/.live2d.Live2DTestActivity --es scenario all --es hint full
 
-# 渲染节流的临时控制（debuggable 构建里的动态广播；A12 正式接线后就不需要了）
+# 渲染节流的临时控制（debuggable 构建里的动态广播；正式接线后就不需要了）
 adb -s <device-serial> shell am broadcast -a com.livetts.android.DEBUG_RENDER_PAUSE --ez paused true
 adb -s <device-serial> shell am broadcast -a com.livetts.android.DEBUG_RENDER_FPS --ei fps 120
 

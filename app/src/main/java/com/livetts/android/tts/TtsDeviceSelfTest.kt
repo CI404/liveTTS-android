@@ -14,7 +14,7 @@ import java.nio.ByteOrder
  *
  * This is deliberately thin glue around the staged code, not a second
  * implementation: every check below is one entry point of [TtsSelfTest], run in
- * the order prescribed by docs/tts/kotlin/INTEGRATION.md section 3:
+ * the following order:
  *
  *   1. runOnnxOnly()          operator coverage gate + numeric layout (needs only ONNX)
  *   2. runG2p()               meta.json + both dictionaries, G2P vectors
@@ -36,7 +36,7 @@ import java.nio.ByteOrder
  */
 object TtsDeviceSelfTest {
 
-    /** Same sentence as TtsSelfTest's reference (probe\run_tts.py default). */
+    /** Same sentence as TtsSelfTest's reference (reference probe default). */
     const val REFERENCE_TEXT = "おはよう、今日も一緒に頑張ろうね"
 
     const val WAV_SELFTEST = "tts-selftest.wav"

@@ -5,9 +5,9 @@
 
 ---
 
-## 0. 勘误（A3 子项目实测后修正，**以此为准**）
+## 0. 勘误（实测后修正，**以此为准**）
 
-初版本文档有 3 处会导致做错，已被 A3 实测推翻：
+初版本文档有 3 处会导致做错，已被实测推翻：
 
 | 项 | 初版写的 | **实际** |
 |---|---|---|
@@ -21,14 +21,14 @@
 **口型与表情驱动实际从未生效**（鸿蒙版同样如此，用户看到的嘴型是模型自带待机动画）。
 Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 
-**A2 实测后的两条数据修正**（比初版更硬）：
+**实测后的两条数据修正**（比初版更硬）：
 
 | 项 | 初版写的 | **实测** |
 |---|---|---|
 | 精度 | 「m2w 用 fp16 / t2d 用 fp32」| ❌ **全部是 fp32**。`M2W_PRECISION='preferred_fp16'` 是 MindSpore Lite 的**运行时**开关，不是文件属性。8 个 ONNX 资产的 initializer 里 float16 个数**全为 0**。按 fp16 准备输入会直接 `Unexpected input data type` 报错 |
 | `text2dur` 位置 | 列了 `vits\onnx\hk416\hk416.text2dur.onnx` | ❌ **该文件不存在**；两段式的 `text2dur` 只在 **`vits\onnx\v2\`** |
 
-**A2 的管线选型结论（已用导出方参考张量逐位验证，`max_abs_err = 0.0`）**：
+**管线选型结论（已用导出方参考张量逐位验证，`max_abs_err = 0.0`）**：
 选 **A 组（两段式 `v2\text2dur` + `v2\mel2wav`）**。B 组（`encp+dp+mel2wav`）输出与 A 组**逐位相同**，
 没有质量优势，且 B 组含 `NonZero/ScatterND/GatherND/CumSum`（MSLite 上会死循环的那批算子）;
 另 B 组在卡协议里**没有声明位置**（`meta.json` 只有 `model_text2dur` / `model_mel2wav`）。
@@ -53,7 +53,7 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 
 ### 2.1 ONNX（**Android 首选**，ONNX Runtime 直接跑）
 
-⚠️ **两套 ONNX 是不同管线，不要混用**（A3 实测）：
+⚠️ **两套 ONNX 是不同管线，不要混用**（实测）：
 
 **① 两段式 `text2dur + mel2wav`** ← **与卡内 `.ms` 对应，本项用它**
 （`vits\onnx\v2\hk416.text2dur.onnx` 26.9 MB、`hk416.mel2wav.onnx` 88.4 MB）
@@ -62,7 +62,7 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 （`vits\onnx\hk416\hk416.encp.onnx` 24.5 MB、`hk416.dp.onnx` 2.6 MB、`hk416.mel2wav.onnx` 88.4 MB）
 
 选哪套**由卡内 `meta.json` 的 `model_text2dur` / `model_mel2wav`（或 `encp`/`dp`）字段决定**，
-不能只看「有没有 mel2wav.onnx」。具体以 A2 实测 IO 规格为准（`docs\tts\ONNX_IO.md`）。
+不能只看「有没有 mel2wav.onnx」。具体以实测 IO 规格为准。
 
 ### 2.2 MindSpore `.ms`（**Android 不用**）
 
@@ -85,7 +85,7 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 
 | 文件 | 大小 | 说明 |
 |---|---|---|
-| `model_data.js` | 10.08 MB | 模型数据（base64 内嵌，A3 已确认）|
+| `model_data.js` | 10.08 MB | 模型数据（base64 内嵌）|
 | `lib\pixi.min.js` | 0.44 MB | 渲染引擎 |
 | `lib\live2dcubismcore.min.js` | 0.20 MB | Cubism Core |
 | `lib\cubism4.min.js` | 0.11 MB | Cubism 4 适配 |
@@ -121,7 +121,7 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 ```
 卡内语音是 `.ms`（`vits/mel2wav.ms` 88.5 MB、`vits/text2dur.ms` 26.8 MB）+ `vits/tts/*.json` 词典。
 
-**移植要点**：卡内 `.ms` 在 Android 不可直接用 → **A3 需定义「ONNX 替换规则」**：卡里若是 `.ms`，则用全局 `vits/onnx/` 下的同名 ONNX 替代；或给卡加 `vitsOnnx` 字段。
+**移植要点**：卡内 `.ms` 在 Android 不可直接用 → **需要定义「ONNX 替换规则」**：卡里若是 `.ms`，则用全局 `vits/onnx/` 下的同名 ONNX 替代；或给卡加 `vitsOnnx` 字段。
 
 ## 5. 代码资产（逻辑移植，不是编译复用）
 
@@ -136,7 +136,7 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 | `entry\src\main\cpp\napi_init.cpp` | ~1150 | **高**：llama.cpp 参数、warm 快照、流式回调、RSS 探针 |
 | `entry\src\main\resources\rawfile\web\app.js` | ~660 | **高**：JS 桥协议、modelGen 防叠加、口型驱动 |
 
-**知识来源**：`<local-path>`（尤其 §1「已经做过的事」）与 `HANDOFF.md`。
+**知识来源**：鸿蒙主仓实现与移植期记录。
 
 ## 6. 不可复用 / 需重建
 
@@ -156,9 +156,8 @@ Android 移植时必须在 `boot()` 内、`app` 创建之后注册 ticker。
 │   └── src\main\
 │       ├── java\com\livetts\android\
 │       └── assets\           ← 小文件（web 层、词典、meta）
-├── native\llama.cpp          llama.cpp 源码（可符号链接或复制必要子集）
-├── docs\                     计划/规格
-├── probe\                    A2 的 Python 参考实现
+├── native\                  llama.cpp JNI 封装（llama.cpp 源码需自备）
+├── docs\                     技术与格式文档
 └── scripts\                  构建脚本
 ```
 

@@ -116,8 +116,7 @@ FEWSHOT_HK416   = "ふん、遄いわ。|||哼，慢死了。";                /
 ```
 
 **已知瑕疵（原文里就有的，照抄即可，不要"顺手修好"）**：
-`FEWSHOT_HK416` 里的「遄」是错字 —— 代码点是 **U+9044**，正字应为「遅」（U+9045）。
-`KNOWLEDGE.md:694` 已把它登记为已知瑕疵，「是否改由用户定」。
+`FEWSHOT_HK416` 里的「遄」是错字 —— 代码点是 **U+9044**，正字应为「遅」（U+9045）。 已把它登记为已知瑕疵，「是否改由用户定」。
 **Android 侧建议：先逐字照抄（便于和旧日志/旧截图对照），改字作为一个独立可回滚的提交。**
 
 ### 2.2 `buildFewshot(system)`（`PersonaEngine.ets:140-144`）
@@ -144,7 +143,7 @@ private static buildFewshot(system: string): string {
 > 人格说「元气偶像」而示例说「傲娇」——两者冲突，模型干脆**直接复读示例**，
 > 实测 output 就是原文 `ふん、遅いわ。`。
 
-反向的坑：用 DEFAULT_PROMPT 却给中性示例 → 「语气变弱，实测退化成 `え？`」（`KNOWLEDGE.md:694`）。
+反向的坑：用 DEFAULT_PROMPT 却给中性示例 → 「语气变弱，实测退化成 `え？`」（移植期实测记录）。
 
 ### 2.3 `buildWarmPrefix(system)` —— 快照公共前缀（`:51-58`）
 
@@ -198,7 +197,7 @@ return '<|im_start|>system\n' + sys + '<|im_end|>\n'
 
 **五个非显然点，一条都不能省**：
 
-1. **few-shot 不能塞进 system**：小模型会把示例当本轮输出直接复读（`KNOWLEDGE.md:681`、`:266-268`）。
+1. **few-shot 不能塞进 system**：小模型会把示例当本轮输出直接复读（移植期实测记录）。
 2. **情境（时间/天气）放 user，不进 system**：system 恒定才能进快照；每轮往 system 里塞时间
    等于每轮全量重算（`:269-272`）。
 3. **`/no_think` 与空 think 块两个都要**（`:287-291` 注释）：
@@ -213,7 +212,7 @@ return '<|im_start|>system\n' + sys + '<|im_end|>\n'
 
 **长按路径的差异**（`Index.ets:378`、`:712-720`）：长按**不注入情境**，只 `setSystemPrompt`，
 user 消息是 `（頭を撫でられた）` / `（肩をつつかれた）`（`Index.ets:371-372`，自带括号），
-所以最终是 `（頭を撫でられた）/no_think`。**注意这里的括号是全角 `（）`，与 ctxLine 的半角 `()` 不同。**
+所以最终是 `（頭を撫でられた）/no_think`。**注意这里的括号是全角 ``，与 ctxLine 的半角 `()` 不同。**
 
 ### 2.5 快照前缀一致性（C++ 侧的硬校验）
 
@@ -324,8 +323,7 @@ static firstSentence(s: string): string {
 > 被判定假死的风险越高。切成 30 字内的短句能把单次 predict 的最坏耗时砍一半以上
 > （m2w 基本与音节数成正比）。
 > 代价：长句会被切得更碎，语音韵律略逊。
-
-`KNOWLEDGE.md:717` 的表述一致：「m2w 大致与音节数成正比，30 字能把单次 predict 的最坏耗时砍一半以上」。
+ 的表述一致：「m2w 大致与音节数成正比，30 字能把单次 predict 的最坏耗时砍一半以上」。
 
 **Android 侧是否还要 30？**
 必须保留。理由不变：**TTS 合成时长与音素数近似线性**，单句越长，一次合成占用越久。
@@ -366,7 +364,7 @@ llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 | `temp` | 0.75 | |
 | seed | `LLAMA_DEFAULT_SEED` | **每次运行不同**，不可复现；要复现得自己传 seed |
 
-**旧文档写 repeat 1.1 / temp 0.8 是错的**（`KNOWLEDGE.md:460` 已纠正）。以代码为准。
+**旧文档写 repeat 1.1 / temp 0.8 是错的**（移植期实测已纠正）。以代码为准。
 这些小模型对 `temp` 极敏感：**不要"感觉一下"改成 0.8**。
 
 ### 6.2 生成长度（三层）
@@ -379,7 +377,7 @@ llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 | 译文调用 | `translate()` 用 **40** | `PersonaEngine.ets:497` | 独立一次简单调用 |
 
 **为什么 30**（`:146-150` 注释）：双语比单语长（要留够 JA+ZH），但也不能给太多 ——
-实测设备降频时每 token 要 465 ms。`KNOWLEDGE.md:748`：「30 已经是『够一句半』的下限」，
+实测设备降频时每 token 要 465 ms。移植期实测：「30 已经是『够一句半』的下限」，
 **不要用降 MAX_TOKENS 来掩盖卡顿**。
 
 ### 6.3 早停：`ShouldStopBilingual`（`napi_init.cpp:496-502` + `HasSentenceEnd:459-478`）
@@ -495,8 +493,7 @@ if (/^[A-Za-z]/.test(s) || /the user|translate|Okay|Sure|I need|Japanese/i.test(
 而**当前实现里它们确实还在**：黑名单字符串 `:314` 含「吃/跑/走…」等，
 且标点检测 `/[\uFF0C\u3001\uFF1B\uFF1A\u300C\u300D\uFF08\uFF09]/`（`:326`）
 **把日语顿号 U+3001 与引号「」全拒了** —— 任何带「、」或「」的正常日语台词都会被误杀。
-
-`KNOWLEDGE.md:705` 的结论：**不要直接重新启用**，要恢复必须先重做黑名单与标点集。
+ 的结论：**不要直接重新启用**，要恢复必须先重做黑名单与标点集。
 替代防线是「synth 8 秒超时」（`Index.ets:573-580`）。
 
 **Android 侧：把 `isJaSafe` 原样搬过去但保持不被调用**，并在注释里写明原因（否则下一个人一定会「顺手」接上）。
@@ -651,7 +648,7 @@ zh: 我看不见外面呢。你自己去窗边看一眼吧。
 
 **Android 侧取舍**：这四条技能的**识别正则必须原样保留**（否则用户说"几点了"会被 LLM 瞎编），
 但**执行部分必须重写**（鸿蒙的 `batteryInfo` / `startAbility` / `reminderAgentManager` 在 Android
-对应 `BatteryManager` / `Intent` / `AlarmManager`——后者属 A4 子项目）。台词模板建议沿用，
+对应 `BatteryManager` / `Intent` / `AlarmManager`——后者由系统提醒模块负责）。台词模板建议沿用，
 因为它们和人格语气绑定了。
 
 ### 9.8 日语数字读法（**必须逐字照抄**，三种写法各有坑）
@@ -718,7 +715,7 @@ this.persona.context = ctx;
 
 ### 10.2 天气：**已放弃，但必须保留「看不见」这句**
 
-- 鸿蒙侧：天气服务对第三方未开放（AGC Profile 能力鉴权，`KNOWLEDGE.md` §1.4 / §12），
+- 鸿蒙侧：天气服务对第三方未开放（AGC Profile 能力鉴权，移植期知识库 §1.4 / §12），
   默认关闭，恒返回 `1011900001 Capability is not configured`。
 - 当前代码的处理：**不查询、不承诺**，只在情境里如实说「外の天気は見えない。」（`Index.ets:739`）。
   注释理由：不这么说的话，用户说一句「今天好热」，模型会自己编一个天气接下去。
@@ -737,7 +734,7 @@ this.persona.context = ctx;
 
 长按不注入的理由（注释原文）：长按的 user 消息是固定的 `（頭を撫でられた）`，
 时间/天气对它没意义；而每多 1 token 都是 prefill 时间，「省掉情境注入就是省掉 ~8 token / 0.2s」。
-**但** `KNOWLEDGE.md:682` 的说法是「长按场景干脆不注入」——一致。
+**但** 的说法是「长按场景干脆不注入」——一致。
 
 ---
 
@@ -805,19 +802,19 @@ this.persona.context = ctx;
 | # | 文档/注释说 | 代码是 | 影响 |
 |---|---|---|---|
 | 1 | `AssistantExt.ets:95-97` 注释：`IntentRouter.jaMinute` 对 11~19 分会拼成「いちじゅうごふん」 | 有 `if (t === 1) return 'じゅう' + jaMinute(o);`（`IntentRouter.ets:85-87`），15 分输出 `じゅうごふん`，**正确** | 照注释会误以为要修 `jaMinute`；实际它是对的，两份实现输出一致（§9.8） |
-| 2 | `napi_init.cpp:484-485` 注释：`firstSentence`「遇到 。！？!? 就截断，**或最多 60 字**」 | 代码是 **30** 字（`PersonaEngine.ets:630`），注释是 2026-11-29 降 60→30 之前的残留 | 若按注释实现 60 字，单句合成耗时翻倍，首字延迟回退 |
+| 2 | `napi_init.cpp:484-485` 注释：`firstSentence`「遇到。！？!? 就截断，**或最多 60 字**」 | 代码是 **30** 字（`PersonaEngine.ets:630`），注释是 2026-11-29 降 60→30 之前的残留 | 若按注释实现 60 字，单句合成耗时翻倍，首字延迟回退 |
 | 3 | `PersonaEngine.ets:63` 注释提到「小模型不保证格式，所以解析侧有兜底（见 parseReply）」，并声明了 `BILINGUAL_RULE` 常量 | `BILINGUAL_RULE` 是**空字符串**（`:65`），全代码无引用 —— 死代码 | 别指望从这个常量读格式约束；格式约束在 `DEFAULT_PROMPT` 与卡内 persona 里 |
-| 4 | `KNOWLEDGE.md:694`：「`system === DEFAULT_PROMPT` → 用傲娇示例」是**主要路径** | 两张真卡都带 persona.txt，切卡后 `system` 就等于 persona.txt 内容、永不等于 DEFAULT_PROMPT → **激活过卡之后走的是 NEUTRAL**；`FEWSHOT_HK416` 只在无卡裸启动时生效 | 调参时别按「主路径是傲娇示例」去估语气（§2.2） |
-| 5 | `KNOWLEDGE.md:705` 说 `isJaSafe` 的黑名单「还有一批会误伤日语汉字的字」 | 正确，但**当前代码里它仍带着完整黑名单与含 `、`「」的标点集**（`PersonaEngine.ets:314,326`），只是没被调用 | 有人「恢复」它就会立即误杀所有带「、」的正常台词（§8） |
-| 6 | `KNOWLEDGE.md:717`「切句上限是 30 字」与 `TtsText.MAX_CHARS=40` 并存易混 | 两个不同概念：30 是 LLM 切句，40 是 TTS 分段（§5.3） | 只看到一个数字就套用会得到错误的分段行为 |
-| 7 | `KNOWLEDGE.md:745`「`MAX_TOKENS = 30`；C++ 侧 `kDefaultMaxTokens = 128`，入参 `<=0` 或 `>128` 回落 64」 | 完全一致（`napi_init.cpp:93`、`:777-779`） | 无 |
+| 4 |：「`system === DEFAULT_PROMPT` → 用傲娇示例」是**主要路径** | 两张真卡都带 persona.txt，切卡后 `system` 就等于 persona.txt 内容、永不等于 DEFAULT_PROMPT → **激活过卡之后走的是 NEUTRAL**；`FEWSHOT_HK416` 只在无卡裸启动时生效 | 调参时别按「主路径是傲娇示例」去估语气（§2.2） |
+| 5 | 说 `isJaSafe` 的黑名单「还有一批会误伤日语汉字的字」 | 正确，但**当前代码里它仍带着完整黑名单与含 `、`「」的标点集**（`PersonaEngine.ets:314,326`），只是没被调用 | 有人「恢复」它就会立即误杀所有带「、」的正常台词（§8） |
+| 6 |「切句上限是 30 字」与 `TtsText.MAX_CHARS=40` 并存易混 | 两个不同概念：30 是 LLM 切句，40 是 TTS 分段（§5.3） | 只看到一个数字就套用会得到错误的分段行为 |
+| 7 |「`MAX_TOKENS = 30`；C++ 侧 `kDefaultMaxTokens = 128`，入参 `<=0` 或 `>128` 回落 64」 | 完全一致（`napi_init.cpp:93`、`:777-779`） | 无 |
 
 ---
 
 ## 14. 实现顺序建议（少走弯路）
 
 1. **先搬纯函数**：`stripTags` / `firstSentence` / `parseReply` / `JaNumerals` / `IntentRouter` ——
-   零依赖，可以对着旧日志写单测（`parseReply` 用 `KNOWLEDGE.md` 里记过的真实输出做 golden）。
+   零依赖，可以对着旧日志写单测（`parseReply` 用 里记过的真实输出做 golden）。
 2. **再搬 prompt 拼装**：用「逐码点比较」的单测把 `buildPrompt` 钉死（这是最容易悄悄改坏的地方）。
 3. **接 JNI**：先只要 `initModel` / `generate` / `getPartial` / `lastStats` 四个，
    跑通「一句输入 → 一段带 `|||` 的输出」。
